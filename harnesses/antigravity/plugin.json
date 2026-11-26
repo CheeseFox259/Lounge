@@ -1,0 +1,14 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agent-lounge",
+  "displayName": "Agent Lounge",
+  "version": "0.2.0",
+  "description": "Matt Pocock engineering workflows adapted for Antigravity, with a primary Lounge agent for cross-repository development.",
+  "suggestedPrompts": [
+    "Ask Matt which workflow fits my current task",
+    "Implement a bounded change with TDD and verify the result",
+    "Review the current diff against project standards and the requested behavior"
+  ],
+  "license": "MIT",
+  "keywords": ["engineering", "matt-pocock", "multi-repo", "tdd"]
+}

@@ -1,0 +1,109 @@
+# Agent Lounge
+
+Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Antigravity 都从这里启动，通过简短索引进入独立业务仓库。公共技能、导航和跨项目改进在这里版本化，业务代码、项目知识和 Git 历史仍属于目标仓库。
+
+## 启动
+
+```bash
+cd "$HOME/Codefield/Agent_Lounge"
+
+pi
+kimi
+claude
+codex
+```
+
+- Pi 首次发现项目技能时使用交互式 `/trust` 审阅并保存信任；不要用全局默认信任代替审阅。
+- Claude Code 和 Codex 首次启动时，需要分别接受 Agent Lounge 的信任提示，之后项目级目录配置才会生效。
+- Claude、Codex、Kimi 的配置只授权索引中的具体目录和 `~/Codefield/worktrees`，不修改其他项目。
+
+Antigravity 使用专用主 Agent：
+
+```bash
+agy --project Agent_Lounge --agent lounge
+```
+
+当前 Antigravity CLI 不会把 `--add-dir` 持久保存到 Project。需要全部跨仓库目录时，使用薄 Shell 函数：
+
+```bash
+source "$HOME/Codefield/Agent_Lounge/harnesses/antigravity/lounge.sh"
+agent-lounge
+```
+
+该函数只组合现有 CLI 参数，不关闭沙箱或扩大全局权限。是否把 `source` 行加入自己的 shell 启动文件由你决定，本仓库不会自动修改。
+
+Claude Code 通过根目录 `CLAUDE.md` 引入 `AGENTS.md`；Kimi Code、Codex、Pi 和 Antigravity 直接读取 `AGENTS.md`。各 Agent 已有的全局配置继续生效。
+
+### 从 Git 检出重建
+
+使用保留符号链接的 Git 检出。`.agents/skills/`、`.claude/skills` 和 Antigravity 插件链接随版本恢复。换设备时，先核对 `repos/` 中的项目位置，再同步 `repos/workspaces.txt`、`.claude/settings.json` 和 `.codex/config.toml` 的目录范围。项目依赖、账户认证和工作区信任由各 Harness 在新设备上办理。
+
+Kimi 的 `.kimi-code/local.toml` 保存在本机。在仓库根目录运行以下命令，按已审阅的目录清单创建该文件。已有本机文件时，命令会停止，请先审阅其中的配置。
+
+```bash
+python3 - <<'PY'
+import json
+from pathlib import Path
+
+manifest = Path("repos/workspaces.txt")
+directories = [
+    line for line in manifest.read_text().splitlines()
+    if line and not line.startswith("#")
+]
+config = Path(".kimi-code/local.toml")
+config.parent.mkdir(exist_ok=True)
+with config.open("x") as output:
+    output.write("[workspace]\nadditional_dir = [\n")
+    for directory in directories:
+        output.write(f"  {json.dumps(directory, ensure_ascii=False)},\n")
+    output.write("]\n")
+PY
+```
+
+如果 Antigravity 尚未登记客厅，从客厅目录运行 `agy --new-project`，在原生界面登记当前目录为 `Agent_Lounge`。薄启动函数使用 `~/Codefield/Agent_Lounge`。最后运行 `./tools/check-home.sh` 核对本机的目录范围、技能链接和插件。
+
+## 工作方式
+
+1. Agent 根据 `AGENTS.md` 选择一个仓库索引。
+2. 目标仓库自己的指导文件、架构文档、构建和测试命令保持权威。
+3. 跨仓库任务在同一个会话中统一设计，再分别修改和验证。
+4. 项目技能产生的 tracker、术语和 ADR 写入目标仓库，不写入 Home Repo。
+5. Git 仓库中的开发任务使用独立分支；并行任务在 `~/Codefield/worktrees/` 建立 worktree。非 Git 工作区不自动初始化。
+6. 未经明确要求不提交、不推送、不执行远程写入。
+
+当前索引来自 Codex 的本地项目与非归档用户会话记录，最近活跃时间仅用于导航，不代表代码健康度或 Git 提交时间。
+
+## 目录
+
+- `AGENTS.md`：轻量入口和跨仓库边界。
+- `repos/`：按需读取的项目指针。
+- `skills/upstream/`：官方上游技能，当前来源与哈希见锁文件。
+- `skills/local/`：跨 Agent 的本地定制或保留技能。
+- `harnesses/`：Agent 专属适配；Antigravity 公共技能只引用上游目录，不再拥有其实体。
+- `.agents/skills/`、`.claude/skills/`：组合上游和本地技能的项目级入口。
+- `docs/retro-ownership.md`：复盘改进的归属和人在回路中原则。
+- `drafts/`：尚未写入业务仓库的 setup 草案。
+
+新增或移除项目时更新 `repos/` 和项目级目录配置。项目数量增长后先增加分类索引，不把全部项目说明堆进根入口。
+
+## 更新与验证
+
+全局已安装技能继续使用各自原有安装器。Home 内上游更新需要审查目录差异、保留本地定制并更新 `skills/upstream/matt.lock.json`，不能把某个 Agent 的定制写回上游副本。
+
+完整健康检查：
+
+```bash
+./tools/check-home.sh
+```
+
+它只读检查项目索引、实际与嵌套 Git 根、各 Agent 的目录授权一致性、技能链接、固定上游提交及目录哈希，并复用 `agy plugin validate --strict`。不会联网更新、自动修复或修改业务仓库。
+
+也可单独验证 Antigravity 工作区插件：
+
+```bash
+agy plugin validate --strict harnesses/antigravity
+```
+
+`.agents/plugins/agent-lounge` 在 Agent Lounge 内优先于同名全局插件。既有全局安装快照不随本次更新改写，因此其他项目的 Antigravity 行为保持不变。
+
+设计依据：[Matt Pocock 的 Home Repo Pattern](https://www.aihero.dev/the-home-repo-pattern)、[技能仓库](https://github.com/mattpocock/skills) 与 [Antigravity 插件文档](https://antigravity.google/docs/build-plugins/)。

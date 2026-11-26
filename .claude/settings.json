@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "additionalDirectories": [
+      "/Users/superhacker/Codefield/pi-wardrobe",
+      "/Users/superhacker/Codefield/char",
+      "/Users/superhacker/perfect-pi",
+      "/Users/superhacker/Codefield/only_chat",
+      "/Users/superhacker/Codefield/Consummate_Codex",
+      "/Users/superhacker/Codefield/vpn/Quotide",
+      "/Users/superhacker/Codefield/vpn/qq-bot",
+      "/Users/superhacker/Codefield/codex-documents",
+      "/Users/superhacker/Codefield/context_docter",
+      "/Users/superhacker/Codefield/jev_research",
+      "/Users/superhacker/Codefield/可信操作接口数据空间",
+      "/Users/superhacker/Codefield/可信操作接口数据空间/table_QA_agent",
+      "/Users/superhacker/Codefield/Work/iscas/dataspace-20260423",
+      "/Users/superhacker/Codefield/worktrees"
+    ]
+  }
+}

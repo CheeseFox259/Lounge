@@ -1,0 +1,163 @@
+{
+  "source": "mattpocock/skills",
+  "ref": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
+  "core": [
+    "ask-matt",
+    "code-review",
+    "codebase-design",
+    "diagnosing-bugs",
+    "domain-modeling",
+    "grill-with-docs",
+    "implement-spec",
+    "implement",
+    "improve-codebase-architecture",
+    "pr",
+    "prototype",
+    "research",
+    "retro",
+    "setup-matt-pocock-skills",
+    "tdd",
+    "to-spec",
+    "to-tickets",
+    "triage",
+    "wayfinder",
+    "wizard",
+    "grill-me",
+    "grilling",
+    "handoff",
+    "teach",
+    "to-questionnaire",
+    "wait-what",
+    "writing-for-agents"
+  ],
+  "extras": [
+    "migrate-to-shoehorn",
+    "setup-pre-commit",
+    "setup-ts-deep-modules"
+  ],
+  "localRetained": [
+    "resolving-merge-conflicts"
+  ],
+  "skills": {
+    "ask-matt": {
+      "sha256": "99224d8d3f3c059def3e0e3f5c2b851c38dcf81ec9cdb991e01eeb4a5ae84d2e",
+      "previousLocalHash": "d6a0d9bf3cdc78cbfcbd6466ac5fd3deffb52877"
+    },
+    "code-review": {
+      "sha256": "cf233fee7275f8d00b5d2f11da948738531eee9ae7cc8d5b13f815f39fef1c9f",
+      "previousLocalHash": "fee7bb5fdddc069d58cbea09b2c36b5a859eac05"
+    },
+    "codebase-design": {
+      "sha256": "667012327c54634ddc0fea22ccdf5d43c797b97038a6d4aadc09de29d50d0185",
+      "previousLocalHash": "07ba1cd60efc12d0d3a083005c1d9651cf15e39a"
+    },
+    "diagnosing-bugs": {
+      "sha256": "9b24ecaf15dd8d5594f973c590c6904d90dd3b50f8853fefd2341b7fd4a156bf",
+      "previousLocalHash": "5fdd6cc53385395441910b026c72d71768e993d4"
+    },
+    "domain-modeling": {
+      "sha256": "7b1386ee54a3997404134bc094e81577a84daa7e9e736cd2dc127bf3b5ab1536",
+      "previousLocalHash": "ea30ee454ba264543dbe40737973b1a5afb9f0e6"
+    },
+    "grill-with-docs": {
+      "sha256": "9e8f732b806727978f1ad8d2fb9ce4467da68f7482d63c4bb5a73f2b1a0c797c",
+      "previousLocalHash": "eedaf2562c83155115e9c649fa3ecaac2e10e81d"
+    },
+    "implement-spec": {
+      "sha256": "5e643602870ecf6a47818ba468fff5d30fe4a1e660f3dec79346f6de85006d5b",
+      "previousLocalHash": "0cfefc751d0cb64f0c948ffcb17e13b94e778f08"
+    },
+    "implement": {
+      "sha256": "c7c4d38c8dd9a05fcad046f79aeb275c7f31a87d7bceb4f3a133f125e6f4bfbb",
+      "previousLocalHash": "4804b466ab26c9b9d8d42917547db133d1f20a9f"
+    },
+    "improve-codebase-architecture": {
+      "sha256": "499043a54914592b8d40160e0ecae3787452869aed4fce50c3e574c1926329d8",
+      "previousLocalHash": "39bd9cc130f7dfcc4e3ea0b3613f6ebed0d0ad2b"
+    },
+    "pr": {
+      "sha256": "e6edd6e5d192d995ed3dd25cd279efa6c8be860b3d24aa7f0c5d5e51a0cd2d52",
+      "previousLocalHash": "00b896d811adffad747c7ca30078d909d60c7f93"
+    },
+    "prototype": {
+      "sha256": "090ae76b97353255ca29be783d69bcc1029e0195bdf43118d0b6f7ea9acc89b0",
+      "previousLocalHash": "e41d92e171f074a2b6887d8f6faca4a15c83d1ca"
+    },
+    "research": {
+      "sha256": "34a7c3808288b05ea422affe978ee4d301239817d822f4f50687f1957c17cf9a",
+      "previousLocalHash": "0a6796c5667e95ed2301ba7381c123b4acb2ae1a"
+    },
+    "retro": {
+      "sha256": "e13af4f6dfecd777815adde57811398dc59d0118692a70d996968b59e3d13db8",
+      "previousLocalHash": null
+    },
+    "setup-matt-pocock-skills": {
+      "sha256": "f8f92182cd38f90a66bc50b9408da5de83cbda1e4abaffbb8a7428beabcf6f5d",
+      "previousLocalHash": "aafaabf96fa3945d8a4069317a7a6d36b7169670"
+    },
+    "tdd": {
+      "sha256": "ef3cbb31aa8b1f8a3f9b6a042c230dc9312019e84cdc6337f60890f177fd5764",
+      "previousLocalHash": "667dbdd00c09d0e2189e082986e6a4d61a67c2a6"
+    },
+    "to-spec": {
+      "sha256": "cc5d718c2f810f4c9b081ea888af3ad3eb73bb8db6fc9fa92c3b1729637b7d56",
+      "previousLocalHash": "136b9651747cfccbfbb7c50a6b0dfb757e7547d2"
+    },
+    "to-tickets": {
+      "sha256": "7cca8cd2afe55d1cd8bfc986df6a4cb4ad54411452575200804494b03c871ede",
+      "previousLocalHash": "2dee20ad722a31c04ededf9f2d83842473573045"
+    },
+    "triage": {
+      "sha256": "bf09f37fa24ab64324497772a25a1e0a9b22d06ccb238fefd0cfb12eee473c3d",
+      "previousLocalHash": "4cb951d62ecccaed601cdc5f9a1b7b3d8a799635"
+    },
+    "wayfinder": {
+      "sha256": "eec9b3ec0cd815b708670bf163384d257c7d1350ccb823f66043cbe138794298",
+      "previousLocalHash": "32b0ce970b1394ede47116e1d3e07f9ccc87591f"
+    },
+    "wizard": {
+      "sha256": "93fc955828a4d1086f8ac15c67d894d540db821b5eca0feca2e24d8856b784e3",
+      "previousLocalHash": "47010ebd1f26c8263016f14cdba835355d278b9a"
+    },
+    "grill-me": {
+      "sha256": "fe33aaa8e8dcd606107b1bfe3109f257b4a7e0f4907afd6506b62ccfb73cd1d3",
+      "previousLocalHash": "3df14e2d3a89459bf300614be9247e3ce74798f8"
+    },
+    "grilling": {
+      "sha256": "823f08ad33368a9626991e6782f7ae14b958e39ef8503f6bdb3b98a58d237a58",
+      "previousLocalHash": "28aceb4c9567b985cb47f7db88cf23c9f33af8b8"
+    },
+    "handoff": {
+      "sha256": "16e5b77eadb689d69c816bfe52cae6b5f425180340b77235ab8a3f402cf4b6f3",
+      "previousLocalHash": "ce24892bd2d4b9e7fd5ac9b95c03175e18bef388"
+    },
+    "teach": {
+      "sha256": "7bd8a41095f71c5e76892427f1db17eaa744372611b748db50a93dfa25fc62ca",
+      "previousLocalHash": null
+    },
+    "to-questionnaire": {
+      "sha256": "619879fbd0e99ffacb9ae4a23a8c44393a37cb6d90b59a5ce8f5ace1be5baae0",
+      "previousLocalHash": null
+    },
+    "wait-what": {
+      "sha256": "aeda379d44a811ede92435e0af812ba599c3f3fb617c208a7ed3d0226072ba8d",
+      "previousLocalHash": null
+    },
+    "writing-for-agents": {
+      "sha256": "8365ebe1d0c343d3d46970526f30fcf7c5e0c5e49fd39a3c882977024626ff3c",
+      "previousLocalHash": "ad2925850efb8973a72d2e666f7a975f9a2d4a9b"
+    },
+    "migrate-to-shoehorn": {
+      "sha256": "be9b2a0f6e0cd5186997e1eee2b92a7b9ed5e98f9f4b6b19a05edc67542f7f06",
+      "previousLocalHash": "0aea91a3599a4bf7aeec17e3262d4cbcfcbeec23"
+    },
+    "setup-pre-commit": {
+      "sha256": "b7455a91310ae0aa9b02b2642533fe60f17a1443d45bc0b455cc3136f2d85c8b",
+      "previousLocalHash": "5b63f9f665bacc9be04cae51982e9ef1469d6699"
+    },
+    "setup-ts-deep-modules": {
+      "sha256": "f630aea994358df6e72a33fc5b411eb93d7c58537cd1872927dbb5c627a4b57c",
+      "previousLocalHash": "b32508a8a7d62c07d32d7c5cff84d357719def7f"
+    }
+  }
+}
