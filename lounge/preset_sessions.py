@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
+from pathlib import Path
+
 from . import access, capabilities, presets
 from .changes import Change, file_record
 from .contracts import HARNESSES, environment_receipt, identifier, sha256
@@ -11,6 +13,10 @@ from .result import LoungeError, Result
 
 def receipt_path(layout, task: str) -> str:
     return f"tasks/{presets.local_key(layout)}/{identifier(task)}.json"
+
+
+def launch_scope(operations, task):
+    return f"{operations.scope}:launch:{task}"
 
 
 def read_receipt(layout, task: str, *, optional=False) -> tuple[str, File | None, dict | None]:
@@ -76,7 +82,8 @@ def selected_capabilities(layout, names, task, harness, project, allowed):
             raise LoungeError(4, f"Capability {identity} has route or dependency drift")
         conditions.extend([*sources, *capabilities.source_conditions(layout, definition), *guards,
                            capabilities.local_condition(path, file)])
-        result[identity] = {**current, "definitionDigest": expected, "activation": "unknown", "invocation": "unknown"}
+        result[identity] = {**current, "definitionDigest": expected, "guardDigest": digest(payload(guards)),
+                            "activation": "unknown", "invocation": "unknown"}
     return sorted(result.values(), key=lambda value: value["id"]), conditions
 
 
@@ -102,9 +109,13 @@ def selected_groups(layout, names, required, harness):
         group_ids = [group["id"] for group in manifest["groups"]]
         selected.update([identity, *group_ids])
         check = next(row for row in verification["nativeChecks"] if row["harness"] == harness)
+        owner = workbench_groups.EDITIONS[harness]
+        projection = workbench_groups.owner_target(location, owner)
+        skills = {Path(name).parent.name: str(projection / name)
+                  for name in workbench_groups.owner_files(files, owner) if Path(name).name == "SKILL.md"}
         rows.append({"kind": "compatibility-group", "revision": identity, "groups": manifest["groups"],
                      "verificationDigest": digest(payload(verification)), "state": "verified-prepared",
-                     "nativeState": "unknown", "nativeCheck": check})
+                     "nativeState": "unknown", "nativeCheck": check, "skills": skills})
         paths = [location / "manifest.json", location / "verification.json"]
         for owner in (workbench_groups.EDITIONS[name] for name in manifest["harnesses"]):
             paths.extend(workbench_groups.owner_target(location, owner) / name
@@ -131,6 +142,8 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
     from . import preset_native
     scope, project, allowed, conditions = task_scope(layout, task, harness, item)
     installed, installation_conditions = presets.prepared(layout, item, harness)
+    if installed["strategy"] == "native-plan":
+        allowed &= {"read"}
     acquired, capability_conditions = selected_capabilities(
         layout, [*item.value.get("toolboxCapabilities", []), *capability_names], task, harness, project, allowed,
     )
@@ -144,7 +157,8 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
         "schemaVersion": 1, "taskId": task, "harness": harness, "frontend": "cli",
         "runtime": "unknown", "model": "unknown", "preset": item.reference(),
         "project": {"id": project.id, "path": project.path, "guidance": project.guidance},
-        "permissions": {"role": scope["role"], "operations": sorted(allowed), "enforcement": "advisory"},
+        "permissions": {"role": scope["role"], "operations": sorted(allowed), "enforcement": "advisory",
+                        "taskScopeDigest": digest(payload(scope))},
         "resources": [*groups, *({"id": name, "kind": "skill", "state": "declared"}
                                   for name in item.value.get("skillSummaries", []))],
         "customizations": [{"id": name, "state": "declared"} for name in item.value["customizations"]],
@@ -174,6 +188,11 @@ def recheck(layout, receipt) -> tuple[dict, list[dict]]:
     exact = ("project", "permissions", "preset", "resources", "capabilities", "deviceRequirements", "degradations")
     if any(observed[key] != receipt[key] for key in exact) or observed["recovery"]["selection"] != recovery["selection"]:
         raise LoungeError(4, "The recorded environment changed. Prepare and select a new task environment explicitly.")
+    if session := recovery.get("nativeSession"):
+        from .preset_native import wardrobe_session
+        if recovery["selection"]["strategy"] != "wardrobe" or wardrobe_session(
+                recovery["selection"], session, receipt["project"]["path"]) != session:
+            raise LoungeError(4, "The recorded native session changed")
     return observed, conditions
 
 
@@ -199,10 +218,14 @@ def task_selection(layout, args) -> Result:
     intent = {"command": f"{args.command} {action}", "task": task, **request}
     operations = home_operations(layout)
     if args.apply:
-        plan, stored = operations.read_plan(sha256(args.apply, code=2), intent)
-        from .changes import restore_file
-        planned = json_object(restore_file(plan["steps"][0]["after"], stored[0][1]).content)
-        with with_workbench_lock(layout, planned):
+        lock = nullcontext()
+        if action != "release":
+            plan, stored = operations.read_plan(sha256(args.apply, code=2), intent)
+            if plan["steps"]:
+                from .changes import restore_file
+                planned = json_object(restore_file(plan["steps"][0]["after"], stored[0][1]).content)
+                lock = with_workbench_lock(layout, planned)
+        with lock, operations.locked({launch_scope(operations, task)}):
             result = operations.apply(intent, args.apply)
         if result.code == 0:
             result.facts["environment"] = read_receipt(layout, task)[2]

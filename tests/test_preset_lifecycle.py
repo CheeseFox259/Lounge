@@ -118,3 +118,36 @@ class PresetLifecycleTest(unittest.TestCase):
         self.assertEqual(candidate["operation"]["state"], "completed")
         draft = self.command("preset", "draft", "personal/next-daily")["facts"]["draft"]
         self.assertEqual(draft["derivedFrom"]["digest"], selected["preset"]["revision"])
+
+    def test_acquired_toolbox_input_is_pinned_and_handed_to_the_native_task(self):
+        executable = self.root / "agy"
+        executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        executable.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        project = self.root / "demo"
+        project.mkdir()
+        document = project / "sample.pdf"
+        document.write_bytes(b"fixed source revision")
+        self.apply("project", "add", "demo", "--path", str(project))
+        self.apply("project", "grant", "demo", "--harness", "antigravity", "--operation", "read")
+        self.apply("door", "scope", "daily", "--project", "demo", "--harness", "antigravity",
+                   "--role", "daily-coding", "--operation", "read")
+        self.apply("preset", "install", "daily-coding", "--harness", "antigravity")
+        self.apply("capability", "install", "pdf-text")
+        use = ("preset", "use", "daily-coding", "--harness", "antigravity", "--task", "daily",
+               "--capability", "pdf-text", "--allow-fallback")
+        self.command(*use, code=3)
+        self.apply("capability", "use", "pdf-text", "--harness", "antigravity", "--task", "daily",
+                   "--input", "sample.pdf")
+        selected = self.apply(*use)["environment"]
+        [resource] = selected["capabilities"]
+        self.assertEqual(resource["inputs"], ["sample.pdf"])
+        launch = ("door", "launch", "antigravity", "--project", "demo", "--task", "daily",
+                  "--preset", "daily-coding", "--prompt", "Read the approved document.")
+        output = self.command(*launch)["facts"]["nativeLaunch"]["stdout"]
+        self.assertIn('Approved Toolbox handoff: {"id": "agent-lounge/pdf-text"', output)
+        self.assertIn('"inputs": ["sample.pdf"]', output)
+        document.write_bytes(b"changed input")
+        self.command(*launch, code=4)
+        self.apply("preset", "release", "daily")
+        self.command("preset", "restore", "daily", code=4)
