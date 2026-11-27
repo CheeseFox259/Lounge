@@ -228,7 +228,7 @@ def antigravity_result(stdout, purpose):
     return None, None
 
 
-def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None):
+def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None, interactive_role=None):
     from .project_launch import native_arguments
     strategy = route["strategy"]
     if strategy == "wardrobe":
@@ -253,6 +253,8 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
                      "--extension", route["extension"]]
         for path in route["skills"].values():
             arguments.extend(["--skill", path])
+        if interactive_role is not None:
+            arguments.extend(["--append-system-prompt", interactive_role])
         return [executable, *arguments, *native_arguments(harness, prompt, clean_session=False)]
     if strategy == "native-plan" and prompt is not None:
         return [executable, "--sandbox", "--mode", "plan", "--output-format", "stream-json", "--print", prompt]
