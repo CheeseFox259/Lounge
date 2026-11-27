@@ -159,11 +159,12 @@ def build_parser():
         "door": [
             ("scope", "Preview an approved task scope", "task"),
             ("launch", "Open a native task", "harness"), ("restore", "Restore a task", "task"),
+            ("review", "Run an independent scoped Reviewer", "harness"),
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
     read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health",
-                 "support", "performance", "support-record", "performance-record"}
+                 "support", "performance", "support-record", "performance-record", "review"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
         for name, parser in operations(subcommands, [
@@ -217,13 +218,22 @@ def build_parser():
                 parser.add_argument("--harness", choices=status.HARNESSES)
                 parser.add_argument("--frontend", choices=("cli", "desktop"))
             if module == "door":
-                parser.add_argument("--project", required=name == "scope", help="registered project identity")
+                parser.add_argument("--project", required=name in {"scope", "review"}, help="registered project identity")
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
                     parser.add_argument("--role", choices=access.ROLES, required=True)
                     parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
-                else:
+                elif name != "review":
                     parser.add_argument("--preset", help="selected Preset identity")
+                if name == "review":
+                    parser.add_argument("--task", required=True, help="approved Reviewer task scope identity")
+                    parser.add_argument("--base", required=True, help="base commit or ref")
+                    parser.add_argument("--file", required=True, action="append", help="explicit project-relative code file")
+                    parser.add_argument("--guidance", default=[], action="append", help="additional project-relative guidance")
+                    parser.add_argument("--goal", required=True, help="review objective")
+                    parser.add_argument("--model", help="select a native model")
+                    parser.add_argument("--provider-config", type=Path, help="Pi provider declaration")
+                    parser.add_argument("--authorized", action="store_true", help="authorize this independent one-turn review")
                 if name == "launch":
                     parser.add_argument("--task", help="approved task scope identity")
                     parser.add_argument("--prompt", help="run one prompt through the native CLI")
@@ -284,6 +294,9 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "scope":
         return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
                             approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "review":
+        from .reviewer import run_review
+        return run_review(layout, args)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,
