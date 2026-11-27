@@ -1,0 +1,62 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/docx",
+  "title": "DOCX read and write",
+  "description": "Read the body of a local DOCX and generate or append paragraphs to a new DOCX.",
+  "owner": "Agent Lounge",
+  "source": "Agent Lounge Product adapter using python-docx (https://python-docx.readthedocs.io/)",
+  "revision": "1",
+  "defaultExposure": "hidden",
+  "resources": {
+    "document": {
+      "root": "product",
+      "path": "capabilities/docx/document.py",
+      "sha256": "4bfe34b9dfe8601bab8a79815bba27124e80b074deb9f75d8a04618889209543"
+    }
+  },
+  "dependencies": ["python-module:docx"],
+  "inputs": ["Up to one approved existing project-relative DOCX", "Paragraph text supplied with --text for a write"],
+  "outputs": ["JSON body paragraphs and tables on stdout", "One approved new project-relative DOCX in an existing directory; no overwrite"],
+  "strategies": [
+    {
+      "harness": "pi", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "shell"]
+    },
+    {
+      "harness": "pi", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "write", "shell"]
+    },
+    {
+      "harness": "codex", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "shell"]
+    },
+    {
+      "harness": "codex", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "write", "shell"]
+    },
+    {
+      "harness": "claude", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "shell"]
+    },
+    {
+      "harness": "claude", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "write", "shell"]
+    },
+    {
+      "harness": "kimi", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "shell"]
+    },
+    {
+      "harness": "kimi", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "write", "shell"]
+    },
+    {
+      "harness": "antigravity", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "shell"]
+    },
+    {
+      "harness": "antigravity", "method": "on-demand-read", "resource": "document",
+      "command": "python3", "args": ["-I", "-B", "{resource}"], "operations": ["read", "write", "shell"]
+    }
+  ]
+}

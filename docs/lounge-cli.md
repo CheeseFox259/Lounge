@@ -74,6 +74,8 @@ lounge maintain preview perfect-pi/implementation-workflow \
 
 `lounge capability search pdf` 和 `lounge capability show pdf-text` 查看目录、来源、资源摘要、适用 Harness 和取得方式。低频能力延迟到显式查找或取得时读取。
 
+DOCX 的读取、生成和编辑使用同一取得流程，具体参数见 [DOCX 读写](../capabilities/docx/README.md)。
+
 1. 用 `lounge capability install pdf-text` 预览，再用 `--apply DIGEST` 在 Local State 准备固定版本。相关依赖继续由其原安装工具维护。
 2. 用 `lounge capability use pdf-text --harness antigravity --task task-1 --input reports/sample.pdf` 预览并应用取得计划。任务须已有匹配的目录和操作授权。每个 `--input` 应为项目内的相对路径，文件字节和权限模式进入审批。可执行交接还要求任务有 `shell` 权限，并显式传入 `--allow-script`。写入策略须有 `write` 权限，并为每个输出传入 `--output`，绑定项目内现有目录中的新文件路径。
 3. 使用批准结果中的 `projectPath`、`inputs`、`outputs`、`resource` 和 `argv` 在原生会话完成工作。`argv` 为原生命令的固定前缀，PDF 提取器还接收计划选定的相对路径。进程启动和实际权限仍由调用方和原生 Harness 控制。实际写入由工具保护目标文件。各 PDF 路径的用法与证据见 [PDF 文本提取](../capabilities/pdf-text/README.md)。
