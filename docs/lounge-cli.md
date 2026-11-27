@@ -35,9 +35,11 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 ## 项目和共享知识
 
 - `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
-- `lounge project grant demo --harness codex --operation read` 单独审批受管设备范围。`lounge door scope task-1 --project demo --harness codex --role reviewer --operation read` 单独审批任务范围。
-- `lounge project permissions demo --harness codex --task task-1 --role reviewer` 显示项目、设备、任务和角色四层交集。当前受管目录申请和角色说明记为 advisory。原生强制力仍需目标 Adapter 提供证据。
-- 旧 Home 的 `repos/workspaces.txt` 与各 Harness 原生授权仍由原入口使用。移除或移动登记前，先撤销仍引用该项目的旧授权，避免留下失去指针的访问配置。
+- `lounge project grant demo --harness kimi --operation read --operation write --operation shell` 单独审批本机设备范围。用 `lounge door scope task-1 --project demo --harness kimi --role daily-coding --operation read --operation write --operation shell` 单独审批本次任务。两个命令均需按各自的摘要应用。
+- `lounge door launch kimi --project demo --task task-1 --preset daily-coding` 从已登记的项目根打开原生会话。管理入口核对项目、设备、任务和角色的权限交集。当前项目启动适配接受 `read`、`write`、`shell` 均获准的任务。默认以交互方式使用原生 CLI。指定 `--prompt` 可运行一轮非交互任务，搭配 `--json` 返回原生进程输出。该模式会把明确登记的指导入口加到请求中。
+- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。Antigravity 需要已验证的原生 Project 绑定。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
+- 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
 - `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
 - `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组和 CLI 版本。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
 

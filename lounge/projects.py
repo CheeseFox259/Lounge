@@ -5,16 +5,23 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 
 from .changes import Change, Operations, file_record
 from .contracts import identifier
-from .files import File, checked_path, digest, inspect_file, relative
+from .files import File, checked_path, digest, inspect_file, json_object, relative
 from .layout import Layout
 from .result import LoungeError, Result
 
 
 PROJECT_FIELDS = {"id": "登记 ID", "path": "路径", "lifecycle": "状态", "guidance": "指导入口"}
 PROJECT_STATES = {"active", "maintenance", "paused", "archived"}
+HOME_NATIVE_GRANTS = {
+    ".claude/settings.json": ("permissions", "additionalDirectories"),
+    ".claude/settings.local.json": ("permissions", "additionalDirectories"),
+    ".codex/config.toml": ("sandbox_workspace_write", "writable_roots"),
+    ".kimi-code/local.toml": ("workspace", "additional_dir"),
+}
 
 
 @dataclass(frozen=True)
@@ -154,13 +161,33 @@ def legacy_workspace(layout: Layout) -> tuple[File | None, set[str]]:
     file = inspect_file(checked_path(layout.home, "repos/workspaces.txt"))
     if file is None:
         return None, set()
-    paths = {str(Path(line).expanduser().resolve()) for raw in file.content.decode().splitlines()
+    paths = {str((layout.home / Path(line).expanduser()).resolve()) for raw in file.content.decode().splitlines()
              if (line := raw.strip()) and not line.startswith("#")}
     return file, paths
 
 
-def legacy_workspace_precondition(file: File | None) -> dict:
-    return {"kind": "file", "owner": "home", "path": "repos/workspaces.txt", "expected": file_record(file)}
+def legacy_grant_references(layout: Layout, project: Project) -> tuple[list[dict], list[str]]:
+    workspace, paths = legacy_workspace(layout)
+    snapshots = {"repos/workspaces.txt": workspace}
+    references = ["repos/workspaces.txt"] if project.path in paths else []
+    for name, (section, key) in HOME_NATIVE_GRANTS.items():
+        file = inspect_file(checked_path(layout.home, name))
+        snapshots[name] = file
+        if file is None:
+            continue
+        try:
+            document = json_object(file.content) if name.endswith(".json") else tomllib.loads(file.content.decode())
+            values = document.get(section, {}).get(key, [])
+            if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+                raise ValueError("Expected a list of directory paths")
+            paths = {str((layout.home / Path(value).expanduser()).resolve()) for value in values}
+        except (AttributeError, ValueError) as error:
+            raise LoungeError(4, f"Cannot read the native directory list in {name}") from error
+        if project.path in paths:
+            references.append(name)
+    conditions = [{"kind": "file", "owner": "home", "path": name, "expected": file_record(file)}
+                  for name, file in snapshots.items()]
+    return conditions, references
 
 
 def catalog_precondition(catalog: dict[str, Index], changes: list[Change]) -> dict:
@@ -227,11 +254,12 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
     if before_index is not None and original is not None:
         changes_location = project is None or project.path != original.path
         if changes_location:
-            workspace, legacy = legacy_workspace(layout)
-            if original.path in legacy:
+            legacy_conditions, legacy_references = legacy_grant_references(layout, original)
+            if legacy_references:
                 raise LoungeError(3, "A legacy workspace grant still points to this project",
-                                  actions=("Revoke the legacy Harness grants before removing or moving the registration.",))
-            conditions.append(legacy_workspace_precondition(workspace))
+                                  actions=tuple(f"Revoke the directory grant in {name} before removing or moving the registration."
+                                                for name in legacy_references))
+            conditions.extend(legacy_conditions)
         for position, (_, current) in enumerate(before_index.sections):
             if current is not None and current.project == original:
                 if same_category and project is not None:

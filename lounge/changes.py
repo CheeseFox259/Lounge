@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from base64 import b64decode, b64encode
 from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import fcntl
 import os
@@ -11,7 +11,8 @@ import time
 from uuid import uuid4
 
 from .contracts import file_state, record, sha256
-from .files import File, checked_path, digest, inspect_file, payload, private_directory, read_document, write_document, write_file
+from .files import (File, checked_path, digest, directory_identity, inspect_file, payload, private_directory,
+                    read_document, write_document, write_file)
 from .result import LoungeError, Result
 
 
@@ -176,6 +177,11 @@ class Operations:
 
     def check_preconditions(self, conditions: list[dict]) -> None:
         for condition in conditions:
+            if condition["kind"] == "project-directory":
+                target = Path(condition["path"])
+                if directory_identity(target) != condition["expected"]:
+                    raise LoungeError(4, f"Project directory changed after review: {target}")
+                continue
             target = self.target(condition["owner"], condition["path"])
             if condition["kind"] == "file":
                 observed = file_record(inspect_file(target))
@@ -198,6 +204,11 @@ class Operations:
         scopes = {self.scope}
         if "home" in self.roots and any(step["owner"] == "home" for step in plan["steps"]):
             scopes.add(f"home:{self.roots['home']}")
+        with self.locked(scopes):
+            return self.apply_locked(key, plan, stored, log, revert=revert)
+
+    @contextmanager
+    def locked(self, scopes: set[str]):
         with ExitStack() as locks:
             for scope in sorted(scopes):
                 name = f"{digest(scope.encode())}.lock"
@@ -208,7 +219,7 @@ class Operations:
                     fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError as error:
                     raise LoungeError(3, f"Another change holds the {scope} lock") from error
-            return self.apply_locked(key, plan, stored, log, revert=revert)
+            yield
 
     def planned_steps(self, plan: dict, stored: list) -> list[tuple[Path, File | None, File | None]]:
         steps = []

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, inventory, knowledge, product, projects, recovery, status
+from . import access, inventory, knowledge, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .result import LoungeError, Result
@@ -170,6 +170,9 @@ def build_parser():
                     parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
                 else:
                     parser.add_argument("--preset", help="selected Preset identity")
+                if name == "launch":
+                    parser.add_argument("--task", help="approved task scope identity")
+                    parser.add_argument("--prompt", help="run one prompt through the native CLI")
     return root, module_parsers, aliases
 
 
@@ -218,6 +221,9 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "scope":
         return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
                             approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "launch":
+        return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
+                                     as_json=getattr(args, "json", False))
     if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
         path = Path(args.file).expanduser().resolve()
         document = read_document(path)

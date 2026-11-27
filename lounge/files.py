@@ -51,6 +51,18 @@ def checked_path(root: Path, name: str) -> Path:
     return path
 
 
+def directory_identity(path: Path) -> dict | None:
+    if not path.is_absolute() or path.resolve() != path:
+        raise LoungeError(4, f"Project directory is not a canonical path: {path}")
+    try:
+        metadata = path.stat(follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(metadata.st_mode):
+        return None
+    return {"device": metadata.st_dev, "inode": metadata.st_ino}
+
+
 def private_directory(path: Path, *, create: bool = False) -> None:
     if path.resolve() != path:
         raise LoungeError(4, "Local State cannot traverse a symbolic link")

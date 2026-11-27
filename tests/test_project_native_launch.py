@@ -1,0 +1,209 @@
+import json
+from http.server import HTTPServer
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+from threading import Thread
+import time
+import unittest
+
+from test_kimi_pdf_capability import OfflineModel, tool_call
+
+
+CLI = Path(__file__).resolve().parents[1] / "bin/lounge"
+
+
+class ProjectNativeLaunchTest(unittest.TestCase):
+    def setUp(self):
+        sandbox = tempfile.TemporaryDirectory(prefix="lounge-project-launch-")
+        self.addCleanup(sandbox.cleanup)
+        self.root = Path(sandbox.name).resolve()
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.project = self.root / "sample checkout"
+        self.project.mkdir()
+        self.guide = self.project / "AGENTS.md"
+        self.guide.write_text("# The sample project's own guidance\n")
+        native = self.root / "bin"
+        native.mkdir()
+        self.env = {
+            "PATH": str(native) + os.pathsep + os.environ["PATH"],
+            "HOME": str(self.root / "user"),
+            "XDG_STATE_HOME": str(self.root / "state"),
+            "XDG_DATA_HOME": str(self.root / "data"),
+            "XDG_CACHE_HOME": str(self.root / "cache"),
+        }
+        Path(self.env["HOME"]).mkdir()
+        self.probe = native / "kimi"
+        self.probe.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD"\ncat AGENTS.md\n')
+        self.probe.chmod(0o755)
+        self.add = ("project", "add", "demo", "--name", "Sample Project", "--path", str(self.project),
+                    "--category", "applications", "--guidance", "AGENTS.md")
+        self.grant = ("project", "grant", "demo", "--harness", "kimi",
+                      "--operation", "read", "--operation", "write", "--operation", "shell")
+        self.scope = ("door", "scope", "sample-task", "--project", "demo", "--harness", "kimi",
+                      "--role", "daily-coding", "--operation", "read", "--operation", "write",
+                      "--operation", "shell")
+        self.launch = ("door", "launch", "kimi", "--project", "Sample Project", "--task", "sample-task",
+                       "--preset", "daily-coding", "--prompt", "Read the project's own guidance.")
+
+    def command(self, *args, code=0):
+        result = subprocess.run([str(CLI), "--home", str(self.home), *args, "--json"], env=self.env,
+                                cwd=self.root, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return json.loads(result.stdout)
+
+    def apply(self, command):
+        plan = self.command(*command)["facts"]["plan"]
+        self.assertTrue(plan["approvable"])
+        return self.command(*command, "--apply", plan["digest"])
+
+    def test_managed_native_launch_uses_only_the_approved_project_and_revocation_blocks_new_launch(self):
+        settings = self.home / ".kimi-code/local.toml"
+        settings.parent.mkdir()
+        configuration = "# An unrelated Home preference\n[workspace]\nadditional_dir = []\n"
+        settings.write_text(configuration)
+        self.apply(self.add)
+        self.command(*self.launch, code=3)
+        grant = self.apply(self.grant)["facts"]["sessionEffects"]
+        self.assertEqual(grant["managedFutureLaunch"], "grant")
+        self.assertEqual(grant["nativeActive"], "unknown")
+        self.command(*self.launch, code=3)
+        self.apply(self.scope)
+
+        launch = self.command(*self.launch)["facts"]["nativeLaunch"]
+        self.assertEqual(launch["workingDirectory"], str(self.project))
+        self.assertEqual(launch["guidance"], str(self.guide))
+        self.assertEqual(launch["stdout"], f"{self.project}\n{self.guide.read_text()}")
+        self.assertEqual(settings.read_text(), configuration)
+        self.assertFalse(self.command(*self.grant)["facts"]["plan"]["approvable"])
+
+        revoke = self.apply(("project", "revoke", "demo", "--harness", "kimi"))["facts"]["sessionEffects"]
+        self.assertEqual(revoke["managedFutureLaunch"], "revoke")
+        self.assertEqual(revoke["nativeActive"], "unknown")
+        self.command(*self.launch, code=3)
+        self.apply(self.grant)
+        self.command(*self.launch, code=3)
+        self.apply(("project", "remove", "demo"))
+        self.assertTrue(self.guide.is_file())
+        self.assertEqual(settings.read_text(), configuration)
+
+    def test_approved_grant_and_launch_do_not_follow_a_replaced_project_directory(self):
+        self.apply(self.add)
+        approval = self.command(*self.grant)["facts"]["plan"]["digest"]
+        self.project.rename(self.root / "old-location")
+        self.project.mkdir()
+        self.guide.write_text("Replacement directory")
+        self.command(*self.grant, "--apply", approval, code=4)
+
+        self.apply(self.grant)
+        self.apply(self.scope)
+        self.project.rename(self.root / "second-location")
+        self.project.mkdir()
+        self.guide.write_text("Another replacement directory")
+        self.command(*self.launch, code=4)
+
+    def test_revocation_is_serialized_against_new_launches_and_leaves_an_active_process_running(self):
+        self.probe.write_text('#!/bin/sh\ntouch started\nwhile [ ! -f release ]; do sleep 0.05; done\nprintf "finished"\n')
+        self.apply(self.add)
+        self.apply(self.grant)
+        self.apply(self.scope)
+        with subprocess.Popen([str(CLI), "--home", str(self.home), *self.launch, "--json"],
+                              env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as active:
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.project / "started").exists() and active.poll() is None and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((self.project / "started").is_file())
+                revoke = self.apply(("project", "revoke", "demo", "--harness", "kimi"))["facts"]["sessionEffects"]
+                self.assertEqual(revoke["managedNew"], "blocked")
+                self.assertEqual(revoke["nativeActive"], "unknown")
+                self.assertIsNone(active.poll())
+                self.command(*self.launch, code=3)
+            finally:
+                (self.project / "release").touch()
+            stdout, stderr = active.communicate(timeout=15)
+        self.assertEqual(active.returncode, 0, stdout + stderr)
+        self.assertEqual(json.loads(stdout)["facts"]["nativeLaunch"]["stdout"], "finished")
+
+    def test_remove_stops_when_a_native_home_grant_is_added_after_review(self):
+        self.apply(self.add)
+        remove = ("project", "remove", "demo")
+        approval = self.command(*remove)["facts"]["plan"]["digest"]
+        native = self.home / ".claude/settings.local.json"
+        native.parent.mkdir()
+        user_settings = {"permissions": {"additionalDirectories": [str(self.project)]}, "model": "a-setting"}
+        native.write_text(json.dumps(user_settings))
+        self.command(*remove, "--apply", approval, code=4)
+        blocked = self.command(*remove, code=3)
+        self.assertIn(".claude/settings.local.json", " ".join(blocked["nextActions"]))
+        self.assertEqual(json.loads(native.read_text()), user_settings)
+
+        self.apply(self.grant)
+        revoke = ("project", "revoke", "demo", "--harness", "kimi")
+        preview = self.command(*revoke)["facts"]
+        self.assertEqual(preview["retainedHomeGrants"], [".claude/settings.local.json"])
+        user_settings["model"] = "updated-unrelated-setting"
+        native.write_text(json.dumps(user_settings))
+        self.command(*revoke, "--apply", preview["plan"]["digest"])
+        self.assertEqual(json.loads(native.read_text()), user_settings)
+
+    def test_parent_directory_and_a_narrower_task_cannot_enable_a_full_native_launch(self):
+        self.apply(self.add)
+        nested = self.project / "nested project"
+        nested.mkdir()
+        self.apply(("project", "add", "child", "--path", str(nested)))
+        self.command(*self.grant, code=4)
+        self.apply(("project", "remove", "child"))
+
+        self.apply(self.grant)
+        self.apply(("door", "scope", "sample-task", "--project", "demo", "--harness", "kimi",
+                    "--role", "daily-coding", "--operation", "read"))
+        self.command(*self.launch, code=3)
+
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires the offline native Kimi fixture")
+    def test_real_kimi_reads_the_registered_git_projects_own_guide(self):
+        self.probe.unlink()
+        self.assertIsNotNone(shutil.which("kimi", path=self.env["PATH"]))
+        subprocess.run(["git", "init", "--quiet"], cwd=self.project, env=self.env, check=True)
+        updated = ("project", "update", "demo", "--category", "maintenance", "--lifecycle", "maintenance",
+                   "--guidance", "guide.md")
+        new_guide = self.project / "guide.md"
+        new_guide.write_text("# Read the new project guide from its own Git root\n")
+        self.apply(self.add)
+        self.apply(self.grant)
+        self.apply(self.scope)
+        self.apply(updated)
+        root = self.command("project", "show", "Sample Project")["facts"]["project"]
+        self.assertEqual(root["gitRoot"], str(self.project))
+        self.assertEqual(root["category"], "maintenance")
+        self.assertEqual(root["lifecycle"], "maintenance")
+
+        with HTTPServer(("127.0.0.1", 0), OfflineModel) as server:
+            self.env.update(KIMI_CODE_HOME=str(self.root / "native-kimi"), KIMI_DISABLE_TELEMETRY="1",
+                            KIMI_CODE_REGION_MARKER="off", KIMI_MODEL_NAME="lounge-offline",
+                            KIMI_MODEL_API_KEY="local-fixture-only", KIMI_MODEL_PROVIDER_TYPE="openai",
+                            KIMI_MODEL_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+            server.requests = []
+            server.responses = [tool_call("read-project-guide", "Read", path="guide.md"),
+                                {"content": "Read the project guide."}]
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                native = self.command(*self.launch)["facts"]["nativeLaunch"]
+                self.apply(("project", "revoke", "demo", "--harness", "kimi"))
+                self.command(*self.launch, code=3)
+            finally:
+                server.shutdown()
+                worker.join()
+
+        self.assertEqual(native["gitRoot"], str(self.project))
+        self.assertEqual(native["guidance"], str(new_guide))
+        read = [event for line in native["stdout"].splitlines() if (event := json.loads(line)).get("role") == "tool"]
+        self.assertEqual([event["tool_call_id"] for event in read], ["read-project-guide"])
+        self.assertIn(new_guide.read_text().strip(), read[0]["content"])
+        self.assertIn(str(new_guide), json.dumps(server.requests[0][0]["messages"]))
+        self.assertEqual(len(server.requests), 2)
