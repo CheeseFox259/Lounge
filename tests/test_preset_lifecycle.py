@@ -1,9 +1,12 @@
+import fcntl
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -125,6 +128,46 @@ class PresetLifecycleTest(unittest.TestCase):
         self.apply("preset", "create", "personal/copied-daily", "--from", "daily-coding")
         copied = self.command("preset", "draft", "personal/copied-daily")["facts"]["draft"]
         self.assertEqual(copied["derivedFrom"]["digest"], selected["preset"]["revision"])
+
+    def test_completed_native_launch_waits_to_persist_its_receipt(self):
+        executable = self.root / "codex"
+        executable.write_text('#!/bin/sh\n' 'case "$1" in --version) echo "codex 1.0"; exit 0;; esac\n'
+                              'touch started\nwhile [ ! -f release ]; do sleep 0.02; done\ntouch exiting\n')
+        executable.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        project = self.root / "demo"
+        project.mkdir()
+        permissions = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        self.apply("project", "add", "demo", "--path", str(project))
+        self.apply("project", "grant", "demo", "--harness", "codex", *permissions)
+        self.apply("door", "scope", "task", "--project", "demo", "--harness", "codex", "--role", "daily-coding",
+                   *permissions)
+        self.apply("preset", "install", "daily-coding", "--harness", "codex")
+        self.apply("preset", "use", "daily-coding", "--task", "task", "--harness", "codex", "--allow-fallback")
+        lock_name = sha256(f"home:{self.home}".encode()).hexdigest() + ".lock"
+        lock_file, = (self.root / "state").rglob(lock_name)
+        launch = ("door", "launch", "codex", "--project", "demo", "--task", "task", "--preset", "daily-coding",
+                  "--prompt", "Work in the scoped project.", "--json")
+        with subprocess.Popen([str(CLI), "--home", str(self.home), *launch], cwd=self.root, env=self.env,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as active:
+            deadline = time.monotonic() + 5
+            while not (project / "started").exists() and active.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            try:
+                self.assertTrue((project / "started").exists())
+                with lock_file.open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    (project / "release").touch()
+                    while not (project / "exiting").exists() and time.monotonic() < deadline:
+                        time.sleep(0.02)
+                    self.assertTrue((project / "exiting").exists())
+                    time.sleep(0.3)
+            finally:
+                (project / "release").touch()
+            stdout, stderr = active.communicate(timeout=10)
+        self.assertEqual(active.returncode, 0, stdout + stderr)
+        recorded = self.command("status", "--task", "task")["facts"]["taskRecord"]
+        self.assertEqual(recorded["verification"]["state"], "process-completed")
 
     def test_minimal_uses_only_the_approved_default_and_repairs_its_exact_revision(self):
         executable = self.root / "codex"

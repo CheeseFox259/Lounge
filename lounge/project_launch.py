@@ -18,6 +18,9 @@ from .result import LoungeError, Result
 from .status import HARNESSES
 
 
+RECEIPT_LOCK_WAIT = 3
+
+
 def native_arguments(harness: str, prompt: str | None, *, clean_session: bool) -> list[str]:
     if harness == "codex":
         sandbox = ["--sandbox", "workspace-write"]
@@ -155,7 +158,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         observed = "Claude returned a complete response with no built-in or MCP tools"
         if observed not in selected["evidence"]["native"]:
             selected["evidence"]["native"].append(observed)
-        with operations.locked({operations.scope}):
+        with operations.locked({operations.scope}, wait=RECEIPT_LOCK_WAIT):
             if preset_sessions.read_receipt(layout, task)[1] == receipt_file:
                 write_document(checked_path(layout.state, preset_sessions.receipt_path(layout, task)), selected)
         result.facts["environment"] = selected
@@ -202,7 +205,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             except (ValueError, KeyError, LoungeError) as error:
                 selected["verification"]["nativeSession"] = "unverified"
                 selected["verification"]["nativeSessionDiagnostic"] = str(error)
-        with operations.locked({operations.scope}):
+        with operations.locked({operations.scope}, wait=RECEIPT_LOCK_WAIT):
             name, current_receipt, _ = preset_sessions.read_receipt(layout, task)
             if current_receipt == receipt_file:
                 write_document(checked_path(layout.state, name), selected)

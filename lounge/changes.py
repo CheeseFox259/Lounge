@@ -228,7 +228,8 @@ class Operations:
             return self.apply_locked(key, plan, stored, log, revert=revert, recovery_digest=recovery_digest)
 
     @contextmanager
-    def locked(self, scopes: set[str], *, read_only: bool = False):
+    def locked(self, scopes: set[str], *, read_only: bool = False, wait: float = 0):
+        deadline = time.monotonic() + wait
         with ExitStack() as locks:
             for scope in sorted(scopes):
                 name = f"{digest(scope.encode())}.lock"
@@ -239,11 +240,16 @@ class Operations:
                 except FileNotFoundError as error:
                     raise LoungeError(3, f"No approved changes for {scope}") from error
                 locks.callback(os.close, descriptor)
-                try:
-                    mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
-                    fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
-                except BlockingIOError as error:
-                    raise LoungeError(3, f"Another change holds the {scope} lock") from error
+                mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
+                while True:
+                    try:
+                        fcntl.flock(descriptor, mode | fcntl.LOCK_NB)
+                        break
+                    except BlockingIOError as error:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise LoungeError(3, f"Another change holds the {scope} lock") from error
+                        time.sleep(min(0.05, remaining))
             yield
 
     def planned_steps(self, plan: dict, stored: list, *, allow_drift: bool = False
