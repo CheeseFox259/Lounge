@@ -325,7 +325,9 @@ def run(args, root, modules, aliases):
             return Result({"projects": [asdict(project) for project in projects.projects(projects.indexes(layout.home))]})
         if args.action == "show":
             project = projects.find(projects.indexes(layout.home), args.project)
-            return Result({"project": projects.describe(project)})
+            return Result({"project": projects.describe(project),
+                           "managedProjectProjection": projects.projection_status(layout, project)},
+                          ("independentNativeProjectDiscovery",))
         if args.action == "permissions":
             return access.evaluate(layout, args.project, args.harness, args.task, args.role)
         if args.action in ("grant", "revoke"):

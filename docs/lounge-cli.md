@@ -34,7 +34,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 
 ## 项目和共享知识
 
-- `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
+- `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要同步 Home 分类索引和本机受管项目配置。所有受管 Harness 从同一登记解析项目名、目录和指导入口。`lounge project show demo` 核对本机副本。`catalog-only` 表示当前设备直接使用 Home 索引，`drift` 可用 `lounge project update demo` 审阅修复。移动目录会撤销旧路径的受管设备授权。移除登记同时移除受管副本。项目文件由自己的仓库拥有。
 - `lounge project grant demo --harness kimi --operation read --operation write --operation shell` 单独审批本机设备范围。用 `lounge door scope task-1 --project demo --harness kimi --role daily-coding --operation read --operation write --operation shell` 单独审批本次任务。两个命令均需按各自的摘要应用。
 - `lounge door launch kimi --project demo --task task-1 --preset daily-coding` 从已登记的项目根打开原生会话。管理入口核对项目、设备、任务和角色的权限交集。当前项目启动适配接受 `read`、`write`、`shell` 均获准的任务。默认以交互方式使用原生 CLI。指定 `--prompt` 可运行一轮非交互任务，搭配 `--json` 返回原生进程输出。该模式会把明确登记的指导入口加到请求中。
 - 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。

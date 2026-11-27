@@ -9,7 +9,7 @@ import tomllib
 
 from .changes import Change, Operations, file_record
 from .contracts import identifier
-from .files import File, checked_path, digest, inspect_file, json_object, relative
+from .files import File, checked_path, digest, digest_file, directory_identity, inspect_file, json_object, payload, relative
 from .layout import Layout, path_key
 from .result import LoungeError, Result
 
@@ -159,6 +159,31 @@ def home_operations(layout: Layout) -> Operations:
     return Operations(layout.state, f"home:{layout.home}", {"home": layout.home, "local-state": layout.state})
 
 
+def projection_path(layout: Layout, project_id: str) -> str:
+    return f"projects/{digest(str(layout.home).encode())}/{project_id}.json"
+
+
+def projection_file(project: Project) -> File:
+    return File(payload({"schemaVersion": 1, "project": asdict(project)}), 0o600)
+
+
+def projection_status(layout: Layout, project: Project) -> dict:
+    target = checked_path(layout.state, projection_path(layout, project.id))
+    observed = inspect_file(target)
+    state = "catalog-only" if observed is None else "current" if observed == projection_file(project) else "drift"
+    return {"path": str(target), "state": state}
+
+
+def projection_condition(layout: Layout, project: Project) -> dict:
+    path = projection_path(layout, project.id)
+    target = checked_path(layout.state, path)
+    observed = inspect_file(target)
+    if observed is not None and observed != projection_file(project):
+        raise LoungeError(4, f"Managed project projection differs from the Home registration: {target}",
+                          actions=(f"Review a new plan with lounge project update {project.id}",))
+    return {"kind": "file", "owner": "local-state", "path": path, "expected": file_record(observed)}
+
+
 def legacy_workspace(layout: Layout) -> tuple[File | None, set[Path]]:
     file = inspect_file(checked_path(layout.home, "repos/workspaces.txt"))
     if file is None:
@@ -225,7 +250,16 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
     intent = {"command": f"project {command}", "project": identity, "path": str(path) if path else None,
               "name": name, "category": category, "lifecycle": lifecycle, "guidance": guidance}
     if approved:
-        return operations.apply(intent, approved)
+        result = operations.apply(intent, approved)
+        if result.code == 0:
+            plan, _ = operations.saved_plan(approved)
+            verified = [step["target"] for step in plan["steps"] if step["owner"] == "local-state"
+                        and step["path"].startswith("projects/")]
+            if verified:
+                result.facts["managedProjectProjection"] = {"path": verified[0],
+                                                            "state": "removed" if command == "remove" else "current"}
+            result.unknowns += ("independentNativeProjectDiscovery",)
+        return result
     catalog = indexes(layout.home)
     original = find(catalog, identity) if command != "add" else None
     changes = []
@@ -236,7 +270,8 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
             project = Project(identifier(identity), name or identity, str(path), category or "projects",
                               lifecycle, guidance)
         else:
-            project = replace(original, path=str(path) if path else original.path, name=name or original.name,
+            new_path = str(path) if path and path_key(path) != path_key(Path(original.path)) else original.path
+            project = replace(original, path=new_path, name=name or original.name,
                               category=category or original.category, lifecycle=lifecycle or original.lifecycle,
                               guidance=guidance or original.guidance)
         identifier(project.category)
@@ -287,5 +322,28 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
             index.sections[-1] = (block.rstrip() + "\n\n", previous)
         index.sections.append((section.render(project), section))
         changes.append(index.change(project.category))
+    registered = project or original
+    projection = projection_path(layout, registered.id)
+    target = checked_path(layout.state, projection)
+    before = inspect_file(target)
+    after = projection_file(project) if project is not None else None
+    changes.append(Change("local-state", projection, before, after))
+    if before == after:
+        conditions.append({"kind": "file", "owner": "local-state", "path": projection, "expected": file_record(before)})
+    if project is not None:
+        root = Path(project.path)
+        location = directory_identity(root)
+        if location is None:
+            raise LoungeError(3, f"Project directory is missing: {root}")
+        conditions.append({"kind": "project-directory", "owner": "project", "path": project.path, "expected": location})
+        if project.guidance is not None:
+            guide = checked_path(root, project.guidance)
+            guidance_state = digest_file(guide)
+            if guidance_state is None:
+                raise LoungeError(3, f"Project guidance does not exist: {guide}")
+            conditions.append({"kind": "absolute-file", "path": str(guide), "expected": guidance_state})
     conditions.append(catalog_precondition(catalog, changes))
-    return operations.preview(intent, changes, dry_run=dry_run, preconditions=conditions)
+    result = operations.preview(intent, changes, dry_run=dry_run, preconditions=conditions)
+    result.facts["managedProjectProjection"] = {"path": str(target), "state": "planned"}
+    result.unknowns += ("independentNativeProjectDiscovery",)
+    return result

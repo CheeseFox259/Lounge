@@ -92,6 +92,58 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.assertTrue(self.guide.is_file())
         self.assertEqual(settings.read_text(), configuration)
 
+    def test_one_project_plan_synchronizes_managed_harness_discovery_and_removal(self):
+        claude = self.probe.with_name("claude")
+        claude.write_text('#!/bin/sh\n' 'printf "%s\\n" "$PWD" "$@"\n')
+        claude.chmod(0o755)
+        self.probe.write_bytes(claude.read_bytes())
+        old = self.project / "AGENTS.md"
+        new = self.project / "docs/guide.md"
+        new.parent.mkdir()
+        new.write_text("# Updated project guidance\n")
+        preview = self.command(*self.add)["facts"]
+        self.assertEqual({step["owner"] for step in preview["plan"]["steps"]}, {"home", "local-state"})
+        projection = Path(preview["managedProjectProjection"]["path"])
+        self.assertFalse(projection.exists())
+        self.command(*self.add, "--apply", preview["plan"]["digest"])
+        self.assertEqual(self.command("project", "show", "demo")["facts"]["managedProjectProjection"]["state"], "current")
+        for harness in ("kimi", "claude"):
+            self.apply(tuple(harness if arg == "kimi" else arg for arg in self.grant))
+            scope = tuple(harness if arg == "kimi" else f"{harness}-task" if arg == "sample-task" else arg for arg in self.scope)
+            self.apply(scope)
+        update = ("project", "update", "demo", "--category", "maintenance", "--lifecycle", "maintenance",
+                  "--name", "Renamed Sample", "--guidance", "docs/guide.md")
+        self.apply(update)
+        original_projection = projection.read_bytes()
+        for harness in ("kimi", "claude"):
+            launch = ("door", "launch", harness, "--project", "Renamed Sample", "--task", f"{harness}-task",
+                      "--preset", "daily-coding", "--prompt", "Read the guide.")
+            facts = self.command(*launch)["facts"]["nativeLaunch"]
+            self.assertEqual(facts["guidance"], str(new))
+            self.assertIn(str(new), facts["stdout"])
+            self.assertNotIn(str(old), facts["stdout"])
+        projection.write_text("{}")
+        self.assertEqual(self.command("project", "show", "demo")["facts"]["managedProjectProjection"]["state"], "drift")
+        self.command(*launch, code=4)
+        self.apply(update)
+        self.assertEqual(projection.read_bytes(), original_projection)
+
+        replacement = self.root / "replacement checkout"
+        replacement.mkdir()
+        replacement_guide = replacement / "AGENTS.md"
+        replacement_guide.write_text("# Replacement project guidance\n")
+        move = ("project", "update", "demo", "--path", str(replacement), "--guidance", "AGENTS.md")
+        self.apply(move)
+        self.assertEqual(json.loads(projection.read_text())["project"]["path"], str(replacement))
+        self.command(*launch, code=3)
+        moved = self.command("project", "show", "Renamed Sample")["facts"]["project"]
+        self.assertEqual(moved["path"], str(replacement))
+        self.apply(("project", "remove", "demo"))
+        self.assertFalse(projection.exists())
+        self.assertTrue(new.is_file())
+        self.assertTrue(old.is_file())
+        self.assertTrue(replacement_guide.is_file())
+
     def test_approved_grant_and_launch_do_not_follow_a_replaced_project_directory(self):
         self.apply(self.add)
         approval = self.command(*self.grant)["facts"]["plan"]["digest"]

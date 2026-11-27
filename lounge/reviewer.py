@@ -15,7 +15,7 @@ from .files import checked_path, digest, payload, write_document
 from .layout import Layout
 from .preset_sessions import read_receipt
 from .presets import is_independent_reviewer, prepared, resolve
-from .projects import catalog_precondition, find, home_operations, indexes
+from .projects import catalog_precondition, find, home_operations, indexes, projection_condition
 from .result import LoungeError, Result
 from .reviewer_native import run_native_review, selected_pi_model
 from .status import HARNESSES
@@ -67,7 +67,7 @@ def review_restore_checks(layout, receipt):
     if preset.owner == "home":
         _, installation_checks = prepared(layout, preset, harness)
         checks.extend(installation_checks)
-    return [*checks, catalog_precondition(catalog, []), preset.condition()]
+    return [*checks, catalog_precondition(catalog, []), preset.condition(), projection_condition(layout, project)]
 
 
 def run_review(layout: Layout, args: argparse.Namespace) -> Result:
@@ -114,7 +114,7 @@ def run_review(layout: Layout, args: argparse.Namespace) -> Result:
         repo = Path(project.path)
         if location["gitRoot"] != str(repo):
             raise LoungeError(3, "Reviewer requires a registered Git worktree root")
-        checks.extend([catalog_precondition(catalog, []), preset.condition()])
+        checks.extend([catalog_precondition(catalog, []), preset.condition(), projection_condition(layout, project)])
         if project.guidance:
             args.guidance = list(dict.fromkeys([project.guidance, *args.guidance]))
         if len(args.file) + len(args.guidance) > MAX_FILES:

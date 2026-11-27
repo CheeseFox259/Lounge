@@ -13,7 +13,7 @@ from .contracts import identifier
 from .files import checked_path, write_document
 from .layout import Layout
 from . import preset_native, preset_sessions, presets
-from .projects import find, home_operations, indexes
+from .projects import find, home_operations, indexes, projection_condition
 from .result import LoungeError, Result
 from .status import HARNESSES
 
@@ -72,6 +72,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             raise LoungeError(3, "Project changes need recovery before launch", actions=("Run lounge doctor",))
         catalog = indexes(layout.home)
         project = find(catalog, name)
+        projection = projection_condition(layout, project)
         _, receipt_file, selected = preset_sessions.read_receipt(layout, task, optional=True)
         if selected is not None:
             identity = selected["preset"]["id"]
@@ -80,6 +81,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             recorded_role = selected["permissions"]["role"]
             selected = preset_sessions.selected_for_launch(layout, task, harness, project.id, recorded_role)
             _, conditions = preset_sessions.recheck(layout, selected)
+            conditions.append(projection)
             operations.check_preconditions(conditions)
             route = selected["recovery"]["selection"]
             if plan_session and route["strategy"] == "antigravity-edit":
