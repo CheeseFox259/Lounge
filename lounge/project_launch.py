@@ -78,7 +78,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             operations.check_preconditions(conditions)
             route = selected["recovery"]["selection"]
         else:
-            if role == "backend" or role not in ROLES:
+            if role in {"backend", "frontend"} or role not in ROLES:
                 raise LoungeError(3, "Select the task environment with lounge preset use before launching")
             if harness == "antigravity" and not plan_session:
                 raise LoungeError(3, "Use --plan-session for Antigravity launch from the registered directory")

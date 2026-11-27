@@ -276,7 +276,7 @@ def revision_change(layout: Layout, args) -> Result:
 
 def installation_files(layout: Layout, item: Definition, harness: str) -> dict[str, File]:
     prefix = local_path(layout, f"installed/{item.value['id']}/{item.revision}/{harness}")
-    selected_route = item.value.get("adapters", {}).get(harness, "wardrobe" if harness == "pi" else None)
+    selected_route = portable.adapter_for(item.value, harness)
     if selected_route is None:
         raise LoungeError(3, f"This Preset declares no {harness} adapter")
     details = {"schemaVersion": 1, "preset": item.reference(), "harness": harness, "strategy": selected_route,

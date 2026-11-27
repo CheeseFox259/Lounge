@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from tools.presets import PI_ADAPTER, PI_TOOLS
+from tools.presets import PI_ADAPTER, PI_TOOLS, PROJECT_SANDBOXES
 
 from . import access, presets
 from .contracts import HARNESSES, identifier
@@ -156,7 +156,7 @@ def selection(layout, item, harness, prepared, allowed, *, native_revision, allo
             if allowed != access.PERMISSIONS:
                 raise LoungeError(3, "The native coding fallback requires this task to allow read, write, and shell")
             degradations.append("Native configuration and model-visible resources remain Harness-owned")
-        elif strategy == "native-project-sandbox":
+        elif strategy in PROJECT_SANDBOXES:
             if allowed != access.PERMISSIONS:
                 raise LoungeError(3, "The native project sandbox requires approved read, write, and shell")
             route["arguments"] = list(CODEX_PROJECT_SANDBOX)
@@ -207,7 +207,7 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
         return [*prefix, "--plan-digest", route["nativePlanDigest"], "--",
                 *(["--print", prompt] if prompt is not None else [])]
     executable = route["executable"]
-    if strategy == "native-project-sandbox":
+    if strategy in PROJECT_SANDBOXES:
         if prompt is None:
             raise LoungeError(3, "The native project sandbox requires a task prompt")
         return [executable, *route["arguments"], "--", prompt]

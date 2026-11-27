@@ -3,11 +3,13 @@ from __future__ import annotations
 from contextlib import nullcontext
 from pathlib import Path
 
+from tools.presets import WORKTREE_SANDBOX
+
 from . import access, capabilities, presets
 from .changes import Change, file_record
 from .contracts import HARNESSES, environment_receipt, identifier, sha256
 from .files import File, checked_path, digest, inspect_file, json_object, payload, read_document
-from .projects import home_operations
+from .projects import git_checkout, home_operations
 from .result import LoungeError, Result
 
 
@@ -137,6 +139,20 @@ def with_workbench_lock(layout, receipt):
     return locked(workbench(layout))
 
 
+def linked_worktree(project):
+    root = Path(project.path)
+    checkout = git_checkout(root)
+    if checkout is None or checkout[0] != root or checkout[1] is None:
+        raise LoungeError(3, "Register and approve the root of a separate linked Git worktree for this Preset")
+    link = checked_path(root, ".git")
+    registration = inspect_file(link)
+    if registration is None:
+        raise LoungeError(3, "The linked Git worktree registration is missing")
+    condition = presets.source_condition(link, registration)
+    worktree = {"commonGitDirectory": str(checkout[1]), "linkDigest": condition["expected"]["sha256"]}
+    return worktree, condition
+
+
 def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, capability_names, group_names,
                 native_revision):
     from . import preset_native
@@ -144,6 +160,11 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
     installed, installation_conditions = presets.prepared(layout, item, harness)
     if installed["strategy"] == "native-plan":
         allowed &= {"read"}
+    if installed["strategy"] == WORKTREE_SANDBOX:
+        if capability_names or group_names or item.value.get("toolboxCapabilities") or item.value.get("compatibilityGroups"):
+            raise LoungeError(3, "The linked-worktree sandbox requires separate routes for optional capabilities and tools")
+        worktree, condition = linked_worktree(project)
+        conditions.append(condition)
     acquired, capability_conditions = selected_capabilities(
         layout, [*item.value.get("toolboxCapabilities", []), *capability_names], task, harness, project, allowed,
     )
@@ -152,6 +173,9 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
         layout, item, harness, installed, allowed, native_revision=native_revision,
         allow_fallback=allow_fallback, allow_degraded=allow_degraded, groups=groups,
     )
+    if installed["strategy"] == WORKTREE_SANDBOX:
+        route["worktree"] = worktree
+        route["separateAuthorization"] = ["browser", "screenshots", "local-service", "additional-directories"]
     conditions += [item.condition(), *installation_conditions, *capability_conditions, *group_conditions, *route_conditions]
     receipt = environment_receipt({
         "schemaVersion": 1, "taskId": task, "harness": harness, "frontend": "cli",
