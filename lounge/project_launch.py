@@ -157,8 +157,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         stdout, stderr = process.communicate()
     purpose = "edit" if antigravity_strategy == "antigravity-edit" else "plan"
     native_result, native_failure = preset_native.antigravity_result(stdout, purpose) if capture_result else (None, None)
-    if capture_result and antigravity_strategy == "antigravity-edit" and native_result is None:
-        native_failure = "Antigravity returned no terminal edit result"
+    if capture_result and native_result is None:
+        native_failure = f"Antigravity returned no terminal {purpose} result"
     if capture_result and not as_json:
         sys.stdout.write(stdout)
         sys.stdout.flush()

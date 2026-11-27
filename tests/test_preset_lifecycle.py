@@ -161,7 +161,10 @@ class PresetLifecycleTest(unittest.TestCase):
 
     def test_acquired_toolbox_input_is_pinned_and_handed_to_the_native_task(self):
         executable = self.root / "agy"
-        executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        executable.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\n'
+            'printf \'%s\\n\' \'{"event":"result","result":{"status":"SUCCESS","response":"Ready"}}\'\n'
+        )
         executable.chmod(0o700)
         self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
         project = self.root / "demo"
@@ -255,6 +258,11 @@ class PresetLifecycleTest(unittest.TestCase):
             stream.write_text(json.dumps({"event": "init", "init": {}}) + "\n" + json.dumps({
                 "event": "result", "result": {"status": status, "response": response},
             }) + "\n")
+
+        stream.write_text('{"event":"init","init":{}}\n')
+        failure = self.command(*launch, code=1)
+        self.assertIn("Antigravity returned no terminal plan result", failure["diagnostics"])
+        self.assertEqual(failure["facts"]["environment"]["verification"]["state"], "native-result-failed")
 
         native_result("SUCCESS", "")
         failure = self.command(*launch, code=1)
