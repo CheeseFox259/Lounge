@@ -11,6 +11,7 @@
   "compatibility": {"pi": ">=1.6.0"},
   "deviceRequirements": [],
   "scope": {"write": "native-project-grants", "delegation": "explicit-authorization"},
+  "adapters": {"pi": "wardrobe", "codex": "native-coding", "claude": "native-coding", "kimi": "native-coding", "antigravity": "native-plan"},
   "role": {
     "instructions": ["Read the selected project's guidance. Make the requested change and report the checks you ran."],
     "inputs": ["Task goal", "Target project and worktree", "Acceptance checks"],
