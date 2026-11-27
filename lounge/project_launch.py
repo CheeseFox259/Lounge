@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import shutil
@@ -121,7 +121,14 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         if not independent:
             process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     if independent:
-        result = research.run(route["executable"], root, prompt, item.value["role"], research_documents)
+        @contextmanager
+        def check_research_launch():
+            with operations.locked({operations.scope}):
+                operations.check_preconditions(conditions)
+                yield
+
+        result = research.run(route["executable"], root, prompt, item.value["role"], research_documents,
+                              launch_context=check_research_launch)
         native = result.facts["nativeLaunch"]
         native.update(harness=harness, project=project.id, task=task, role=role, configuration=route["strategy"], exitCode=0)
         selected.update(runtime=native["runtime"], model=native["model"],
