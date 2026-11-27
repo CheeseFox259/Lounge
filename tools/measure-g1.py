@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -167,6 +168,19 @@ def pdf_fixtures(root, env, commands, runs):
     return observations
 
 
+def xlsx_fixtures(root, env, commands, runs):
+    if commands["pi"]["state"] != "observed" or importlib.util.find_spec("openpyxl") is None:
+        return []
+    loader = ("test_xlsx_native_projection.XlsxNativeProjectionTest."
+              "test_uses_existing_bash_without_changing_native_tool_or_skill_projection")
+    fixture_env = {**env, "PYTHONPATH": str(ROOT / "tests"), "LOUNGE_TEST_XLSX": "1"}
+    samples = []
+    for _ in range(runs):
+        output, _, _ = capture([sys.executable, "-B", "-m", "unittest", loader], root, fixture_env)
+        samples.append(json.loads(output))
+    return samples
+
+
 def check_budgets(data):
     checks = []
     skipped = []
@@ -226,6 +240,19 @@ def check_budgets(data):
             restored = (row["elapsedMs"][2] for row in samples)
         at_most(f"{harness}.pdfEnabledFullTurnMedianMs", median(enabled), limits["enabledFullTurnMedianMs"])
         at_most(f"{harness}.pdfRestoredFullTurnMedianMs", median(restored), limits["restoredFullTurnMedianMs"])
+    xlsx = data["xlsxFixtures"]
+    if xlsx and probes["pi"].get("version") == TARGETS[("pi", "cli")]:
+        for phase in ("enabled", "restored"):
+            at_most(f"pi.xlsx.{phase}.toolProjectionDeltaBytes",
+                    max(abs(row[phase]["toolProjectionBytes"] - row["default"]["toolProjectionBytes"]) for row in xlsx),
+                    POLICY_LIMITS["defaultLowFrequencyToolSchemaBytesDelta"])
+            at_most(f"pi.xlsx.{phase}.systemPromptDeltaBytes",
+                    max(abs(row[phase]["systemPromptBytes"] - row["default"]["systemPromptBytes"]) for row in xlsx),
+                    POLICY_LIMITS["defaultLowFrequencySkillSummaryBytesDelta"])
+        at_most("pi.xlsx.residualProcesses", max(row["residualProcesses"] for row in xlsx),
+                POLICY_LIMITS["addedPersistentProcesses"])
+    else:
+        skipped.append("Pi XLSX comparisons require the pinned native executable and openpyxl.")
     return checks, skipped
 
 
@@ -252,6 +279,7 @@ def main():
             "launchProbes": commands,
             "piPresets": pi_presets(root, env, args.daily.resolve(), args.samples),
             "pdfFixtures": pdf_fixtures(root, env, commands, args.samples),
+            "xlsxFixtures": xlsx_fixtures(root, env, commands, args.samples),
         }
         if args.check:
             checks, skipped = check_budgets(output)

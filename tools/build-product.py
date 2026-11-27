@@ -23,6 +23,7 @@ from lounge.result import LoungeError
 
 EXPLICIT_FILES = {
     "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
+    "capabilities/xlsx/README.md", "capabilities/xlsx/capability.json", "capabilities/xlsx/read.py",
     "templates/knowledge/README.md", "templates/repos/README.md",
     "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
     "capabilities/pdf-text/README.md", "capabilities/pdf-text/capability.json", "capabilities/pdf-text/extract.mjs",

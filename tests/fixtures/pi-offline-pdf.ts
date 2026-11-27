@@ -56,8 +56,14 @@ export default function (pi: ExtensionAPI) {
       stream.push({ type: "start", partial: message });
       const readPath = process.env.LOUNGE_FIXTURE_READ;
       const pdfSelected = tools.some(({ name }) => name === "lounge_pdf_text");
-      if (lastMessage?.role === "user" && (pdfSelected || readPath)) {
-        const call = {
+      const commands: string[] = JSON.parse(process.env.LOUNGE_FIXTURE_COMMANDS ?? "[]");
+      const commandIndex = messages.filter(({ role }) => role === "toolResult").length;
+      const command = commands[commandIndex];
+      if (command || (lastMessage?.role === "user" && (pdfSelected || readPath))) {
+        const call = command ? {
+          type: "toolCall" as const, id: `lounge-fixture-bash-${commandIndex}`,
+          name: "bash", arguments: { command },
+        } : {
           type: "toolCall" as const, id: pdfSelected ? "lounge-fixture-pdf" : "lounge-fixture-read",
           name: pdfSelected ? "lounge_pdf_text" : "read",
           arguments: { path: pdfSelected ? process.env.LOUNGE_FIXTURE_PDF ?? "sample.pdf" : readPath },
