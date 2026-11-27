@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+from contextlib import ExitStack
+import json
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 
 from .access import PERMISSIONS, ROLES, permission_facts, safe_grant_project
 from .contracts import identifier
@@ -50,6 +53,14 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
     operations = home_operations(layout)
     if not operations.directory.is_dir():
         raise LoungeError(3, "Project launch requires an approved device grant and task scope")
+    with ExitStack() as lifetime:
+        lifetime.enter_context(operations.locked({preset_sessions.launch_scope(operations, task)}))
+        return launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
+                           as_json=as_json, clean_session=clean_session, plan_session=plan_session)
+
+
+def launch_task(layout, operations, lifetime, harness, name, task, role, prompt, *, as_json, clean_session, plan_session):
+    observer = None
     with operations.locked({operations.scope}):
         pending = operations.interrupted()
         if pending and pending["state"] not in {"completed", "rolled-back"}:
@@ -85,6 +96,7 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
         guidance = str(root / project.guidance) if project.guidance else None
         if prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
+        pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
         if selected is None:
             executable = shutil.which(HARNESSES[harness])
             if executable is None:
@@ -92,9 +104,13 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
             command = [str(Path(executable).absolute()), *native_arguments(harness, prompt, clean_session=clean_session)]
         else:
             item = presets.resolve(layout, identity, selected["preset"]["revision"])
-            prompt = preset_native.role_prompt(item.value, prompt)
-            command = preset_native.command(route, harness, prompt, clean_session=clean_session)
-        pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
+            prompt = preset_native.role_prompt(item.value, prompt, selected)
+            native_session = selected["recovery"].get("nativeSession")
+            if route["strategy"] == "wardrobe" and not native_session:
+                observer = lifetime.enter_context(tempfile.TemporaryFile(mode="w+b"))
+                pipes["pass_fds"] = (observer.fileno(),)
+            command = preset_native.command(route, harness, prompt, clean_session=clean_session,
+                                            native_session=native_session, observer=observer.fileno() if observer else None)
         process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
@@ -112,9 +128,19 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
             native["nativeConfiguration"] = configuration
         selected["verification"] = {"state": "process-completed" if process.returncode == 0 else "process-failed",
                                     "exitCode": process.returncode}
-        selected["evidence"]["mechanical"].append("Native CLI exit observed")
+        if "Native CLI exit observed" not in selected["evidence"]["mechanical"]:
+            selected["evidence"]["mechanical"].append("Native CLI exit observed")
         if route.get("runtimeVersion"):
             selected["runtime"] = route["runtimeVersion"]
+        if observer is not None:
+            observer.seek(0)
+            try:
+                session_file = json.loads(observer.read(65536))["file"]
+                selected["recovery"]["nativeSession"] = preset_native.wardrobe_session(route, session_file, root)
+                selected["evidence"]["native"].append("Wardrobe confirmed an indexed session bound to this exact revision and project")
+            except (ValueError, KeyError, LoungeError) as error:
+                selected["verification"]["nativeSession"] = "unverified"
+                selected["verification"]["nativeSessionDiagnostic"] = str(error)
         with operations.locked({operations.scope}):
             name, current_receipt, _ = preset_sessions.read_receipt(layout, task)
             if current_receipt == receipt_file:

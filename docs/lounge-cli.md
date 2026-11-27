@@ -91,6 +91,35 @@ lounge maintain preview perfect-pi/implementation-workflow \
 
 验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
 
+## 选择与维护 Preset
+
+`lounge preset list` 列出 Product 参考定义和 Home 定义。`lounge preset show daily-coding` 显示准确修订、工具、角色契约和适配策略。Daily 的高频技能为 `implement`、`tdd`、`code-review` 与 `diagnosing-bugs`。Pi 中的 `implement` 仍为手动调用。Minimal Coding 提供精简工具基线，PDF、DOCX 和 XLSX 等低频资源通过 Toolbox 按需取得。
+
+以下例子假定已登记 `demo`，并已为 Codex 批准设备范围与 `daily` 任务范围。每个写入命令先预览，再用该命令返回的 `--apply DIGEST` 明确批准。
+
+```sh
+lounge preset install daily-coding --harness codex
+lounge preset use daily-coding --harness codex --task daily --allow-fallback
+lounge door launch codex --project demo --task daily --preset daily-coding --prompt '实现并验证已批准的任务。'
+lounge status --task daily --effective
+lounge preset release daily
+lounge preset restore daily
+```
+
+Codex、Claude Code 和 Kimi Code 的编码替代路径要求任务同时批准读、写和 Shell。Antigravity 使用原生 `--sandbox --mode plan`，受管选择仅允许读。选择备用路径需要 `--allow-fallback`。回执将原生进程退出、资源准备和实际模型可见性独立记录。原生模型、工具权限和上下文无法确认时标为 `unknown`。`door launch` 将角色契约和已批准的资源交接加入 `--prompt`；在其他 Harness 打开交互会话后，可用 `preset show` 查看角色契约。内置 Reviewer 使用独立只读 `lounge door review`。
+
+Pi 路径可用 `preset install ID --harness pi` 生成不激活的导入包。按 CLI 说明在 Pi 执行 `/wardrobe import …`、检查原生修订，并用 `/wardrobe bind` 绑定所需本机命令。用 `preset use ID --harness pi --task ID --native-revision REVISION` 绑定已批准的原生修订。设置 `LOUNGE_WARDROBE_DIR`、`WARDROBE_NATIVE_AGENT_DIR` 和 `WARDROBE_PI_CLI`，分别指向 Wardrobe manager 目录、Pi 原生 agent 目录以及 Pi 的模块化 CLI 入口。Wardrobe 缺失或版本不兼容时，`--allow-fallback` 可选择直接 Pi 工具和技能投影。直接路径要求无必需的设备绑定。确认工作目录的原生信任和真实模型后启动。直接投影和其他备用路径的恢复重建任务级选择。Wardrobe 路径取得原生会话绑定后，恢复并再次启动会继续准确绑定的会话。
+
+用 `--capability ID` 将已通过 Toolbox 为同一任务取得的合同加入回执，用 `--group DIGEST` 选择 Workbench 已安装的完整验证组合。必须先完成各自的审批，Preset 审批再次检查选中的资源和输入。文件交接、能力激活与调用各自记录。需要单独会话的能力使用 Toolbox 回执里的原生路线。带有未解析的模型偏好、扩展或可选绑定时，先审阅降级再明确传入 `--allow-degraded`。
+
+用 `lounge preset create personal/auditor --from blank --name 'Authorization Auditor'` 创建空白草稿，或用 `--from daily-coding` 复制已有定义。`--from current --task daily` 从任务回执复制共享定义及已选资源。用 `preset draft ID --json` 读取已保存的草稿，取 `facts.draft` 写入编辑用的 JSON 文件。用 `preset edit ID --from FILE` 审阅并应用编辑，`preset review ID` 查看权限、资源、模型偏好、设备需求和适配差异，最后审批 `preset save ID` 创建精确修订。
+
+- `preset update ID --from FILE` 为已保存的角色准备新草稿，`preset save ID` 保存。`preset rollback ID --revision DIGEST` 选择 Home 的旧修订。任务回执继续保留原批准的修订。
+- `preset repair ID --harness HARNESS --revision DIGEST` 从相同定义重建设备上的准备文件。修复原生 Pi 环境使用 `/wardrobe repair` 或 `/wardrobe verify`。
+- `preset default ID --harness codex` 审批今后 Lounge 任务选择使用的默认修订。之后用 `preset use default --harness codex --task ID`。Pi 的原生启动默认由 `/wardrobe default` 管理。安装、使用、恢复和导入独立于默认设置。
+- `preset export ID --revision DIGEST --output FILE` 审批导出可移植定义，`preset import FILE` 审批后在接收方 Home 记录为不活动修订。身份冲突时先审阅更新。导出不携带本机绑定、认证或会话。
+- `preset remove ID --revision DIGEST` 在核对任务、已批准范围和受管默认引用后移除 Home 定义。原生修订及其会话继续由所属 Harness 在自身入口管理。
+
 ## 按需 Capability
 
 `lounge capability search pdf` 和 `lounge capability show pdf-text` 查看目录、来源、资源摘要、适用 Harness 和取得方式。低频能力延迟到显式查找或取得时读取。

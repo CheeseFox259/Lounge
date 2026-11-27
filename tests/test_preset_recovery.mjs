@@ -317,3 +317,110 @@ test('Lounge restores the bound Pi revision after the startup default changes', 
     assert.equal(raw(file), repairedTranscript);
   } finally { await harness.dispose(); }
 });
+
+test('Home authoring selects an exact Wardrobe revision for a real custom-role turn', { skip: !fixtureRoot }, async context => {
+  const { createFixtureHarness } = await import(pathToFileURL(join(fixtureRoot, 'fixtures/index.mjs')));
+  const evidenceDir = mkdtempSync(join(tmpdir(), 'lounge-managed-preset-'));
+  context.after(() => rmSync(evidenceDir, { recursive: true, force: true }));
+  const harness = await createFixtureHarness({ label: 'lounge-managed-preset', evidenceDir });
+  try {
+    const manager = join(fixtureRoot, 'packages/wardrobe');
+    const agent = harness.agentPath('primary');
+    const home = join(harness.sandbox.work, 'lounge-home');
+    const recipient = join(harness.sandbox.work, 'recipient');
+    mkdirSync(home);
+    mkdirSync(recipient);
+    const project = harness.sandbox.project;
+    const provider = join(project, '.pi/extensions/provider.ts');
+    mkdirSync(dirname(provider), { recursive: true });
+    copyFileSync(join(root, 'tests/fixtures/pi-offline-pdf.ts'), provider);
+    writeFileSync(join(project, 'authorization.txt'), 'Default deny; grant project reads explicitly.\n');
+    const { ProjectTrustStore } = await import(pathToFileURL(join(dirname(harness.runtime.cliPath), 'core/trust-manager.js')));
+    new ProjectTrustStore(agent).set(project, true);
+    const extraEnv = { WARDROBE_REGISTRY: `${harness.server.origin}/npm/`, LOUNGE_WARDROBE_DIR: manager,
+      WARDROBE_NATIVE_AGENT_DIR: agent, WARDROBE_PI_CLI: harness.runtime.cliPath,
+      XDG_STATE_HOME: join(harness.sandbox.work, 'state'), XDG_DATA_HOME: join(harness.sandbox.work, 'data'),
+      XDG_CACHE_HOME: join(harness.sandbox.work, 'cache'), PI_OFFLINE: '1', LOUNGE_FIXTURE_READ: 'authorization.txt' };
+    const env = harness.sandbox.childEnv({ agentDir: agent, extra: extraEnv });
+    const cli = async (args, { status = 0, target = home } = {}) => {
+      const result = await harness.sandbox.runner.run('python3', ['-B', join(root, 'bin/lounge'), '--home', target, ...args, '--json'], { cwd: project, env });
+      assert.equal(result.code, status, result.stdout || result.stderr);
+      return JSON.parse(result.stdout).facts;
+    };
+    const apply = async (args, target) => {
+      const review = await cli(args, { target });
+      return cli([...args, '--apply', review.plan.digest], { target });
+    };
+    const id = 'personal/authorization-auditor';
+    await apply(['preset', 'create', id, '--from', 'blank', '--name', 'Authorization Auditor']);
+    const draft = (await cli(['preset', 'draft', id])).draft;
+    const edit = join(harness.sandbox.work, 'edit.json');
+    draft.purpose = 'Audit the project authorization policy with evidence.';
+    draft.capabilities = ['code.read', 'code.search'];
+    draft.deviceRequirements = [{ id: 'audit-command', purpose: 'Required device binding check', required: true, kind: 'command' }];
+    draft.role.instructions = ['Inspect authorization.txt and report the default rule.'];
+    writeFileSync(edit, JSON.stringify(draft));
+    await apply(['preset', 'edit', id, '--from', edit]);
+    const first = (await apply(['preset', 'save', id])).preset.revision;
+    const prepared = await apply(['preset', 'install', id, '--harness', 'pi']);
+    await harness.pi.runOk('primary', ['install', manager]);
+    const shell = await harness.pi.rpc('primary', { extraEnv });
+    let native;
+    try {
+      await shell.command('wardrobe adopt --yes');
+      await shell.command(`wardrobe import ${JSON.stringify(prepared.installation.packageDirectory)} --yes`);
+      const result = (await shell.readCustomEntries('wardrobe.native-result')).at(-1)?.data;
+      assert.equal(result?.ok, true, JSON.stringify(result));
+      native = result.profile;
+      await shell.command('wardrobe default pi');
+    } finally { await shell.close(); }
+    new ProjectTrustStore(native.agentDir).set(project, true);
+    const defaultBefore = read(join(agent, 'wardrobe/native.json')).default;
+    await apply(['project', 'add', 'policy', '--path', project]);
+    await apply(['project', 'grant', 'policy', '--harness', 'pi', '--operation', 'read']);
+    await apply(['door', 'scope', 'audit', '--project', 'policy', '--harness', 'pi', '--role', id, '--operation', 'read']);
+    const use = ['preset', 'use', id, '--harness', 'pi', '--task', 'audit', '--native-revision', native.id];
+    await cli(use, { status: 3 });
+    const binding = join(harness.sandbox.work, 'audit-command');
+    writeFileSync(binding, '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+    const management = await harness.pi.rpc('primary', { extraEnv });
+    try { await management.command(`wardrobe bind ${native.id} audit-command ${JSON.stringify(binding)}`); }
+    finally { await management.close(); }
+    const selected = (await apply(use)).environment;
+    assert.equal(selected.preset.revision, first);
+    assert.equal(selected.recovery.selection.nativeRevision, native.id);
+    assert.deepEqual(selected.deviceRequirements, [{ id: 'audit-command', required: true, state: 'available' }]);
+    const launch = ['door', 'launch', 'pi', '--project', 'policy', '--task', 'audit', '--preset', id,
+      '--prompt', 'Review the default project access rule.'];
+    const run = await cli(launch);
+    const capture = JSON.parse(run.nativeLaunch.stderr.split('\n').find(line => line.startsWith('LOUNGE_FIXTURE ')).slice('LOUNGE_FIXTURE '.length));
+    assert.deepEqual(capture.tools.map(({ name }) => name), ['read', 'grep', 'find', 'ls']);
+    assert.match(run.nativeLaunch.stdout, /End of offline fixture/);
+    const sessionId = run.environment.recovery.nativeSession;
+    assert.ok(sessionId, JSON.stringify(run.environment.verification));
+    const indexed = read(join(agent, 'wardrobe', 'sessions', sessionId + '.json'));
+    assert.equal(indexed.profile, native.id);
+    const firstTurn = raw(indexed.sessionFile);
+    assert.match(firstTurn, /Default deny; grant project reads explicitly/);
+    assert.equal(read(join(agent, 'wardrobe/native.json')).default, defaultBefore);
+    await apply(['preset', 'release', 'audit']);
+    await cli(launch, { status: 3 });
+    draft.version = '1.0.1';
+    draft.purpose = 'Audit project and device authorization policy.';
+    writeFileSync(edit, JSON.stringify(draft));
+    await apply(['preset', 'update', id, '--from', edit]);
+    assert.notEqual((await apply(['preset', 'save', id])).preset.revision, first);
+    await cli(['preset', 'remove', id, '--revision', first], { status: 3 });
+    const restored = (await apply(['preset', 'restore', 'audit'])).environment;
+    assert.equal(restored.preset.revision, first);
+    const resumed = await cli(launch);
+    assert.equal(resumed.environment.recovery.nativeSession, sessionId);
+    assert.ok(raw(indexed.sessionFile).startsWith(firstTurn));
+    assert.ok(raw(indexed.sessionFile).length > firstTurn.length);
+    const bundle = join(realpathSync(harness.sandbox.work), 'auditor.json');
+    await apply(['preset', 'export', id, '--revision', first, '--output', bundle]);
+    await apply(['preset', 'import', bundle], recipient);
+    assert.equal((await cli(['preset', 'show', id], { target: recipient })).revision, first);
+    assert.equal((await cli(['preset', 'default', '--harness', 'pi'], { target: recipient })).default, null);
+  } finally { await harness.dispose(); }
+});

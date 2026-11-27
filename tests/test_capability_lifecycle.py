@@ -197,7 +197,8 @@ class CapabilityLifecycleTest(unittest.TestCase):
         product = self.root / "isolated-product"
         shutil.copytree(CLI.parents[1] / "lounge", product / "lounge")
         (product / "tools").mkdir()
-        shutil.copy2(CLI.parents[1] / "tools/skill_resources.py", product / "tools")
+        for name in ("skill_resources.py", "presets.py", "preset_bindings.py", "preset_share.py"):
+            shutil.copy2(CLI.parents[1] / "tools" / name, product / "tools")
         self.cli = product / "bin/lounge"
         self.cli.parent.mkdir()
         shutil.copy2(CLI, self.cli)
