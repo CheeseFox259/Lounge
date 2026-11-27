@@ -246,8 +246,12 @@ def run(args, root, modules, aliases):
     if args.command == "install":
         return product.install(layout, args.bundle, args.bin_dir, args.harness,
                                dry_run=args.dry_run, approved=args.apply)
+    if args.command == "upgrade":
+        return product.upgrade(layout, args.bundle, dry_run=args.dry_run, approved=args.apply)
+    if args.command == "uninstall":
+        return product.uninstall(layout, dry_run=args.dry_run, approved=args.apply)
     if args.command == "repair":
-        return recovery.repair(layout, args.operation, args.apply, revert=args.rollback)
+        return recovery.repair(layout, args.operation, args.apply, revert=args.rollback, dry_run=args.dry_run)
     if args.command == "bookshelf":
         return knowledge.list_notes(layout) if args.action == "list" else knowledge.show_note(layout, args.id)
     if args.command == "project":
