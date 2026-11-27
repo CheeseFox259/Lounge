@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, localcontext
+from hashlib import sha256
 from io import BytesIO
 import json
 import math
@@ -21,13 +22,17 @@ MAX_CELLS = 1000
 MAX_OUTPUT_BYTES = 256 * 1024
 
 
-def project_file(name):
+def project_file(name, context):
     parts = name.split("/")
     if any(part in ("", ".", "..") for part in parts) or Path(name).suffix.lower() != ".xlsx":
         raise ValueError("Specify a project-relative .xlsx path without . or .. components.")
     with ExitStack() as handles:
         directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
         handles.callback(os.close, directory)
+        if "root" in context:
+            info = os.fstat(directory)
+            if context["root"] != {"device": info.st_dev, "inode": info.st_ino}:
+                raise ValueError("Approved XLSX directory changed.")
         for part in parts[:-1]:
             directory = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             handles.callback(os.close, directory)
@@ -41,6 +46,8 @@ def project_file(name):
             content = source.read(MAX_WORKBOOK_BYTES + 1)
             if len(content) > MAX_WORKBOOK_BYTES:
                 raise ValueError("The workbook exceeds the 32 MiB input limit.")
+            if "input" in context and context["input"] != {"sha256": sha256(content).hexdigest(), "mode": stat.S_IMODE(info.st_mode)}:
+                raise ValueError("Approved XLSX input changed.")
     return content
 
 
@@ -175,13 +182,15 @@ def main():
     parser.add_argument("--sheet", help="Exact worksheet name")
     parser.add_argument("--range", help="A1 cell or rectangular range")
     parser.add_argument("--sum", action="store_true", help="Sum the range's numeric literals and report operands")
+    parser.add_argument("--managed-context", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.sheet is None) != (args.range is None):
         parser.error("Specify --sheet and --range together.")
     if args.sum and args.sheet is None:
         parser.error("--sum requires --sheet and --range.")
     try:
-        result = inspect_workbook(project_file(args.workbook), args)
+        context = json.loads(args.managed_context) if args.managed_context else {}
+        result = inspect_workbook(project_file(args.workbook, context), args)
         output = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8") + b"\n"
         if len(output) > MAX_OUTPUT_BYTES:
             raise ValueError("The result exceeds the 256 KiB output limit. Select a smaller range.")

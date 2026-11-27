@@ -204,8 +204,10 @@ def role_prompt(value, prompt, environment=None):
         for entry in environment["capabilities"]:
             fields = ("id", "method", "resource", "argv", "inputs", "outputs", "operations")
             additions.append("Approved Toolbox handoff: " + json.dumps({field: entry[field] for field in fields}))
-            if entry.get("invocationGuard"):
+            if entry.get("invocationGuard") and entry["id"] == "agent-lounge/docx":
                 additions.append("Run the handoff argv as given. For a DOCX write, append one or more --text arguments.")
+            if entry.get("invocationGuard") and entry["id"] == "agent-lounge/xlsx":
+                additions.append("Run the handoff argv as given. For an XLSX cell selection, append --sheet and --range, with optional --sum.")
             if entry["method"] in {"new-session", "independent-session"}:
                 additions.append("This capability requires its separate recorded native route. Leave it inactive in this session.")
     return "\n".join([f"Selected task role: {value['name']}", *role["instructions"],

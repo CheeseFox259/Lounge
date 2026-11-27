@@ -20,6 +20,7 @@ DEFINITION_FIELDS = ("id title description owner source revision defaultExposure
                      "inputs outputs strategies")
 METHODS = ("native", "on-demand-read", "dynamic", "temporary-preset", "new-session", "independent-session")
 DOCX = "agent-lounge/docx"
+XLSX = "agent-lounge/xlsx"
 
 
 def capability_id(value: str) -> str:
@@ -358,6 +359,8 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
     if identity == DOCX and (not (inputs or outputs) or len(inputs) > 1 or len(outputs) > 1
                             or any(Path(name).suffix.lower() != ".docx" for name in [*inputs, *outputs])):
         raise LoungeError(2, "DOCX requires at most one .docx input and one .docx output, and at least one path")
+    if identity == XLSX and (len(inputs) != 1 or Path(inputs[0]).suffix.lower() != ".xlsx"):
+        raise LoungeError(2, "XLSX requires exactly one .xlsx input")
     documents = document_conditions(project, inputs, outputs)
     command = route["command"]
     argv = None
@@ -367,7 +370,7 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
     acquisition = {"id": identity, "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
                    "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
                    "inputs": inputs, "outputs": outputs, "scriptAuthorized": argv is not None, "nativeState": "unknown"}
-    if identity == DOCX:
+    if identity in (DOCX, XLSX):
         scope_path = access.local_path(layout, "tasks", task)
         scope_conditions = [condition for condition in conditions if condition["kind"] == "project-directory"
                             or condition.get("path") == scope_path]
@@ -381,35 +384,39 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
     return acquisition, [*conditions, *documents, *dependencies]
 
 
-def invoke_docx(layout: Layout, name: str, task: str, harness: str, operation: str,
-                approval: str, paragraphs: list[str]) -> Result:
-    if name not in (DOCX, "docx"):
-        raise LoungeError(2, "Managed invocation is available for the DOCX Capability")
+def invoke_document(layout: Layout, name: str, task: str, harness: str, operation: str, approval: str, *,
+                    paragraphs: list[str], sheet: str | None, cells: str | None, sum_cells: bool) -> Result:
+    identity = {DOCX: DOCX, "docx": DOCX, XLSX: XLSX, "xlsx": XLSX}.get(name)
+    if identity is None:
+        raise LoungeError(2, "Managed invocation is available for the DOCX and XLSX Capabilities")
+    title = identity.rsplit("/", 1)[1].upper()
     identifier(task)
     sha256(approval, code=2)
     operations = home_operations(layout)
     if not operations.directory.is_dir():
-        raise LoungeError(3, "Acquire DOCX for this task before invoking it")
+        raise LoungeError(3, f"Acquire {title} for this task before invoking it")
     with operations.locked({operations.scope}, read_only=True):
         pending = operations.interrupted()
         if pending and pending["state"] not in {"completed", "rolled-back"}:
-            raise LoungeError(3, "Recover unfinished Home changes before invoking DOCX")
-        _, value, sources = select(catalog(layout, {}), DOCX)
-        _, _, data = receipt(layout, DOCX)
+            raise LoungeError(3, f"Recover unfinished Home changes before invoking {title}")
+        _, value, sources = select(catalog(layout, {}), identity)
+        _, _, data = receipt(layout, identity)
         current = data["acquisitions"].get(task)
         if (data["definitionDigest"] != digest(payload(value)) or current is None or current["harness"] != harness
                 or not current.get("invocationGuard")):
-            raise LoungeError(3, "Acquire DOCX for this task and Harness before invoking it")
+            raise LoungeError(3, f"Acquire {title} for this task and Harness before invoking it")
         if operation != ("write" if current["outputs"] else "read"):
-            raise LoungeError(3, f"The approved DOCX handoff does not grant the {operation} operation")
+            raise LoungeError(3, f"The approved {title} handoff does not grant the {operation} operation")
         if approval != current["invocationGuard"]:
-            raise LoungeError(4, "This DOCX handoff is no longer current. Use the exact argv from the current acquisition.")
-        if bool(paragraphs) != (operation == "write"):
-            raise LoungeError(2, "DOCX writes require --text. DOCX reads take no paragraph text.")
+            raise LoungeError(4, f"This {title} handoff is no longer current. Use the exact argv from the current acquisition.")
+        if identity == DOCX and (bool(paragraphs) != (operation == "write") or sheet is not None or cells is not None or sum_cells):
+            raise LoungeError(2, "The only DOCX option is --text, which is required for writes")
+        if identity == XLSX and (paragraphs or (sheet is None) != (cells is None) or (sum_cells and sheet is None)):
+            raise LoungeError(2, "XLSX accepts --sheet and --range together, with optional --sum")
         inputs, outputs = current["inputs"], current["outputs"]
         approved, conditions = acquire(layout, value, task, harness, current["scriptAuthorized"], inputs, outputs)
         if approved != current:
-            raise LoungeError(4, "The approved DOCX files, task, or dependencies changed. Review a new handoff.")
+            raise LoungeError(4, f"The approved {title} files, task, or dependencies changed. Review a new handoff.")
         operations.check_preconditions([*sources, *source_conditions(layout, value), *conditions])
         root = Path(approved["projectPath"])
         expected = {condition["path"]: condition["expected"] for condition in conditions
@@ -418,12 +425,18 @@ def invoke_docx(layout: Layout, name: str, task: str, harness: str, operation: s
         arguments = list(approved["adapterArgv"])
         if inputs:
             context["input"] = expected[str(root / inputs[0])]
-            arguments.append(f"--input={inputs[0]}")
-        if outputs:
-            context["outputParent"] = expected[str((root / outputs[0]).parent)]
-            arguments.append(f"--output={outputs[0]}")
-        arguments.extend(f"--text={text}" for text in paragraphs)
+        if identity == DOCX:
+            if inputs:
+                arguments.append(f"--input={inputs[0]}")
+            if outputs:
+                context["outputParent"] = expected[str((root / outputs[0]).parent)]
+                arguments.append(f"--output={outputs[0]}")
+            arguments.extend(f"--text={text}" for text in paragraphs)
+        elif sheet is not None:
+            arguments.extend([f"--sheet={sheet}", f"--range={cells}", *(["--sum"] if sum_cells else [])])
         arguments.append(f"--managed-context={payload(context).decode()}")
+        if identity == XLSX:
+            arguments.extend(["--", inputs[0]])
         process = subprocess.Popen(arguments, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE)
     with process:
@@ -432,14 +445,14 @@ def invoke_docx(layout: Layout, name: str, task: str, harness: str, operation: s
         except subprocess.TimeoutExpired as error:
             process.kill()
             process.communicate()
-            raise LoungeError(3, "DOCX adapter exceeded its time limit") from error
+            raise LoungeError(3, f"{title} adapter exceeded its time limit") from error
     if process.returncode:
         code = process.returncode if process.returncode in {2, 3, 4} else 1
-        raise LoungeError(code, stderr.decode(errors="replace").strip() or "DOCX adapter failed")
+        raise LoungeError(code, stderr.decode(errors="replace").strip() or f"{title} adapter failed")
     try:
         return Result({"document": json_object(stdout)})
     except (ValueError, UnicodeError) as error:
-        raise LoungeError(1, "DOCX adapter did not return a document result") from error
+        raise LoungeError(1, f"{title} adapter did not return a document result") from error
 
 
 def installation(layout: Layout, action: str, name: str, source: Path | None, *, dry_run: bool,

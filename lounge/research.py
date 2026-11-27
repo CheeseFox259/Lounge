@@ -76,12 +76,12 @@ def execute(argv: list[str], directory: Path, root: Path, name: str) -> str:
 
 
 def extract(entry: dict, directory: Path, root: Path, name: str) -> dict[str, str]:
-    identity, argv = entry["id"], entry["argv"]
+    identity, argv = entry["id"], entry.get("adapterArgv", entry["argv"])
     if identity == "agent-lounge/pdf-text":
         pages = execute([*argv, f"./{name}"], directory, root, name).split("\f")
         return {f"page {number}": text(page) for number, page in enumerate(pages, 1) if text(page)}
     if identity == "agent-lounge/docx":
-        blocks = json.loads(execute([*entry["adapterArgv"], f"--input={name}"], directory, root, name))["blocks"]
+        blocks = json.loads(execute([*argv, f"--input={name}"], directory, root, name))["blocks"]
         return {f"block {number}": text(block["paragraph"]) if "paragraph" in block else
                 text(" | ".join(" | ".join(row) for row in block["table"]))
                 for number, block in enumerate(blocks, 1)}

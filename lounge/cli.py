@@ -125,7 +125,7 @@ def build_parser():
             ("search", "Find optional capabilities", "query"), ("show", "Inspect a capability", "id"),
             ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
             ("install", "Prepare a capability", "id"), ("use", "Acquire a capability", "id"),
-            ("invoke", "Run an approved DOCX handoff", "id"),
+            ("invoke", "Run an approved DOCX or XLSX handoff", "id"),
             ("release", "Release a capability", "id"), ("update", "Update a capability from a fixed source", "id"),
             ("repair", "Prepare a previously verified capability revision again", "id"),
             ("remove", "Remove a capability registration", "id"),
@@ -180,6 +180,9 @@ def build_parser():
                     parser.add_argument("--operation", choices=("read", "write"), required=True)
                     parser.add_argument("--approval", required=True, help="exact approved handoff from capability use")
                     parser.add_argument("--text", action="append", default=[], help="paragraph text for an approved write")
+                    parser.add_argument("--sheet", help="exact worksheet name for an approved XLSX read")
+                    parser.add_argument("--range", dest="cells", help="A1 cell or range for an approved XLSX read")
+                    parser.add_argument("--sum", dest="sum_cells", action="store_true", help="sum numeric literals in the XLSX range")
                 if name == "use":
                     parser.add_argument("--allow-script", action="store_true", help="review an executable handoff")
                     parser.add_argument("--input", action="append", default=[], metavar="PROJECT_PATH",
@@ -380,7 +383,8 @@ def run(args, root, modules, aliases):
         if args.action == "add":
             return capabilities.add(layout, args.definition, approved=args.apply, dry_run=args.dry_run)
         if args.action == "invoke":
-            return capabilities.invoke_docx(layout, args.id, args.task, args.harness, args.operation, args.approval, args.text)
+            return capabilities.invoke_document(layout, args.id, args.task, args.harness, args.operation, args.approval,
+                                                paragraphs=args.text, sheet=args.sheet, cells=args.cells, sum_cells=args.sum_cells)
         if args.action in {"use", "release"}:
             return capabilities.use_or_release(layout, args.action, args.id, args.task, args.harness,
                                                allow_script=getattr(args, "allow_script", False),

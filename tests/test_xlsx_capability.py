@@ -161,11 +161,25 @@ class XlsxAdapterTest(unittest.TestCase):
         acquire = approve(*args, "--allow-script")["acquisition"]
         self.assertEqual(acquire["inputs"], [self.book.name])
         self.assertEqual(acquire["operations"], ["read", "shell"])
-        report = subprocess.run([*acquire["argv"], *acquire["inputs"], "--sheet", "North", "--range", "B2:B3", "--sum"],
-                                cwd=acquire["projectPath"], env=environment, capture_output=True, text=True, timeout=20)
-        self.assertEqual(report.returncode, 0, report.stderr)
-        self.assertEqual(json.loads(report.stdout)["analysis"]["sum"], "20.0")
+        self.assertIn("invoke", acquire["argv"])
+
+        def invoke(*params, code=0):
+            report = subprocess.run([*acquire["argv"], *params], cwd=acquire["projectPath"], env=environment,
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(report.returncode, code, report.stdout + report.stderr)
+            return json.loads(report.stdout)
+
+        self.assertEqual(invoke("--sheet", "North", "--range", "B2:B3", "--sum")["facts"]["document"]["analysis"]["sum"], "20.0")
+        other_book = self.project / "unapproved.xlsx"
+        other_book.write_bytes(self.book.read_bytes())
+        invoke(str(other_book), code=2)
+        invoke("--operation", "write", code=3)
+        invoke("--text", "unapproved", code=2)
+        other_book.unlink()
+        self.book.write_bytes(b"changed after approval")
+        invoke(code=4)
         approve("capability", "release", "xlsx", "--harness", "codex", "--task", "harbor-analysis")
+        invoke(code=3)
         status = lounge("status", "--capability", "xlsx", "--harness", "codex", "--task", "harbor-analysis")["facts"]
         self.assertEqual(status["capability"]["acquisition"], "absent")
         self.assertEqual(list(self.project.iterdir()), [self.book])

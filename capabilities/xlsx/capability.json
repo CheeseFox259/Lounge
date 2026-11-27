@@ -5,18 +5,18 @@
   "description": "Read named worksheets and typed XLSX cells and report auditable numeric sums.",
   "owner": "Agent Lounge",
   "source": "Agent Lounge Product adapter for openpyxl (https://openpyxl.readthedocs.io/)",
-  "revision": "1",
+  "revision": "2",
   "defaultExposure": "hidden",
   "resources": {
     "guide": {
       "root": "product",
       "path": "capabilities/xlsx/README.md",
-      "sha256": "64016416780c2b7f11d88be6b093a639d391e85425aae291616f994c9df9deef"
+      "sha256": "59364571f7c877496be5adc3b49732540b29756b03b39cf14bf46bfd3d077d87"
     },
     "adapter": {
       "root": "product",
       "path": "capabilities/xlsx/read.py",
-      "sha256": "747a09590bbdd62a96bee905fa6c62d1d2dd75476b4a08e3fc871ec43658dbeb"
+      "sha256": "79ea373c9c327226de597b35b1cb919f801617bce6755615f6c068e8af5c1a19"
     }
   },
   "dependencies": ["command:python3", "python-module:openpyxl"],
