@@ -104,13 +104,16 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             command = [str(Path(executable).absolute()), *native_arguments(harness, prompt, clean_session=clean_session)]
         else:
             item = presets.resolve(layout, identity, selected["preset"]["revision"])
+            interactive_role = (preset_native.role_prompt(item.value, "", selected)
+                                if prompt is None and route["strategy"] == "pi-direct" else None)
             prompt = preset_native.role_prompt(item.value, prompt, selected)
             native_session = selected["recovery"].get("nativeSession")
             if route["strategy"] == "wardrobe" and not native_session:
                 observer = lifetime.enter_context(tempfile.TemporaryFile(mode="w+b"))
                 pipes["pass_fds"] = (observer.fileno(),)
             command = preset_native.command(route, harness, prompt, clean_session=clean_session,
-                                            native_session=native_session, observer=observer.fileno() if observer else None)
+                                            native_session=native_session, observer=observer.fileno() if observer else None,
+                                            interactive_role=interactive_role)
         process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     # The child is active once created, so later revocations can proceed while it runs.
     with process:

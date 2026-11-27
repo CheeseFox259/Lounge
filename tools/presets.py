@@ -31,11 +31,16 @@ VERSION = re.compile(r"\d+\.\d+\.\d+")
 OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
 ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", "native-project-sandbox"}, "claude": {"native-coding"},
             "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
-DAILY_SKILLS = {
+PACKAGED_SKILLS = {
     "implement": ("SKILL.md",),
     "tdd": ("SKILL.md", "tests.md", "mocking.md"),
     "code-review": ("SKILL.md",),
     "diagnosing-bugs": ("SKILL.md", "scripts/hitl-loop.template.sh"),
+    "grill-with-docs": ("SKILL.md",),
+    "grilling": ("SKILL.md",),
+    "domain-modeling": ("SKILL.md", "GLOSSARY-FORMAT.md", "ADR-FORMAT.md"),
+    "to-spec": ("SKILL.md",),
+    "to-tickets": ("SKILL.md",),
 }
 
 
@@ -185,10 +190,10 @@ def review(value: dict) -> dict:
 
 
 def pi_skill_assets(value: dict) -> dict[str, bytes]:
-    names = [name for name in value.get("skillSummaries", []) if name in DAILY_SKILLS]
+    names = [name for name in value.get("skillSummaries", []) if name in PACKAGED_SKILLS]
     root = ROOT / "skills/upstream/matt"
     files = {f"skills/{name}/{path}": (root / name / path).read_bytes()
-             for name in names for path in DAILY_SKILLS[name]}
+             for name in names for path in PACKAGED_SKILLS[name]}
     if files:
         files["THIRD_PARTY_LICENSE.txt"] = (root / "LICENSE").read_bytes()
     return files
