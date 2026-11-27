@@ -4,14 +4,11 @@ import shutil
 import subprocess
 
 from .changes import Operations
-from .contracts import environment_receipt, identifier, manifest
+from .contracts import HARNESSES, environment_receipt, identifier, manifest
 from .files import digest, read_document
 from .layout import DEVELOPMENT_VERSION, PRODUCT, Layout
 from .product import MANIFEST, installation_health, receipt
 from .result import LoungeError, Result
-
-
-HARNESSES = {"pi": "pi", "codex": "codex", "claude": "claude", "kimi": "kimi", "antigravity": "agy"}
 
 
 def version() -> Result:

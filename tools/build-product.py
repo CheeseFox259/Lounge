@@ -1,30 +1,41 @@
 #!/usr/bin/env python3
-"""Build an allowlisted Agent Lounge Product directory."""
+"""Build an allowlisted Agent Lounge Product directory and optional checked archive."""
 from __future__ import annotations
 
 import argparse
+import gzip
+from io import BytesIO
+import os
 from pathlib import Path, PurePosixPath
 import subprocess
 import sys
+import tarfile
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from lounge.contracts import manifest
+from lounge.contracts import PRODUCT_GENERATORS, THIRD_PARTY_NOTICES, manifest
 from lounge.files import File, digest, inspect_file, payload, write_file
 from lounge.layout import DEVELOPMENT_VERSION
 from lounge.result import LoungeError
 
 
 EXPLICIT_FILES = {
-    "bin/lounge", "templates/AGENTS.md", "templates/knowledge/README.md",
+    "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
+    "templates/knowledge/README.md", "templates/repos/README.md",
+    "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md",
     "capabilities/pdf-text/README.md", "capabilities/pdf-text/extract.mjs",
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",
-    "harnesses/antigravity/plugin.json", "presets/minimal-coding.json", "presets/reviewer.json",
+    "harnesses/antigravity/plugin.json", "harnesses/antigravity/LICENSE",
+    "presets/minimal-coding.json", "presets/reviewer.json",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
+THIRD_PARTY_LICENSES = {
+    "harnesses/antigravity/LICENSE": "MIT",
+    "harnesses/antigravity/plugin.json": "MIT",
+}
 
 
 def included(name: str) -> bool:
@@ -33,7 +44,8 @@ def included(name: str) -> bool:
 
 
 def git(*args: str) -> bytes:
-    return subprocess.check_output(["git", "-C", str(ROOT), *args])
+    env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], env=env)
 
 
 def product_files(ref: str | None) -> dict[str, File]:
@@ -62,10 +74,28 @@ def product_files(ref: str | None) -> dict[str, File]:
     return files
 
 
+def archive_bytes(files: dict[str, File]) -> bytes:
+    buffer = BytesIO()
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buffer, mtime=0) as compressed:
+        with tarfile.open(fileobj=compressed, mode="w") as archive:
+            for name, file in sorted(files.items()):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(file.content)
+                entry.mode = file.mode
+                archive.addfile(entry, BytesIO(file.content))
+    return buffer.getvalue()
+
+
+def output_path(supplied: Path) -> Path:
+    expanded = supplied.expanduser()
+    return expanded.parent.resolve() / expanded.name
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", default=DEVELOPMENT_VERSION)
+    parser.add_argument("--archive", type=Path, help="also write a reproducible tar.gz and a SHA-256 sidecar")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--ref", help="build from files in this Git revision")
     source.add_argument("--working-tree", action="store_true", help="build an unpinned development bundle")
@@ -78,17 +108,29 @@ def main() -> int:
         document = manifest({
             "schemaVersion": 1, "version": args.version, "sourceCommit": ref, "platforms": ["darwin"],
             "python": ">=3.11", "entrypoint": "bin/lounge", "verification": ["doctor", "version"],
-            "migrationVersion": 1,
+            "migrationVersion": 1, "generators": PRODUCT_GENERATORS, "thirdPartyNotices": THIRD_PARTY_NOTICES,
             "files": [{"path": name, "kind": "home-template" if name.startswith("templates/") else "product",
-                       **file.state(), "license": FIRST_PARTY} for name, file in sorted(files.items())],
+                       **file.state(), "license": THIRD_PARTY_LICENSES.get(name, FIRST_PARTY)}
+                      for name, file in sorted(files.items())],
         })
         data = payload(document)
-        supplied = args.output.expanduser()
-        output = supplied.parent.resolve() / supplied.name
+        files["product-manifest.json"] = File(data)
+        output = output_path(args.output)
+        archive = output_path(args.archive) if args.archive else None
+        if archive:
+            checksum = archive.with_name(f"{archive.name}.sha256")
+            if archive.suffixes[-2:] != [".tar", ".gz"] or any(char.isspace() for char in archive.name):
+                raise LoungeError(2, "Archive must have a .tar.gz name without whitespace")
+            for artifact in (archive, checksum):
+                if (artifact == output or output in artifact.parents or artifact.exists() or artifact.is_symlink()):
+                    raise LoungeError(4, f"Archive output overlaps the bundle or already exists: {artifact}")
         output.mkdir(parents=True)
-        for name, file in files.items():
+        for name, file in sorted(files.items()):
             write_file(output / name, file)
-        write_file(output / "product-manifest.json", File(data))
+        if archive:
+            content = archive_bytes(files)
+            write_file(archive, File(content))
+            write_file(checksum, File(f"{digest(content)}  {archive.name}\n".encode()))
         print(digest(data))
         return 0
     except (LoungeError, OSError, subprocess.CalledProcessError) as error:

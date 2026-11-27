@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import combinations
 import os
 from pathlib import Path
+import sys
+from unicodedata import normalize
 
 from .files import digest, private_directory
 from .result import LoungeError
@@ -19,15 +22,22 @@ NATIVE_LOCATIONS = {
 }
 
 
+def overlapping_paths(first: Path, second: Path) -> bool:
+    if sys.platform == "darwin":
+        first, second = (Path(normalize("NFC", str(path)).casefold()) for path in (first, second))
+    return first.is_relative_to(second) or second.is_relative_to(first)
+
+
 def guard_native(path: Path) -> None:
-    locations = [Path.home() / ".gemini/antigravity", Path.home() / ".antigravity"]
+    locations = [Path.home() / name for name in (".claude.json", ".gemini/antigravity", ".gemini/config",
+                                                 ".antigravity")]
     for variable, default in NATIVE_LOCATIONS.items():
         locations.append(Path.home() / default)
         if setting := os.environ.get(variable):
             locations.append(Path(setting).expanduser())
     for location in locations:
         native = location.resolve()
-        if path == native or native in path.parents or path in native.parents:
+        if overlapping_paths(path, native):
             raise LoungeError(3, f"Management target overlaps Native State: {native}")
 
 
@@ -62,9 +72,8 @@ class Layout:
             installed = receipt(state) if not source else None
             home = Path(installed["home"]) if installed else PRODUCT if source else data / "home"
         layout = cls(home.expanduser().resolve(), state, data, cache, source=source)
-        roots = (layout.state, layout.data / "products", layout.cache)
-        for root in roots:
-            if root == layout.home or root in layout.home.parents or layout.home in root.parents:
-                raise LoungeError(3, "Home must be separate from Product, Local State, and cache")
+        roots = (layout.home, layout.state, layout.data / "products", layout.cache)
+        if any(overlapping_paths(first, second) for first, second in combinations(roots, 2)):
+            raise LoungeError(3, "Home, Product, Local State, and cache must use separate directories")
         guard_native(layout.home)
         return layout
