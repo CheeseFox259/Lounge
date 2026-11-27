@@ -462,6 +462,39 @@ class ProductInstallationTest(unittest.TestCase):
         self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
         self.assertEqual(self.install(bundle, "--harness", "claude")["facts"]["plan"]["steps"], [])
 
+    def test_interrupted_uninstall_rolls_back_the_deleted_launcher(self):
+        bundle = self.extract(self.archive("interrupted-uninstall")[0])
+        plan = self.install(bundle)["facts"]["plan"]
+        self.install(bundle, "--apply", plan["digest"])
+        existing = self.installed("status")["facts"]["installation"]
+        launcher = Path(existing["launcher"])
+        original = launcher.read_bytes()
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        uninstall = (*command, "uninstall", "--json")
+        key = json.loads(self.run_command(*uninstall))["facts"]["plan"]["digest"]
+        fault = self.root / "fault injection"
+        fault.mkdir()
+        (fault / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "unlink = os.unlink\n"
+            "def interrupt(path, *args, **kwargs):\n"
+            "    unlink(path, *args, **kwargs)\n"
+            "    if os.fspath(path) == os.environ['LOUNGE_INTERRUPT_AFTER_UNLINK']:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "os.unlink = interrupt\n"
+        )
+        self.run_command(*uninstall, "--apply", key, code=-signal.SIGKILL,
+                         env={**self.env, "PYTHONPATH": str(fault), "LOUNGE_INTERRUPT_AFTER_UNLINK": str(launcher)})
+        self.assertFalse(launcher.exists())
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertTrue(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        rollback = json.loads(self.run_command(*repair, "--rollback"))["facts"]["plan"]
+        self.assertIn(str(launcher), {step["target"] for step in rollback["steps"]})
+        self.run_command(*repair, "--rollback", "--apply", rollback["digest"])
+        self.assertEqual(launcher.read_bytes(), original)
+        self.assertEqual(self.installed("status")["facts"]["installation"], existing)
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+
     def test_interrupted_product_write_can_resume_without_changing_repeat_plan(self):
         bundle = self.extract(self.archive("product")[0])
         plan = self.install(bundle)["facts"]["plan"]
