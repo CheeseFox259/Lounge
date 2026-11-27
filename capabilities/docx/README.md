@@ -27,8 +27,22 @@ python3 -I -B "$ADAPTER" --output draft.docx --text '第一段。' --text '第�
 | --- | --- |
 | Pi | 在项目会话使用现有 `bash` 工具执行固定适配器。 |
 | Codex | 在项目会话使用现有 Shell，需写入时使用 `workspace-write`。 |
-| Claude Code | 通过现有 `Bash` 执行，逐次审阅命令授权。 |
+| Claude Code | 通过现有 `Bash` 执行，逐次审阅命令授权。单次非交互会话可用 `--restricted --permission-mode dontAsk --tools Bash` 并用 `--allowedTools` 授权本次固定命令。 |
 | Kimi Code | 通过现有 `Bash` 执行，`cwd` 使用交接中的 `projectPath`。 |
-| Antigravity CLI | 在项目会话通过现有 `run_command` 执行固定适配器。 |
+| Antigravity CLI | 在项目目录运行 `agy --sandbox --mode accept-edits`，通过现有 `run_command` 执行适配器。单次非交互会话的 `--settings` 可对适配器授予 `read_file(绝对路径)`，并用 `command(regex:^…$)` 匹配每条已批准的完整命令。正则部分须转义命令中的元字符。 |
 
 结束后审阅并应用 `lounge capability release docx --harness HARNESS --task TASK`，关闭专用会话并返回普通 Coding 会话。已结束会话中的工具调用和历史由 Harness 保留。
+
+## 原生验证
+
+2026-11-27 从固定开发归档 `44942726955be1ea702514549b364751ef29fa81` 隔离安装。五个 CLI 各自取得只读及编辑交接，读取同一正文校验文本，向新文件追加已批准的段落。每项均从原生工具事件核对文本和文件名，并用 ZIP 校验及 macOS `textutil` 重开检查正文。原文件摘要一致，两个交接记录均已释放。开发归档 SHA-256 为 `346243beddd18b61671d0b76a27f32952e161477a44246e7005432a72924ea0a`。
+
+| Harness | 模型 | 原生工具和验证方式 |
+| --- | --- | --- |
+| Pi 1.6.0 | `lounge-fixture/offline` | 受控模型经原生 `bash` 完成两次调用。恢复会话的系统指导和工具投影与对照一致。 |
+| Codex 0.172.0 | `unknown` | 真实模型经原生 `command_execution` 执行。任务会话使用 `--ignore-user-config --ephemeral --sandbox workspace-write`。 |
+| Claude Code 2.1.332 | `minimax-cn/MiniMax-M3.1-Flash[1m]` | 真实模型经受限会话中的 `Bash` 执行。两条命令分别显式批准，CLI 退出后会话不保留。 |
+| Kimi Code 2.7.2 | `lounge-offline` | 回环模型经原生 `Bash` 完成两次调用。恢复会话的系统指导和工具投影与对照一致。 |
+| Antigravity CLI 1.5.18 | `unknown` | 真实模型经沙箱内的 `run_command` 执行。仅为该进程提供两条命令及适配器读取规则。 |
+
+DOCX 由 Product 按需登记。安装不添加 Harness 技能、工具定义、扩展或 Hook。Pi 和 Kimi 的原生夹具通过 G1 零增量断言，读取和编辑各启一个短时 Python 进程，普通及恢复会话未启动适配器进程。Codex、Claude Code 和 Antigravity 的普通/恢复会话模型输入投影及增量 Token 仍为 `unknown`。固定开发归档证据位于开发环境的 `.scratch/agent-lounge-v1/evidence/V1-07/`，正式候选需复验。 [G1 性能证据](../../docs/v1.0-g1-evidence.md)
