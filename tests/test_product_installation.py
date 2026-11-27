@@ -76,6 +76,15 @@ class ProductInstallationTest(unittest.TestCase):
             listed | {"product-manifest.json"},
         )
         self.assertTrue({"bin/lounge", "docs/install.md", "docs/third-party.md"} <= listed)
+        performance = self.run_command(
+            str(extracted / "bin/lounge"), "--home", str(self.home),
+            "maintain", "performance", "--harness", "pi", "--json",
+        )
+        facts = json.loads(performance)["facts"]
+        evidence = {metric["evidence"] for record in facts["records"]
+                    for metric in record["metrics"].values() if metric["evidence"] is not None}
+        self.assertIn("docs/v1.0-g1-evidence.md", evidence)
+        self.assertLessEqual(evidence, listed)
         self.assertFalse({"AGENTS.md", "repos/workspaces.txt", "harnesses/codex/lounge.sh"} & listed)
         self.assertFalse(any(name.startswith(("repos/", "drafts/", ".scratch/")) for name in listed))
 
