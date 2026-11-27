@@ -13,7 +13,7 @@ from uuid import uuid4
 from .contracts import file_state, record, sha256
 from .dependencies import dependency_state
 from .files import (File, checked_path, digest, digest_file, directory_identity, inspect_file, payload, private_directory,
-                    read_document, write_document, write_file)
+                    read_document, relative, write_document, write_file)
 from .result import LoungeError, Result
 
 
@@ -80,14 +80,15 @@ class Operations:
         return digest(payload({"intent": intent, "scope": self.scope,
                                "roots": {owner: str(root) for owner, root in self.roots.items()}}))
 
-    def target(self, owner: str, name: str) -> Path:
+    def target(self, owner: str, name: str, *, allow_drift: bool = False) -> Path:
         if owner not in self.roots:
             raise LoungeError(4, f"Unexpected change owner {owner}")
-        return checked_path(self.roots[owner], name)
+        root = self.roots[owner]
+        return root / relative(name) if allow_drift else checked_path(root, name)
 
     def preview(self, intent: dict, changes: Iterable[Change], *, dry_run: bool,
                 dependencies: Iterable[str] = (), permissions: Iterable[str] = (),
-                preconditions: Iterable[dict] = ()) -> Result:
+                preconditions: Iterable[dict] = (), approve_empty: bool = False) -> Result:
         expected = list(preconditions)
         self.check_preconditions(expected)
         steps = []
@@ -122,12 +123,13 @@ class Operations:
             "preconditions": expected,
         }
         key = digest(payload(plan))
-        if not dry_run and steps:
+        approvable = not dry_run and (bool(steps) or approve_empty)
+        if approvable:
             private_directory(self.state, create=True)
             write_document(self.directory / f"{key}.plan.json", {"plan": plan, "files": files})
         return Result(
-            {"plan": {**plan, "digest": key, "approvable": not dry_run and bool(steps)}},
-            next_actions=(f"Rerun the same command with --apply {key}",) if not dry_run and steps else (),
+            {"plan": {**plan, "digest": key, "approvable": approvable}},
+            next_actions=(f"Rerun the same command with --apply {key}",) if approvable else (),
         )
 
     @property
@@ -211,7 +213,8 @@ class Operations:
             if observed != condition["expected"]:
                 raise LoungeError(4, f"Change Plan precondition drift at {target}")
 
-    def apply(self, intent: dict, approved: str, *, revert: bool = False) -> Result:
+    def apply(self, intent: dict, approved: str, *, revert: bool = False,
+              recovery_digest: str | None = None) -> Result:
         key = sha256(approved, code=2)
         if not self.state.exists():
             raise LoungeError(3, "No saved plan for that digest. Preview the operation first.")
@@ -222,7 +225,7 @@ class Operations:
         if "home" in self.roots and any(step["owner"] == "home" for step in plan["steps"]):
             scopes.add(f"home:{self.roots['home']}")
         with self.locked(scopes):
-            return self.apply_locked(key, plan, stored, log, revert=revert)
+            return self.apply_locked(key, plan, stored, log, revert=revert, recovery_digest=recovery_digest)
 
     @contextmanager
     def locked(self, scopes: set[str]):
@@ -238,16 +241,61 @@ class Operations:
                     raise LoungeError(3, f"Another change holds the {scope} lock") from error
             yield
 
-    def planned_steps(self, plan: dict, stored: list) -> list[tuple[Path, File | None, File | None]]:
+    def planned_steps(self, plan: dict, stored: list, *, allow_drift: bool = False
+                      ) -> list[tuple[Path, File | None, File | None]]:
         steps = []
         for step, files in zip(plan["steps"], stored, strict=True):
-            target = self.target(step["owner"], step["path"])
+            target = self.target(step["owner"], step["path"], allow_drift=allow_drift)
             if str(target) != step["target"]:
                 raise LoungeError(4, "Change Plan target moved")
             steps.append((target, restore_file(step["before"], files[0]), restore_file(step["after"], files[1])))
         return steps
 
-    def apply_locked(self, key: str, plan: dict, stored: list, log: Path, *, revert: bool) -> Result:
+    def preview_rollback(self, key: str, original: dict, journal: dict, *, dry_run: bool) -> Result:
+        if journal["state"] not in {"applying", "rolling-back", "partial"}:
+            raise LoungeError(3, "Only an incomplete operation can be rolled back")
+        _, payloads = self.saved_plan(key)
+        changes = []
+        preserved = []
+        targets = self.planned_steps(original, payloads, allow_drift=True)
+        for index, (target, before, after) in enumerate(targets):
+            if journal["steps"][index]["state"] not in {"writing", "completed", "needs-recovery"}:
+                continue
+            try:
+                observed = inspect_file(target)
+            except (LoungeError, OSError):
+                preserved.append(str(target))
+                continue
+            if observed == after:
+                step = original["steps"][index]
+                changes.append(Change(step["owner"], step["path"], after, before))
+            elif observed != before:
+                preserved.append(str(target))
+        result = self.preview({"command": "repair-rollback", "operation": key, "preservedEntries": preserved},
+                              reversed(changes), dry_run=dry_run, approve_empty=True)
+        result.facts["preservedEntries"] = preserved
+        return result
+
+    def recovery_targets(self, key: str, recovery_digest: str, journal: dict, steps: list) -> set[Path]:
+        approval = sha256(recovery_digest, code=2)
+        saved, _ = self.saved_plan(approval)
+        intent = saved["intent"]
+        if intent.get("command") != "repair-rollback" or intent.get("operation") != key:
+            raise LoungeError(4, "Recovery Change Plan belongs to a different operation")
+        plan, stored = self.read_plan(approval, intent)
+        if (plan["expiresAt"] < time.time()
+                and journal["state"] not in {"rolling-back", "rolled-back"}):
+            raise LoungeError(3, "Recovery Change Plan expired. Generate and review a new plan.")
+        reversible = {target: (after, before) for target, before, after in steps}
+        approved = set()
+        for target, before, after in self.planned_steps(plan, stored, allow_drift=True):
+            if reversible.get(target) != (before, after):
+                raise LoungeError(4, f"Recovery Change Plan does not match the original operation at {target}")
+            approved.add(target)
+        return approved
+
+    def apply_locked(self, key: str, plan: dict, stored: list, log: Path, *, revert: bool,
+                     recovery_digest: str | None) -> Result:
         interrupted = self.interrupted()
         if interrupted and interrupted["digest"] != key and interrupted["state"] not in {"completed", "rolled-back"}:
             raise LoungeError(3, "A previous operation needs recovery", actions=("Run lounge doctor",))
@@ -256,11 +304,13 @@ class Operations:
                         [step["target"] for step in journal["steps"]] != [step["target"] for step in plan["steps"]]):
             raise LoungeError(4, "Operation journal targets do not match the Change Plan")
         if revert:
-            if journal and journal["state"] == "rolled-back":
-                return Result({"operation": journal})
             if journal is None or journal["state"] == "completed":
                 raise LoungeError(3, "Only an incomplete operation can be rolled back here")
-            return self.rollback(self.planned_steps(plan, stored), journal, log)
+            steps = self.planned_steps(plan, stored, allow_drift=True)
+            approved = self.recovery_targets(key, recovery_digest, journal, steps) if recovery_digest else None
+            if journal["state"] == "rolled-back":
+                return Result({"operation": journal})
+            return self.rollback(steps, journal, log, approved_targets=approved)
         if journal and journal["state"] == "completed":
             for step in plan["steps"]:
                 if step["owner"] != "home" and file_record(
@@ -314,7 +364,8 @@ class Operations:
         self.write_log(log, journal)
         return Result({"operation": journal})
 
-    def rollback(self, steps: list, journal: dict, log: Path, cause: Exception | None = None) -> Result:
+    def rollback(self, steps: list, journal: dict, log: Path, cause: Exception | None = None, *,
+                 approved_targets: set[Path] | None = None) -> Result:
         journal["state"] = "rolling-back"
         self.write_log(log, journal)
         diagnostics = [str(cause)] if cause else []
@@ -327,6 +378,8 @@ class Operations:
             try:
                 observed = inspect_file(target)
                 if observed == after:
+                    if approved_targets is not None and target not in approved_targets:
+                        raise LoungeError(4, f"Target requires a new recovery preview: {target}")
                     write_file(target, before)
                 elif observed != before:
                     raise LoungeError(4, f"Preserved concurrent change at {target}")

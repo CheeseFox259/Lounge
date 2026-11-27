@@ -110,7 +110,11 @@ class PresetLifecycleTest(unittest.TestCase):
         self.apply("preset", "release", "task-1")
         released = self.command("status", "--task", "task-1")["facts"]["taskRecord"]
         self.assertEqual(released["recovery"]["state"], "released")
-        restored = self.apply("preset", "restore", "task-1")["environment"]
+        restore = ("door", "restore", "task-1", "--harness", "codex")
+        preview = self.command(*restore)["facts"]["plan"]
+        self.assertEqual(self.command("status", "--task", "task-1")["facts"]["taskRecord"], released)
+        self.command("preset", "restore", "task-1", "--harness", "codex", "--apply", preview["digest"], code=4)
+        restored = self.command(*restore, "--apply", preview["digest"])["facts"]["environment"]
         self.assertEqual(restored["preset"], selected["preset"])
         self.assertEqual(restored["recovery"]["state"], "selected")
         candidate = self.apply("preset", "create", "personal/next-daily", "--from", "current", "--task", "task-1")
