@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 import difflib
 import json
 import os
@@ -154,7 +155,7 @@ def review_instructions(preset: dict) -> str:
 
 
 def native_session(args: argparse.Namespace, after: dict, patch: str, base: str, preset: dict, model: str,
-                   *, protected: Path | None = None) -> dict:
+                   *, protected: Path | None = None, launch_context=nullcontext) -> dict:
     pi = shutil.which("pi")
     require(pi, "native Pi is unavailable on PATH")
     settings = review(preset)
@@ -207,7 +208,8 @@ def native_session(args: argparse.Namespace, after: dict, patch: str, base: str,
         require(version.returncode == 0 and re.fullmatch(r"\d+\.\d+\.\d+", version_string)
                 and tuple(map(int, version_string.split("."))) >= minimum, "Pi version is incompatible with Reviewer")
         if protected is not None:
-            run = run_confined(command, isolation, directory, env, protected, timeout=NATIVE_TIMEOUT)
+            run = run_confined(command, isolation, directory, env, protected, timeout=NATIVE_TIMEOUT,
+                               launch_context=launch_context)
         else:
             run = subprocess.run(command, cwd=directory, env=env, stdin=subprocess.DEVNULL,
                                  capture_output=True, text=True, timeout=NATIVE_TIMEOUT)

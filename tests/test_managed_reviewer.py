@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+import time
 import unittest
 
 from test_kimi_pdf_capability import OfflineModel, tool_call
@@ -127,6 +128,46 @@ print(json.dumps({{'type':'result','subtype':'success','result':json.dumps({{
         self.assertEqual(review["strategy"], "independent-session")
         self.approve("project", "revoke", "demo", "--harness", "claude")
         self.reviewer("--authorized", "--fallback", "claude", harness="antigravity", code=3)
+
+    def test_revocation_during_native_version_probe_prevents_review_launch(self):
+        self.env["TMPDIR"] = str(self.root)
+        for harness, version in (("claude", "9.0.0 (Claude Code)"), ("pi", "9.0.0")):
+            with self.subTest(harness=harness):
+                release = self.root / f"continue-{harness}"
+                target = self.bin / harness
+                target.write_text(f"""#!{sys.executable}
+import os, sys, time
+from pathlib import Path
+if '--version' in sys.argv:
+    Path(os.environ['HOME'], 'version-started').touch()
+    while not Path({str(release)!r}).exists():
+        time.sleep(0.02)
+    print({version!r})
+    raise SystemExit(0)
+raise SystemExit('The native review should never start after revocation')
+""")
+                target.chmod(0o755)
+                self.approve("project", "grant", "demo", "--harness", harness)
+                self.approve("door", "scope", f"review-{harness}", "--project", "demo", "--harness", harness,
+                             "--role", "reviewer", "--operation", "read")
+                arguments = [str(CLI), "--home", str(self.home), "--json", "door", "review", harness,
+                             "--project", "demo", "--task", f"review-{harness}", "--base", "HEAD",
+                             "--file", "counter.py", "--goal", "Review the count change.", "--authorized"]
+                if harness == "pi":
+                    arguments.extend(["--model", "fixture/offline"])
+                with subprocess.Popen(arguments, env=self.env, stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True) as process:
+                    try:
+                        deadline = time.monotonic() + 8
+                        while not list(self.root.glob("lounge-reviewer-*/**/version-started")):
+                            self.assertLess(time.monotonic(), deadline, "Native version probe never started")
+                            time.sleep(0.02)
+                        self.approve("project", "revoke", "demo", "--harness", harness)
+                    finally:
+                        release.touch()
+                    output, errors = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 4, output + errors)
+                self.assertIn("precondition drift", json.loads(output)["diagnostics"][0].lower())
 
     def test_custom_reviewer_uses_exact_preset_and_can_restore_after_release(self):
         self.claude_fixture()

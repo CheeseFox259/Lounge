@@ -205,8 +205,9 @@ def kimi_result(events: list[dict]) -> tuple[str, str]:
     return "".join(responses), "unknown"
 
 
-def run_native_review(harness: str, model: str | None, system: str, request: dict, project: Path) -> dict:
-    return run_native_analysis(harness, model, system, request, project, label="Reviewer")
+def run_native_review(harness: str, model: str | None, system: str, request: dict, project: Path, *,
+                      launch_context=nullcontext) -> dict:
+    return run_native_analysis(harness, model, system, request, project, label="Reviewer", launch_context=launch_context)
 
 
 def run_native_analysis(harness: str, model: str | None, system: str, request: dict, project: Path, *,

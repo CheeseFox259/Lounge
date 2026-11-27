@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from pathlib import Path
 import subprocess
 
@@ -127,18 +128,32 @@ def run_review(layout: Layout, args: argparse.Namespace) -> Result:
     request = {"objective": args.goal, "base": base, "codeFiles": args.file, "guidanceFiles": args.guidance,
                "scopedPatch": patch, "workingTree": after, "baseTree": before}
     scope_digest = digest(payload(request))
+
+    @contextmanager
+    def check_review_launch():
+        with operations.locked({operations.scope}):
+            pending = operations.interrupted()
+            if pending and pending["state"] not in {"completed", "rolled-back"}:
+                raise LoungeError(3, "Recover unfinished project changes before running Reviewer")
+            operations.check_preconditions(checks)
+            if read_receipt(layout, args.task, optional=True)[1] != previous_file:
+                raise LoungeError(4, "This task's Environment Receipt changed before Reviewer launch")
+            yield
+
     try:
         if harness == "pi":
             from tools.reviewer import native_session
             model = args.model or preset.value["modelPreference"] or selected_pi_model()
             require(model and MODEL_ID.fullmatch(model), "Supply an exact Pi --model provider/model ID")
-            observed = native_session(args, after, patch, base, preset.value, model, protected=repo)
+            observed = native_session(args, after, patch, base, preset.value, model, protected=repo,
+                                      launch_context=check_review_launch)
             native = {"runtime": observed["piVersion"], "model": observed["model"],
                       "tools": observed["activeTools"], "toolOutcomes": observed["toolOutcomes"],
                       "result": observed["result"], "permissionControl": "Project-scoped read tools and no extension discovery"}
         else:
             native = run_native_review(harness, args.model or preset.value["modelPreference"],
-                                       review_instructions(preset.value), request, repo)
+                                       review_instructions(preset.value), request, repo,
+                                       launch_context=check_review_launch)
         result = checked_result(native.pop("result"), set(args.file), before, after)
     except subprocess.TimeoutExpired as error:
         raise LoungeError(3, f"Native {harness} Reviewer exceeded its time limit") from error
