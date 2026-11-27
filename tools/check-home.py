@@ -1,12 +1,15 @@
 from __future__ import annotations
 
-import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
 import tomllib
 from pathlib import Path
+
+from presets import BUILT_INS, definition
+from skill_resources import RESOURCE_ERRORS, folder_hash, inspect, load_resource, read_json, relative_path, require
 
 CORE = {
     "ask-matt", "code-review", "codebase-design", "diagnosing-bugs",
@@ -18,33 +21,77 @@ CORE = {
 }
 EXTRAS = {"migrate-to-shoehorn", "setup-pre-commit", "setup-ts-deep-modules"}
 LOCAL_RETAINED = {"resolving-merge-conflicts"}
+PROJECT_STATUSES = {"active", "maintenance", "paused", "archived"}
 
 
 def canonical(value: str) -> Path:
     return Path(value).expanduser().resolve()
 
 
-def folder_hash(path: Path) -> str:
-    digest = hashlib.sha256()
-    files = sorted((p for p in path.rglob("*") if p.is_file()), key=lambda p: str(p.relative_to(path)))
-    for file in files:
-        digest.update(str(file.relative_to(path)).encode())
-        digest.update(file.read_bytes())
-    return digest.hexdigest()
-
-
-def git_root(path: Path) -> Path | None:
+def git_checkout(path: Path) -> tuple[Path, Path | None] | None:
     result = subprocess.run(
-        ["git", "-C", str(path), "rev-parse", "--show-toplevel"],
+        ["git", "-C", str(path), "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-dir", "--git-common-dir"],
         capture_output=True,
-        text=True,
         timeout=10,
     )
-    return Path(result.stdout.strip()).resolve() if result.returncode == 0 else None
+    if result.returncode != 0:
+        return None
+    root, directory, common = (Path(value).resolve() for value in os.fsdecode(result.stdout).rstrip("\n").split("\n"))
+    return root, common if directory != common else None
+
+
+def worktree_description(path: Path, common: Path) -> str:
+    identity = f"main checkout unavailable (Git common directory {common})"
+    try:
+        result = subprocess.run(
+            ["git", "-C", str(path), "worktree", "list", "--porcelain", "-z"],
+            capture_output=True,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            return identity
+        main, *linked = os.fsdecode(result.stdout).split("\0\0")
+        location, *fields = main.split("\0")
+        if location.startswith("worktree "):
+            main_path = Path(location.removeprefix("worktree ")).resolve()
+            if main_path.is_dir():
+                if "bare" in fields:
+                    identity = f"bare main project {main_path}"
+                elif main_path != common:
+                    identity = f"main project {main_path}"
+        for record in linked:
+            location, *fields = record.split("\0")
+            if not location.startswith("worktree ") or Path(location.removeprefix("worktree ")).resolve() != path:
+                continue
+            for field in fields:
+                if field.startswith("branch refs/heads/"):
+                    return f"{identity} (branch {field.removeprefix('branch refs/heads/')})"
+                if field == "detached":
+                    return f"{identity} (detached HEAD)"
+            break
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        pass
+    return identity
+
+
+def check_preset_and_capability_resources(root: Path, errors: list[str]) -> None:
+    for name, source in BUILT_INS.items():
+        try:
+            preset = definition(read_json(relative_path(root, f"presets/{source.name}")))
+            require(preset["id"] == f"agent-lounge/{name}", "unexpected built-in Preset identity")
+        except RESOURCE_ERRORS as error:
+            errors.append(f"built-in Preset {name}: {error}")
+    for resource in ("capabilities/pdf-text/README.md", "capabilities/pdf-text/extract.mjs", "harnesses/pi/pdf-text.ts"):
+        try:
+            require(relative_path(root, resource).is_file(), f"missing Capability resource: {resource}")
+        except RESOURCE_ERRORS as error:
+            errors.append(str(error))
 
 
 def main() -> int:
     root = Path(sys.argv[1]).resolve()
+    if len(sys.argv) > 2:
+        return inspect(root, sys.argv[2:])
     errors: list[str] = []
 
     workspace_file = root / "repos/workspaces.txt"
@@ -53,7 +100,7 @@ def main() -> int:
     if len(workspaces) != len(workspace_set):
         errors.append("repos/workspaces.txt contains duplicate paths")
 
-    forbidden = {Path("/"), Path.home(), (Path.home() / "Codefield").resolve()}
+    forbidden = {Path("/"), root, Path.home().resolve(), (Path.home() / "Codefield").resolve()}
     for path in sorted(workspace_set):
         if path in forbidden:
             errors.append(f"broad directory grant is not allowed: {path}")
@@ -62,9 +109,24 @@ def main() -> int:
 
     indexed: set[Path] = set()
     for index in (root / "repos").glob("*.md"):
-        for line in index.read_text().splitlines():
-            if line.startswith("- 路径：`") and line.endswith("`"):
-                indexed.add(canonical(line.split("`")[1]))
+        for section in re.split(r"(?=^## )", index.read_text(), flags=re.MULTILINE):
+            lines = section.splitlines()
+            paths = [
+                canonical(line.split("`")[1])
+                for line in lines
+                if line.startswith("- 路径：`") and line.endswith("`")
+            ]
+            indexed.update(paths)
+            statuses = [line for line in lines if line.startswith("- 状态：")]
+            if not statuses:
+                continue
+            location = f"{index.relative_to(root)} ({lines[0].removeprefix('## ')})"
+            if len(paths) != 1 or len(statuses) != 1:
+                errors.append(f"project status requires one pointer and one status field: {location}")
+                continue
+            status = re.fullmatch(r"- 状态：\s*`([^`]+)`\s*", statuses[0])
+            if status is None or status[1] not in PROJECT_STATUSES:
+                errors.append(f"invalid project status in {location}: {statuses[0]}")
 
     for path in sorted(indexed - workspace_set):
         errors.append(f"indexed project is missing from directory grants: {path}")
@@ -72,14 +134,18 @@ def main() -> int:
     for path in sorted(workspace_set - indexed - support):
         errors.append(f"granted directory has no project pointer: {path}")
 
+    worktrees: list[str] = []
     for path in sorted(indexed):
         if not path.is_dir():
             errors.append(f"indexed project does not exist: {path}")
             continue
-        actual_root = git_root(path)
-        if actual_root is not None:
+        checkout = git_checkout(path)
+        if checkout is not None:
+            actual_root, common = checkout
             if actual_root != path:
                 errors.append(f"pointer should use the Git root {actual_root}: {path}")
+            elif common is not None:
+                worktrees.append(f"linked worktree {path} -> {worktree_description(path, common)}")
             continue
         for child in path.iterdir():
             if child.is_dir() and (child / ".git").exists() and child.resolve() not in indexed:
@@ -109,9 +175,8 @@ def main() -> int:
             extra = sorted(str(p) for p in paths - workspace_set)
             errors.append(f"{agent} directory grants differ from workspaces; missing={missing}, extra={extra}")
 
-    lock_path = root / "skills/upstream/matt.lock.json"
     try:
-        lock = json.loads(lock_path.read_text())
+        lock = read_json(relative_path(root, "skills/upstream/matt.lock.json"))
         if lock.get("source") != "mattpocock/skills":
             errors.append("unexpected skill upstream source")
         if not re.fullmatch(r"[0-9a-f]{40}", lock.get("ref", "")):
@@ -125,16 +190,25 @@ def main() -> int:
         if set(lock.get("skills", {})) != CORE | EXTRAS:
             errors.append("skill lock entries differ from core plus extras")
         for name in sorted(CORE | EXTRAS):
-            skill = root / "skills/upstream/matt" / name
-            if not (skill / "SKILL.md").is_file():
-                errors.append(f"missing upstream skill: {name}")
+            try:
+                skill = relative_path(root, f"skills/upstream/matt/{name}")
+                if skill.resolve() != skill or not (skill / "SKILL.md").is_file():
+                    raise ValueError("missing or redirected upstream skill")
+                actual = folder_hash(skill)
+            except (ValueError, OSError, RuntimeError) as error:
+                errors.append(f"upstream skill {name}: {error}")
                 continue
-            actual = folder_hash(skill)
             expected = lock.get("skills", {}).get(name, {}).get("sha256")
             if actual != expected:
                 errors.append(f"upstream skill hash differs from lock: {name}")
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
+        try:
+            load_resource(root, lock)
+        except RESOURCE_ERRORS as error:
+            errors.append(f"skill resource health: {error}")
+    except (KeyError, TypeError, ValueError, OSError, RuntimeError) as error:
         errors.append(f"skill lock is invalid: {error}")
+
+    check_preset_and_capability_resources(root, errors)
 
     links = root / ".agents/skills"
     expected_skills = CORE | EXTRAS | LOCAL_RETAINED
@@ -162,7 +236,24 @@ def main() -> int:
     except json.JSONDecodeError as error:
         errors.append(f"Antigravity plugin manifest is invalid: {error}")
 
-    for relative in ("README.md", "skills/README.md", "docs/retro-ownership.md"):
+    shared_knowledge_path = "docs/retro-ownership.md"
+    agent_guide = root / "AGENTS.md"
+    navigation_links = re.findall(
+        r"^- +\[[^\]\n]+\]\(([^)\n]+)\)",
+        agent_guide.read_text() if agent_guide.is_file() else "",
+        re.MULTILINE,
+    )
+    if navigation_links.count(shared_knowledge_path) != 1:
+        errors.append(f"AGENTS.md must link once to {shared_knowledge_path}")
+    guide_path = root / shared_knowledge_path
+    resolved_guide = guide_path.resolve()
+    if resolved_guide != guide_path:
+        errors.append(
+            f"shared knowledge guide must live at {shared_knowledge_path}; "
+            f"resolves to {resolved_guide}"
+        )
+
+    for relative in ("README.md", "skills/README.md", shared_knowledge_path):
         if not (root / relative).is_file():
             errors.append(f"missing rebuild or ownership documentation: {relative}")
 
@@ -171,8 +262,11 @@ def main() -> int:
             print(f"FAIL: {error}", file=sys.stderr)
         return 1
     print(f"OK: {len(indexed)} project pointers and {len(workspace_set)} scoped directories")
+    for worktree in worktrees:
+        print(f"INFO: {worktree}")
     print(f"OK: {len(CORE)} core, {len(EXTRAS)} extra, and {len(LOCAL_RETAINED)} local skill")
-    print("OK: directory grants, nested Git discovery, links, hashes, and documentation")
+    print("OK: built-in Preset definitions and Capability resources")
+    print("OK: directory grants, nested Git discovery, links, hashes, resource ownership, and documentation")
     return 0
 
 

@@ -5,3 +5,5 @@
 .scratch/
 worktrees/
 .kimi-code/local.toml
+__pycache__/
+*.py[cod]

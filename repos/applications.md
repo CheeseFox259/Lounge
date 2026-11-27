@@ -20,7 +20,7 @@
 - 路径：`~/Codefield/vpn/qq-bot`
 - 用途：QQ Bot 工作区，属于 `vpn` 工作区。
 - 最近提交：2026-09-29；本地 Git 仓库，无 origin。
-- 尚未完成 Matt 项目初始化。先确认实际任务和现有改动，再使用经过批准的 setup 草案。
+- Matt 项目初始化已应用并验证，使用本地 Markdown tracker。修改前读取项目自己的 `AGENTS.md` 和 `docs/agents/`。
 
 `~/Codefield/vpn` 本身不是 Git 仓库；本地网络配置与密钥不进入共享索引。
 

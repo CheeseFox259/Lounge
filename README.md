@@ -6,6 +6,7 @@ Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Anti
 
 ```bash
 cd "$HOME/Codefield/Agent_Lounge"
+source "$HOME/Codefield/Agent_Lounge/harnesses/codex/lounge.sh"
 
 pi
 kimi
@@ -13,6 +14,7 @@ claude
 codex
 ```
 
+- Codex 的项目配置不能按路径关闭用户技能；薄 Shell 函数只在客厅目录中禁用与仓库同名的用户副本，其他目录直接调用原生 `codex`。未加载该函数时，原生发现可能报告重复技能。
 - Pi 首次发现项目技能时使用交互式 `/trust` 审阅并保存信任；不要用全局默认信任代替审阅。
 - Claude Code 和 Codex 首次启动时，需要分别接受 Agent Lounge 的信任提示，之后项目级目录配置才会生效。
 - Claude、Codex、Kimi 的配置只授权索引中的具体目录和 `~/Codefield/worktrees`，不修改其他项目。
@@ -64,12 +66,18 @@ PY
 
 ## 工作方式
 
+开发 Agent Lounge 本身时，以本仓库为修改和验收范围。项目发现、权限漂移、移除登记和跨仓库联合检查可以在临时 Git 仓库中复验。
+
+从 Agent Lounge 开始业务任务时，按下面的路径定位项目并使用目标项目自己的开发流程。
+
 1. Agent 根据 `AGENTS.md` 选择一个仓库索引。
 2. 目标仓库自己的指导文件、架构文档、构建和测试命令保持权威。
 3. 跨仓库任务在同一个会话中统一设计，再分别修改和验证。
 4. 项目技能产生的 tracker、术语和 ADR 写入目标仓库，不写入 Home Repo。
 5. Git 仓库中的开发任务使用独立分支；并行任务在 `~/Codefield/worktrees/` 建立 worktree。非 Git 工作区不自动初始化。
 6. 未经明确要求不提交、不推送、不执行远程写入。
+
+需要换 Harness 时，显式交接任务目标、项目与工作树、已确认决策、有效 Preset 或环境引用、验证结果、未解决问题和下一步。以原会话和已有工件为依据，在目标 Harness 的原生入口继续，保留原会话。桌面端的信任、目录授权和恢复需要分别在实际使用的原生界面验证。
 
 当前索引来自 Codex 的本地项目与非归档用户会话记录，最近活跃时间仅用于导航，不代表代码健康度或 Git 提交时间。
 
@@ -79,12 +87,19 @@ PY
 - `repos/`：按需读取的项目指针。
 - `skills/upstream/`：官方上游技能，当前来源与哈希见锁文件。
 - `skills/local/`：跨 Agent 的本地定制或保留技能。
+- [按需能力目录](capabilities/pdf-text/README.md) 供显式查找和启用。
+- [独立 Reviewer](presets/reviewer.md) 说明 Pi 只读审查的启动方式和证据边界。
+- [Preset 分享](docs/preset-sharing.md) 说明可移植定义、公共资源与本机绑定的处理方式。
+- [历史 Preset 恢复](docs/preset-recovery.md) 说明如何检查会话绑定、恢复原修订或创建安全分支。
+- [Pi Preset 生命周期](docs/preset-lifecycle.md) 说明如何审阅、安装、选择和检查 Minimal Coding 与 Reviewer。
 - `harnesses/`：Agent 专属适配；Antigravity 公共技能只引用上游目录，不再拥有其实体。
 - `.agents/skills/`、`.claude/skills/`：组合上游和本地技能的项目级入口。
 - `docs/retro-ownership.md`：复盘改进的归属和人在回路中原则。
 - `drafts/`：尚未写入业务仓库的 setup 草案。
 
-新增或移除项目时更新 `repos/` 和项目级目录配置。项目数量增长后先增加分类索引，不把全部项目说明堆进根入口。
+项目生命周期由用户决定或确认。确认后，在 `repos/` 对应项目标题下添加或更新状态行，例如 `` - 状态：`active` ``。支持活跃（`active`）、维护（`maintenance`）、暂停（`paused`）和归档（`archived`）。省略该行表示状态未登记。最近活跃时间仅用于导航，目录授权独立维护。
+
+新增或移除项目时更新分类索引、`repos/workspaces.txt` 和各 Harness 的项目级目录配置。移除登记只更新 Home 中的指针与授权，本地目录和远程仓库仍由原项目管理。项目数量增长后先增加分类索引，不把全部项目说明堆进根入口。
 
 ## 更新与验证
 
@@ -96,7 +111,9 @@ PY
 ./tools/check-home.sh
 ```
 
-它只读检查项目索引、实际与嵌套 Git 根、各 Agent 的目录授权一致性、技能链接、固定上游提交及目录哈希，并复用 `agy plugin validate --strict`。不会联网更新、自动修复或修改业务仓库。
+它只读检查项目索引和生命周期状态、实际与嵌套 Git 根、各 Agent 的目录授权一致性、技能链接、固定上游提交及目录哈希，并复用 `agy plugin validate --strict`。不会联网更新、自动修复或修改业务仓库。
+
+开发 Agent Lounge 时，运行 `python3 -B -m unittest discover -s tests` 可在隔离环境复验项目登记、跨仓库授权、技能资源和 Preset。安装 Pi、Kimi Code 和 Poppler 后，可用 `LOUNGE_TEST_PI=1 LOUNGE_TEST_KIMI=1` 开启离线原生夹具。跨仓库夹具使用各自的 Git 工作树，分别运行项目检查与联合验收。真实业务仓库初始化和桌面任务保留为独立验收。
 
 也可单独验证 Antigravity 工作区插件：
 
@@ -107,3 +124,5 @@ agy plugin validate --strict harnesses/antigravity
 `.agents/plugins/agent-lounge` 在 Agent Lounge 内优先于同名全局插件。既有全局安装快照不随本次更新改写，因此其他项目的 Antigravity 行为保持不变。
 
 设计依据：[Matt Pocock 的 Home Repo Pattern](https://www.aihero.dev/the-home-repo-pattern)、[技能仓库](https://github.com/mattpocock/skills) 与 [Antigravity 插件文档](https://antigravity.google/docs/build-plugins/)。
+
+阶段与设计文档：[当前阶段工作文档](docs/current-stage.md) · [v1.0 完整技术设计](docs/v1.0-design.md) · [v1.0 实施与发布方案](docs/v1.0-release-plan.md)。

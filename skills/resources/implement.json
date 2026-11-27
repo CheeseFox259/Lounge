@@ -1,0 +1,17 @@
+{
+  "baseline": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
+  "perfectPi": {
+    "revision": "716a6fd3ae47caf7b037bf466d3d6482d02e044a",
+    "base": "c55ee46073ed923f86ce59a5eb3b6d895095d1b7",
+    "path": "skills/implement/SKILL.md",
+    "sha256": "ef904c7ede4698a8872a3374fcd14eca529f349857d6baa5d0ba53aa2eb232ee"
+  },
+  "customizations": [
+    {
+      "id": "perfect-pi-workflow",
+      "scope": {"harness": "pi"},
+      "baseline": "6f7f7831a625f040a8e06a0e7954826b87ce775a",
+      "changes": {"implementation": "perfect-pi"}
+    }
+  ]
+}

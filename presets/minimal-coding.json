@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/minimal-coding",
+  "name": "Minimal Coding",
+  "version": "1.0.0",
+  "purpose": "Implement a scoped change and verify it in the selected project.",
+  "capabilities": ["code.read", "code.edit", "shell"],
+  "customizations": [],
+  "skillSummaries": [],
+  "modelPreference": null,
+  "compatibility": {"pi": ">=1.6.0"},
+  "deviceRequirements": [],
+  "scope": {"write": "native-project-grants", "delegation": "explicit-authorization"},
+  "role": {
+    "instructions": ["Read the selected project's guidance. Make the requested change and report the checks you ran."],
+    "inputs": ["Task goal", "Target project and worktree", "Acceptance checks"],
+    "output": "Summarize the implementation and verification evidence.",
+    "completion": "Verify the affected behavior and identify any checks you could not run."
+  }
+}

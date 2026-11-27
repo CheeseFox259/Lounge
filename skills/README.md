@@ -12,6 +12,10 @@
 
 `.agents/skills/` 使用逐技能相对链接组合上游和本地目录；`.claude/skills/` 指向该组合。Antigravity 工作区插件通过 `harnesses/antigravity/skills` 引用上游目录，本地技能仍由 `.agents/skills/` 加载。
 
+## 检查来源和定制
+
+使用 `./tools/check-home.sh --inspect-skill implement --harness pi` 检查真实技能的来源和适用范围。Pi 与 Codex 的选择、原生核验与重建关系见 [检查 `implement`](resources/README.md)。
+
 ## 更新
 
 当前上游提交和实际目录哈希见 `upstream/matt.lock.json`。全局已安装副本继续使用其原有安装器；官方安装方式见 [mattpocock/skills](https://github.com/mattpocock/skills)。Home 内更新应逐个目录审查上游差异，保留本地定制，更新锁文件后运行 `tools/check-home.sh` 和必要的 Agent 加载检查。不要把 Pi 或其他 Agent 的覆盖文件反写到上游目录。

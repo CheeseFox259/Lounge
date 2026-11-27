@@ -14,8 +14,25 @@
 - 跨 Agent 本地定制：`skills/local/`。
 - Harness 专属定制：对应 `harnesses/<agent>/` 或该 Harness 的现有受管配置。
 - 模型专属定制：沿用 Perfect Pi 等现有模型习惯机制，不写入 Harness 通用规则。
-- 同名定制只影响其声明的 Harness 或模型范围；不要覆盖上游副本。
-- 领域术语与已确认决策：见 `GLOSSARY.md` 和 `docs/adr/`。
+- 同名定制只影响其声明范围。上游副本保留固定版本。
+
+## Shared Knowledge
+
+- [公共知识维护与验收](docs/retro-ownership.md)
+
+## Agent skills
+
+### Issue tracker
+
+Agent Lounge 的规格和工单使用 `.scratch/<feature>/` 下的本地 Markdown。读取或更新工单时遵循 [本地 tracker](docs/agents/issue-tracker.md)。
+
+### Triage labels
+
+分类和更新状态时使用 [角色与标签表](docs/agents/triage-labels.md)。
+
+### Domain docs
+
+讨论领域术语或设计时读取根目录 [GLOSSARY.md](GLOSSARY.md) 和相关 [ADR](docs/adr/)。见 [领域文档约定](docs/agents/domain.md)。
 
 ## Working Across Repos
 

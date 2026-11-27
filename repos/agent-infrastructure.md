@@ -15,6 +15,7 @@
 - 远程：`https://github.com/CheeseFox259/Char.git`
 - Codex 最近活跃：2026-11-25。
 - 修改前读根目录 `AGENTS.md` 和 `CONTEXT.md`。插件开发先读 `examples/integrations/AGENTS.md`，配置包和形象开发使用同级的对应入口。
+- Antigravity 集成：`integrations/antigravity`，CLI 与 Desktop 分包；Agent Lounge 只保存导航和跨仓库验收上下文。
 
 ## Perfect Pi
 

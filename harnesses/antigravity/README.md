@@ -29,6 +29,10 @@ agy plugin validate --strict "$PWD/harnesses/antigravity"
 
 `.agents/plugins/agent-lounge` 是工作区插件入口，优先于同名的全局安装。既有全局快照 `~/.gemini/config/plugins/agent-lounge` 保持不动，因此其他项目不会因为本次上游更新而改变行为。
 
+## Char 桌面监控
+
+Antigravity 的 Char 集成由 Char 仓库独立拥有，位于 `~/Codefield/char/integrations/antigravity`。CLI 与 Desktop 是不同 `.charintegration`，通过 Char 的集成插件设置导入，不是 Agent Lounge 的 Antigravity 插件资源，也不复制到本仓库。Desktop 包面向 `com.google.antigravity`，只承诺应用级跳转；真实桌面加载、气泡和交接以其 `USER-ACCEPTANCE.md` 为准。
+
 ## 来源与适配
 
 当前上游提交和目录哈希记录在 `skills/upstream/matt.lock.json`。上游技能保持不变，`rules/AGENTS.md` 集中处理平台工具、命令和授权差异。本地或 Antigravity 专属定制使用独立范围，不写回上游目录。
