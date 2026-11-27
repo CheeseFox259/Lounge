@@ -5,6 +5,8 @@ import subprocess
 import tempfile
 import unittest
 
+from fixture_pdf import make_pdf
+
 
 CLI = Path(__file__).resolve().parents[1] / "bin/lounge"
 
@@ -78,5 +80,21 @@ class HandoffTest(unittest.TestCase):
         self.assertEqual(entry["environment"]["model"], "unknown")
         self.assertIn("Daily Coding", entry["environment"]["instructions"])
         self.assertEqual(before, list(sorted((self.root / "state").rglob("*.json"))))
+        self.assertEqual(entry["environment"]["resources"]["capabilities"], [])
+        self.lounge("door", "desktop", "source-task", "--capability", "pdf-text", code=3)
+        pdf = self.project / "brief.pdf"
+        make_pdf(pdf, "A Desktop document fixture.")
+        self.apply("capability", "install", "pdf-text")
+        self.apply("capability", "use", "pdf-text", "--harness", "antigravity", "--task", "source-task",
+                   "--input", "brief.pdf")
+        document = self.lounge("door", "desktop", "source-task", "--capability", "pdf-text")["desktopEntry"]
+        route, = document["environment"]["resources"]["capabilities"]
+        self.assertEqual(route["inputs"], ["brief.pdf"])
+        self.assertEqual(route["activation"], "unknown")
+        self.assertEqual(route["invocation"], "unknown")
+        moved = self.root / "outside.pdf"
+        pdf.rename(moved)
+        pdf.symlink_to(moved)
+        self.lounge("door", "desktop", "source-task", "--capability", "pdf-text", code=4)
         self.apply("project", "revoke", "sample", "--harness", "antigravity")
         self.lounge("door", "desktop", "source-task", code=3)
