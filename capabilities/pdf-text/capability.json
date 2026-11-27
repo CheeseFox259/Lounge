@@ -5,23 +5,23 @@
   "description": "Read the text layer of a local project PDF.",
   "owner": "Agent Lounge",
   "source": "Agent Lounge Product",
-  "revision": "1",
+  "revision": "2",
   "defaultExposure": "hidden",
   "resources": {
     "guide": {
       "root": "product",
       "path": "capabilities/pdf-text/README.md",
-      "sha256": "4b5de5a9b3becac4bd0c2d22d9e92aceb192f695064e4133f39062e41180a13f"
+      "sha256": "de8991af2b85145d2bdddec1ed3a437be389801171d817bbc2b02011c2fcd812"
     },
     "extractor": {
       "root": "product",
       "path": "capabilities/pdf-text/extract.mjs",
-      "sha256": "00a1f4f3fd839d32d7982362534f385f91575da70201b65efd6de495ffb611c4"
+      "sha256": "39f9eefa31160ee32785360c54cc7e86d529b6a7726ce97401ecf1cd7c26f833"
     },
     "pi-extension": {
       "root": "product",
       "path": "harnesses/pi/pdf-text.ts",
-      "sha256": "9a3160a0ed3c893146e9955d09e5e91f24c13d367350bc584e07f24dfd5dccfc"
+      "sha256": "64373bc4dff80f828adca26b3d4c877efd0eb39bb4186e3e8c67c1e89197504d"
     }
   },
   "dependencies": ["command:node", "command:pdftotext"],

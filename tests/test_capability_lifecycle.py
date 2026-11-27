@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+from fixture_pdf import make_pdf
+
 
 CLI = Path(__file__).resolve().parents[1] / "bin/lounge"
 
@@ -153,9 +155,10 @@ class CapabilityLifecycleTest(unittest.TestCase):
             path.chmod(0o700)
         executable = binaries / "node"
         executable.symlink_to("selected-node")
-        self.task(operations=("read", "shell"))
+        project = self.task(operations=("read", "shell"))
+        (project / "sample.pdf").write_bytes(b"PDF selected content")
         self.approve("capability", "install", "pdf-text")
-        args = ("capability", "use", "pdf-text", "--harness", "codex", "--task", "example-task")
+        args = ("capability", "use", "pdf-text", "--harness", "codex", "--task", "example-task", "--input", "sample.pdf")
         blocked = self.lounge(*args, code=3)
         self.assertIn("--allow-script", blocked["diagnostics"][0])
         reviewed = self.lounge(*args, "--allow-script")["facts"]
@@ -168,10 +171,42 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.approve("door", "scope", "example-task", "--project", "example", "--harness", "codex",
                      "--role", "daily-coding", "--operation", "read", "--operation", "shell")
         acquisition = self.approve(*args, "--allow-script")["acquisition"]
-        self.assertEqual(acquisition["argv"][0], str(executable))
-        self.assertTrue(acquisition["argv"][1].endswith("/capabilities/pdf-text/extract.mjs"))
+        self.assertEqual(acquisition["argv"][0], str(self.cli))
+        self.assertIn("invoke", acquisition["argv"])
         self.assertTrue(acquisition["scriptAuthorized"])
         self.assertEqual(acquisition["nativeState"], "unknown")
+
+    def test_managed_pdf_invokes_only_the_approved_input_until_released(self):
+        if not all(shutil.which(name) for name in ("node", "pdftotext")):
+            self.skipTest("requires PDF extraction dependencies")
+        project = self.task(operations=("read", "shell"))
+        sample = project / "sample.pdf"
+        make_pdf(sample, "Approved PDF marker")
+        make_pdf(project / "other.pdf", "Unapproved PDF marker")
+        self.approve("capability", "install", "pdf-text")
+        scope = ("--harness", "codex", "--task", "example-task")
+        args = ("capability", "use", "pdf-text", *scope, "--allow-script")
+        self.lounge(*args, code=2)
+        self.lounge(*args, "--input", "sample.pdf", "--input", "other.pdf", code=2)
+        argv = self.approve(*args, "--input", "sample.pdf")["acquisition"]["argv"]
+
+        def invoke(*extra, code=0):
+            result = subprocess.run([*argv, *extra], cwd=project, env=self.env, capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertIn("Approved PDF marker", invoke()["facts"]["document"]["text"])
+        invoke("--input", "other.pdf", code=2)
+        first = sample.read_bytes()
+        make_pdf(sample, "Drifted PDF content")
+        invoke(code=4)
+        sample.unlink()
+        sample.symlink_to(project / "other.pdf")
+        invoke(code=4)
+        sample.unlink()
+        sample.write_bytes(first)
+        self.approve("capability", "release", "pdf-text", *scope)
+        invoke(code=3)
 
     def test_external_script_handoff_pins_the_script_and_requires_shell_and_explicit_opt_in(self):
         marker = self.root / "external-script-started"

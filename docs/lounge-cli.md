@@ -160,7 +160,7 @@ DOCX 的读取、生成和编辑使用同一取得流程，具体参数见 [DOCX
 
 1. 用 `lounge capability install pdf-text` 预览，再用 `--apply DIGEST` 在 Local State 准备固定版本。相关依赖继续由其原安装工具维护。
 2. 用 `lounge capability use pdf-text --harness antigravity --task task-1 --input reports/sample.pdf` 预览并应用取得计划。任务须已有匹配的目录和操作授权。每个 `--input` 应为项目内的相对路径，文件字节和权限模式进入审批。可执行交接还要求任务有 `shell` 权限，并显式传入 `--allow-script`。写入策略须有 `write` 权限，并为每个输出传入 `--output`，绑定项目内现有目录中的新文件路径。
-3. 使用批准结果中的 `projectPath`、`inputs`、`outputs`、`resource` 和 `argv` 在原生会话完成工作。`argv` 为原生命令的固定前缀，PDF 提取器还接收计划选定的相对路径。进程启动和实际权限仍由调用方和原生 Harness 控制。实际写入由工具保护目标文件。各 PDF 路径的用法与证据见 [PDF 文本提取](../capabilities/pdf-text/README.md)。
+3. 使用批准结果中的 `projectPath`、`inputs`、`outputs`、`resource` 和 `argv` 在原生会话完成工作。可执行 PDF 交接使用完整 `argv`，已绑定计划选择的文件。Antigravity 原生读取根据交接指示选择文件。进程启动和 Harness 权限由原生环境控制。实际写入由工具保护目标文件。各 PDF 路径的用法与证据见 [PDF 文本提取](../capabilities/pdf-text/README.md)。
 4. 工作结束后用 `lounge capability release pdf-text --harness antigravity --task task-1` 预览并应用回退到精简环境。另开的原生会话需要退出；若要用干净历史继续工作，请开启普通会话。既有会话保留自己的历史。
 
 `lounge status --capability pdf-text --task task-1 --harness antigravity` 分别显示注册来源、准备回执、取得记录和本机可用性。缺少原生观测时，模型可见性、激活和调用为 `unknown`。已记录的取得是审批与交接事实。

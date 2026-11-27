@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
-import { realpath, stat } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { constants } from "node:fs";
+import { open, realpath, stat } from "node:fs/promises";
 import { extname, isAbsolute, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
@@ -12,7 +14,7 @@ function insideProject(project, file) {
   return path !== "" && path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
 }
 
-export async function extractPdfText(path, { cwd, signal }) {
+export async function extractPdfText(path, { cwd, signal, approvedDigest }) {
   const project = await realpath(cwd);
   if (isAbsolute(path) || extname(path).toLowerCase() !== ".pdf") {
     throw new Error("Specify a project-relative .pdf file.");
@@ -28,9 +30,24 @@ export async function extractPdfText(path, { cwd, signal }) {
   if (!(await stat(pdf)).isFile()) {
     throw new Error("Specify a regular PDF file.");
   }
+  let approvedBytes;
+  if (approvedDigest) {
+    const file = await open(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      if (!(await file.stat()).isFile()) {
+        throw new Error("Specify a regular PDF file.");
+      }
+      approvedBytes = await file.readFile();
+      if (createHash("sha256").update(approvedBytes).digest("hex") !== approvedDigest) {
+        throw new Error("The PDF changed after its acquisition was approved.");
+      }
+    } finally {
+      await file.close();
+    }
+  }
 
   try {
-    const { stdout } = await run("pdftotext", ["-enc", "UTF-8", pdf, "-"], {
+    const extraction = run("pdftotext", ["-enc", "UTF-8", approvedBytes ? "-" : pdf, "-"], {
       cwd: project,
       encoding: "utf8",
       killSignal: "SIGKILL",
@@ -38,6 +55,12 @@ export async function extractPdfText(path, { cwd, signal }) {
       signal,
       timeout: TIMEOUT_MS,
     });
+    if (approvedBytes) {
+      // Poppler may close stdin early when it detects invalid input. Its exit status reports that failure.
+      extraction.child.stdin.on("error", () => {});
+      extraction.child.stdin.end(approvedBytes);
+    }
+    const { stdout } = await extraction;
     if (!stdout.trim()) {
       throw new Error("The PDF has no extractable text. This capability requires a text layer.");
     }
@@ -61,10 +84,11 @@ export async function extractPdfText(path, { cwd, signal }) {
 
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 3) {
+    const [, , path, approval, ...extra] = process.argv;
+    if (!path || extra.length || (approval && !/^--approved-sha256=[0-9a-f]{64}$/.test(approval))) {
       throw new Error("Usage: node extract.mjs <project-relative.pdf>");
     }
-    const text = await extractPdfText(process.argv[2], { cwd: process.cwd() });
+    const text = await extractPdfText(path, { cwd: process.cwd(), approvedDigest: approval?.split("=")[1] });
     process.stdout.write(text);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);

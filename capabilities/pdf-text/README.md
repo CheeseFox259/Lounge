@@ -22,7 +22,7 @@
 | Kimi Code 2.7.2 | 通过既有 `Read` 和 `Bash` 按需使用同一提取器 | 模型 `unknown`。真实 CLI 使用两种工具完成提取 | 原生回环夹具的默认与恢复工具定义相同。实际模型 Token 为 `unknown` |
 | Antigravity CLI 1.5.18 | 从项目目录使用原生 `read_file` | `agy --sandbox --mode plan` 使用 `read_file` 返回合成 PDF 的唯一标记，项目文件保持原样。模型 `unknown` | 原生权限和负载的完整对照为 `unknown` |
 
-Codex、Claude Code 和 Kimi Code 的交接在 `projectPath` 运行返回的 `argv`，并传入取得计划中的相对 PDF 路径。Pi 启动返回的专用会话，再让 `lounge_pdf_text` 读取该路径。Antigravity 使用原生会话读取同一路径，直接验证使用 `--sandbox --mode plan --print`。完成原生操作后按任务身份释放交接。
+Codex、Claude Code 和 Kimi Code 在 `projectPath` 运行取得结果中的完整 `argv`。命令已绑定一个 PDF，返回的文本位于 `facts.document.text`。Pi 从同一工作目录运行取得结果中的 `argv` 启动专用会话，再让 `lounge_pdf_text` 使用批准的相对路径。两条可执行路线都会检查文件内容、任务权限和取得回执。Antigravity 按交接中的相对路径使用原生 `read_file`，其文件权限由原生环境控制。完成原生操作后按任务身份释放交接。
 
 开发验证记录位于 `.scratch/agent-lounge-v1/evidence/V1-06/`，包含 `native-extractor-preflight/` 与 `checkpoint-install-native.json`。Pi 和 Kimi Code 的既有证据及复验方式见下文。
 

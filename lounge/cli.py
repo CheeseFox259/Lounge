@@ -129,7 +129,7 @@ def build_parser():
             ("search", "Find optional capabilities", "query"), ("show", "Inspect a capability", "id"),
             ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
             ("install", "Prepare a capability", "id"), ("use", "Acquire a capability", "id"),
-            ("invoke", "Run an approved DOCX or XLSX handoff", "id"),
+            ("invoke", "Run an approved document handoff", "id"),
             ("release", "Release a capability", "id"), ("update", "Update a capability from a fixed source", "id"),
             ("repair", "Prepare a previously verified capability revision again", "id"),
             ("remove", "Remove a capability registration", "id"),
