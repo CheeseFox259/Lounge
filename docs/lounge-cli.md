@@ -47,6 +47,21 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
+## 按需 Capability
+
+`lounge capability search pdf` 和 `lounge capability show pdf-text` 查看目录、来源、资源摘要、适用 Harness 和取得方式。低频能力延迟到显式查找或取得时读取。
+
+1. 用 `lounge capability install pdf-text` 预览，再用 `--apply DIGEST` 在 Local State 准备固定版本。相关依赖继续由其原安装工具维护。
+2. 用 `lounge capability use pdf-text --harness antigravity --task task-1 --input reports/sample.pdf` 预览并应用取得计划。任务须已有匹配的目录和操作授权。每个 `--input` 应为项目内的相对路径，文件字节和权限模式进入审批。可执行交接还要求任务有 `shell` 权限，并显式传入 `--allow-script`。写入策略须有 `write` 权限，并为每个输出传入 `--output`，绑定项目内现有目录中的新文件路径。
+3. 使用批准结果中的 `projectPath`、`inputs`、`outputs`、`resource` 和 `argv` 在原生会话完成工作。`argv` 为原生命令的固定前缀，PDF 提取器还接收计划选定的相对路径。进程启动和实际权限仍由调用方和原生 Harness 控制。实际写入由工具保护目标文件。各 PDF 路径的用法与证据见 [PDF 文本提取](../capabilities/pdf-text/README.md)。
+4. 工作结束后用 `lounge capability release pdf-text --harness antigravity --task task-1` 预览并应用回退到精简环境。另开的原生会话需要退出；若要用干净历史继续工作，请开启普通会话。既有会话保留自己的历史。
+
+`lounge status --capability pdf-text --task task-1 --harness antigravity` 分别显示注册来源、准备回执、取得记录和本机可用性。缺少原生观测时，模型可见性、激活和调用为 `unknown`。已记录的取得是审批与交接事实。
+
+用 `lounge capability validate DEFINITION` 校验自定义定义，再用 `lounge capability add DEFINITION` 审阅和登记。定义使用 JSON `schemaVersion: 1`。身份为 `namespace/name`，名称在目录中唯一，`agent-lounge/` 由 Product 所有。自定义 `resources` 条目包含 `root`、`path`、`sha256`。`home` 根使用 Home 相对路径，`external` 根使用固定的绝对路径。选择 `native` 或 `on-demand-read`、`command: null`、`args: []` 和 `operations: ["read"]`，即可给相应 Harness 交接独立维护的指令文档。完整字段可参考 [内置定义](../capabilities/pdf-text/capability.json)。依赖声明支持 `command:` 与 `python-module:`，本机预检检查声明依赖是否可找到。
+
+用 `lounge capability update ID --from DEFINITION` 审阅相同身份的新定义和资源摘要。`lounge capability repair ID` 核对并准备登记的固定版本。先释放相关取得记录，再应用 `lounge capability remove ID` 移除 Home 登记和本机回执。内置定义随 Product 维护。外部文件仍归声明的资源所有者。
+
 ## 共同对象
 
 JSON 对象使用 `schemaVersion: 1`。带 SHA-256 的公开标识使用完整小写十六进制。文档摘要以 UTF-8 编码、按键排序的紧凑 JSON 计算。文件摘要以原始字节计算，文件状态同时带权限模式。
