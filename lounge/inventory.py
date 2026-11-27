@@ -7,6 +7,7 @@ from tools.skill_resources import folder_hash
 
 from .contracts import sha256
 from .files import checked_path, digest, inspect_file, read_document
+from .g1_resources import antigravity_desktop, device_dependencies, fixture_tools, owner_resources
 from .layout import Layout
 from .result import LoungeError, Result
 from .status import live_harnesses
@@ -33,9 +34,11 @@ def managed_files(layout: Layout) -> list[dict]:
             continue
         rows.append({
             "id": identity, "kind": kind, "owner": "Agent Lounge", "source": path,
-            "revision": digest(file.content), "location": str(location), "scope": scope, "visibility": visibility,
+            "revision": digest(file.content), "derivedFrom": None, "location": str(location),
+            "scope": scope, "visibility": visibility,
             "dependencies": list(needs), "classification": "shared-managed" if scope == "shared" else "harness-specific",
             "verification": "file-digest", "recovery": "rebuild from fixed Product Manifest",
+            "redistribution": "release-review",
             "license": "MIT" if identity == "agent-lounge/antigravity-plugin" else "unverified",
         })
     return rows
@@ -53,11 +56,12 @@ def upstream_skills(layout: Layout) -> list[dict]:
         rows.append({
             "id": f"matt/{name}", "kind": "skill", "owner": "Matt Pocock",
             "source": f"{lock['source']}/{name}", "revision": lock["ref"],
-            "treeDigest": sha256(pin["sha256"]), "location": str(location) if location.is_file() else None,
+            "treeDigest": sha256(pin["sha256"]), "derivedFrom": None,
+            "location": str(location) if location.is_file() else None,
             "scope": "shared", "visibility": "unknown", "dependencies": [],
             "classification": "shared-managed" if location.is_file() else "external-reference",
             "verification": "pinned-inventory", "recovery": "rebuild the corresponding upstream revision",
-            "license": "MIT",
+            "license": "MIT", "redistribution": "preserve upstream MIT notice if bundled",
         })
     return rows
 
@@ -73,10 +77,10 @@ def customization_inventory(layout: Layout) -> list[dict]:
         rows.append({
             "id": f"agent-lounge/{item['id']}", "kind": "customization", "owner": "Perfect Pi",
             "source": f"Perfect Pi:{perfect['path']}", "revision": perfect["revision"], "treeDigest": perfect["sha256"],
-            "location": str(reference), "scope": item["scope"], "visibility": "unknown",
+            "derivedFrom": perfect["base"], "location": str(reference), "scope": item["scope"], "visibility": "unknown",
             "dependencies": ["matt/implement"], "classification": "external-reference",
             "verification": "fixed-derived-source", "recovery": "restore the pinned Perfect Pi reference",
-            "license": "unverified",
+            "license": "unverified", "redistribution": "reference-only",
         })
     return rows
 
@@ -92,26 +96,45 @@ def preset_definitions(layout: Layout) -> list[dict]:
 
 
 def resource_inventory(layout: Layout, *, live: bool = False) -> Result:
-    resources = upstream_skills(layout) + customization_inventory(layout) + managed_files(layout)
+    resources = (upstream_skills(layout) + customization_inventory(layout) + managed_files(layout)
+                 + owner_resources(live=live) + fixture_tools() + device_dependencies())
     presets = preset_definitions(layout)
+    references = {
+        definition["id"]: set(definition.get("skillSummaries", ())) | set(definition.get("capabilities", ()))
+        | set(definition.get("customizations", ()))
+        for definition in presets
+    }
+    role_resources = {"agent-lounge/pi-preset-tool-scope": "agent-lounge/minimal-coding",
+                      "agent-lounge/pi-reviewer-scope": "agent-lounge/reviewer"}
     for resource in resources:
-        name = resource["id"].split("/")[-1]
-        resource["presets"] = sorted(definition["id"] for definition in presets if name in
-                                     (*definition.get("skillSummaries", []), *definition.get("capabilities", [])))
-        role_resources = {"agent-lounge/pi-preset-tool-scope": "agent-lounge/minimal-coding",
-                          "agent-lounge/pi-reviewer-scope": "agent-lounge/reviewer"}
-        if resource["id"] in role_resources:
-            resource["presets"].append(role_resources[resource["id"]])
-            resource["presets"] = sorted(set(resource["presets"]))
+        identity = resource["id"]
+        aliases = {identity}
+        if identity.startswith(("matt/", "agent-lounge/")):
+            aliases.add(identity.rsplit("/", 1)[1])
+        related = {preset for preset, entries in references.items() if aliases & entries}
+        if identity in role_resources and role_resources[identity] in references:
+            related.add(role_resources[identity])
+        resource["presets"] = sorted(related)
+        resource.setdefault("targetPresets", [])
     ids = {resource["id"] for resource in resources}
     groups = [
+        {"id": "perfect-pi/implementation-workflow", "resources": [
+            "perfect-pi/implement", "perfect-pi/tdd", "perfect-pi/code-review", "agent-lounge/perfect-pi-workflow"]},
+        {"id": "perfect-pi/model-habits",
+         "resources": ["perfect-pi/model-habits", "perfect-pi/minimax-m3.1-flash-preview"]},
         {"id": "matt/implementation-workflow", "resources": ["matt/implement", "matt/tdd", "matt/code-review"]},
         {"id": "agent-lounge/pi-pdf", "resources": ["agent-lounge/pdf-text", "agent-lounge/pi-pdf-text"]},
     ]
-    facts = {"resources": resources, "compatibilityGroups": [group for group in groups if set(group["resources"]) <= ids],
-             "device": {"os": platform.system(), "architecture": platform.machine(), "python": platform.python_version()}}
+    facts = {
+        "resources": resources,
+        "compatibilityGroups": [
+            {**group, "combinedVerification": "unverified"} for group in groups if set(group["resources"]) <= ids
+        ],
+        "device": {"os": platform.system(), "architecture": platform.machine(), "python": platform.python_version()},
+    }
     if live:
         facts["runtime"] = live_harnesses()
+        facts["desktopRuntime"] = antigravity_desktop()
     return Result(facts, ("nativeResourceVisibility", "nativeMcp", "nativeModelCustomizations"))
 
 

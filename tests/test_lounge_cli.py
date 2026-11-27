@@ -315,6 +315,71 @@ class LoungeCliTest(unittest.TestCase):
         checked = self.json_command("maintain", "check", "matt/implement")["facts"]
         self.assertEqual(checked["localVerification"], "pinned-tree-matches")
 
+    def test_support_targets_distinguish_desktop_cli_and_unverified_models(self):
+        facts = self.json_command("maintain", "support")["facts"]
+        records = facts["records"]
+        pi = {row["operation"]: row for row in records if row["harness"] == "pi"}
+        self.assertEqual(facts["platform"]["architecture"], "arm64")
+        for preset in ("minimal-coding", "daily-coding", "reviewer", "frontend", "backend",
+                       "project-manager", "researcher"):
+            self.assertEqual(pi[f"preset/{preset}"]["runtime"], "1.6.0")
+        for harness in ("pi", "codex", "claude", "kimi", "antigravity"):
+            operations = {row["operation"] for row in records
+                          if row["harness"] == harness and row["frontend"] == "cli"}
+            self.assertTrue({"preset/daily-coding", "preset/reviewer", "capability/pdf-text",
+                             "capability/docx", "capability/xlsx"} <= operations)
+        self.assertTrue(all(row["model"] == "unknown" and row["strategy"] == "unverified" for row in records))
+        desktop = self.json_command("maintain", "support", "--frontend", "desktop")["facts"]["records"]
+        self.assertEqual({(item["harness"], item["runtime"]) for item in desktop}, {("antigravity", "2.35.2")})
+        self.assertIn("capability/pdf-text", {item["operation"] for item in desktop})
+
+    def test_performance_targets_keep_measured_estimated_and_unknown_separate(self):
+        result = self.json_command("maintain", "performance", "--harness", "pi")
+        facts = result["facts"]
+        self.assertEqual(facts["policyLimits"]["defaultLowFrequencyToolSchemaBytesDelta"], 0)
+        self.assertEqual(facts["policyLimits"]["duplicateSkillNames"], 0)
+        profiles = {item["scenario"]: item for item in facts["records"]}
+        self.assertEqual(profiles["daily-draft"]["metrics"]["skillSummaries"]["kind"], "measured")
+        self.assertEqual(profiles["daily-draft"]["metrics"]["skillSummaries"]["value"], 3)
+        self.assertEqual(profiles["daily-draft"]["metrics"]["inputTokens"]["kind"], "unknown")
+        self.assertIsNone(profiles["daily-draft"]["metrics"]["inputTokens"]["value"])
+        self.assertEqual(profiles["pdf-enabled-fixture"]["metrics"]["operationSteps"]["kind"], "estimated")
+        boundary = self.json_command("maintain", "performance", "--frontend", "desktop")["facts"]
+        self.assertEqual(boundary["readiness"][0]["state"], "unverified")
+        self.assertTrue(all(item["frontend"] == "desktop" for item in boundary["records"]))
+
+    def test_live_inventory_isolates_missing_harnesses(self):
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "python3").symlink_to(sys.executable)
+        codex = bin_dir / "codex"
+        codex.write_text("#!/bin/sh\nprintf 'codex-cli 0.172.0\\n'\n")
+        codex.chmod(0o755)
+        self.env["PATH"] = str(bin_dir)
+        facts = self.json_command("maintain", "inventory", "--live")["facts"]
+        self.assertEqual(facts["runtime"]["pi"]["state"], "missing")
+        self.assertEqual(facts["runtime"]["codex"]["version"], "codex-cli 0.172.0")
+        self.assertEqual(facts["desktopRuntime"]["frontend"], "desktop")
+        self.assertTrue(any(item["id"] == "perfect-pi/minimax-m3.1-flash-preview"
+                            for item in facts["resources"]))
+
+    def test_inventory_keeps_native_ownership_and_model_visibility_explicit(self):
+        facts = self.json_command("maintain", "inventory")["facts"]
+        resources = {item["id"]: item for item in facts["resources"]}
+        habits = resources["perfect-pi/minimax-m3.1-flash-preview"]
+        self.assertEqual(habits["scope"], {"harness": "pi", "model": "minimax-m3.1-flash-preview"})
+        self.assertEqual(habits["visibility"], "unknown")
+        self.assertEqual(habits["installedRevision"], "unknown")
+        self.assertEqual(habits["classification"], "external-reference")
+        self.assertEqual(resources["char/antigravity-desktop-hook"]["scope"]["frontend"], "desktop")
+        context = resources["perfect-pi/context-mode-mcp"]
+        self.assertEqual(context["revision"], "1.0.169")
+        self.assertEqual(resources["perfect-pi/context-mode-extension"]["classification"], "inactive")
+        matching = [group for group in facts["compatibilityGroups"] if group["id"] == "perfect-pi/model-habits"]
+        self.assertEqual(matching[0]["resources"], ["perfect-pi/model-habits", habits["id"]])
+        result = self.json_command("maintain", "check", habits["id"])
+        self.assertEqual(result["facts"]["localVerification"], "external-reference")
+
     @unittest.skipUnless(os.environ.get("LOUNGE_TEST_PI") == "1" and os.environ.get("LOUNGE_TEST_KIMI") == "1",
                          "requires offline Kimi and Pi native processes")
     def test_kimi_changes_shared_authority_and_pi_reads_the_same_note(self):
