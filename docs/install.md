@@ -16,7 +16,7 @@ tar -xzf agent-lounge.tar.gz -C agent-lounge-bundle
 
 开发者可用 `python3 tools/build-product.py --ref COMMIT --version VERSION --output BUNDLE --archive agent-lounge.tar.gz` 从固定提交生成允许列表发行物。构建器输出 Product Manifest 的 SHA-256，归档文件另配同名 `.sha256` 校验文件。发行时应通过可信渠道传递归档校验值。新增 Capability、参考 Preset 或适配资源时，将可再分发的具体路径加入 `tools/build-product.py` 的 `EXPLICIT_FILES`，同时更新第三方声明。
 
-更多命令和结果字段见 [管理 CLI](lounge-cli.md)。第三方来源见 [第三方声明](third-party.md)。
+首次使用见 [快速上手](quickstart.md)。更多命令和结果字段见 [管理 CLI](lounge-cli.md)。运行目标与原生权限边界见 [支持矩阵](support-matrix.md)。第三方来源见 [第三方声明](third-party.md)。
 
 ## 选择 Harness
 
