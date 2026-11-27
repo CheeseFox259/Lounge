@@ -129,7 +129,6 @@ def install(layout: Layout, bundle: Path | None, bin_dir: Path | None, harnesses
         raise LoungeError(4, "A different Product, Home, or launcher is installed. Use the upgrade path.")
     changes = []
     files[MANIFEST] = manifest_file
-    verify_bundle_tree(product, set(files))
     for name, file in files.items():
         before = inspect_file(checked_path(product, name))
         if before is not None and (previous is None or before != file):

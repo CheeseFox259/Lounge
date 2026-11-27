@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -78,12 +79,12 @@ class ProductInstallationTest(unittest.TestCase):
         self.assertFalse({"AGENTS.md", "repos/workspaces.txt", "harnesses/codex/lounge.sh"} & listed)
         self.assertFalse(any(name.startswith(("repos/", "drafts/", ".scratch/")) for name in listed))
 
+    def install_command(self, bundle):
+        return (str(bundle / "bin/lounge"), "--home", str(self.home), "install",
+                "--from", str(bundle), "--bin-dir", str(self.bin_dir))
+
     def install(self, bundle, *options, code=0):
-        stdout = self.run_command(
-            str(bundle / "bin/lounge"), "--home", str(self.home), "install",
-            "--from", str(bundle), "--bin-dir", str(self.bin_dir), *options, "--json", code=code,
-        )
-        return json.loads(stdout)
+        return json.loads(self.run_command(*self.install_command(bundle), *options, "--json", code=code))
 
     def installed(self, *args, code=0):
         return json.loads(self.run_command(str(self.bin_dir / "lounge"), *args, "--json", code=code))
@@ -259,3 +260,34 @@ class ProductInstallationTest(unittest.TestCase):
         events = [json.loads(line) for line in output.splitlines()]
         evidence = next(event for event in events if event.get("tool_call_id") == "read-home-guidance")
         self.assertIn(note.read_text().strip().splitlines()[-1], evidence["content"])
+
+    def test_interrupted_product_write_can_resume_without_changing_repeat_plan(self):
+        bundle = self.extract(self.archive("product")[0])
+        plan = self.install(bundle)["facts"]["plan"]
+        key = plan["digest"]
+        product_step = next(step for step in plan["steps"] if step["owner"] == "product")
+        fault = self.root / "fault injection"
+        fault.mkdir()
+        (fault / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "replace = os.replace\n"
+            "def interrupt(source, destination):\n"
+            "    if os.fspath(destination) == os.environ['LOUNGE_INTERRUPT_BEFORE_REPLACE']:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return replace(source, destination)\n"
+            "os.replace = interrupt\n"
+        )
+        self.run_command(*self.install_command(bundle), "--apply", key, "--json",
+                         code=-signal.SIGKILL,
+                         env={**self.env, "PYTHONPATH": str(fault),
+                              "LOUNGE_INTERRUPT_BEFORE_REPLACE": product_step["target"]})
+
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        doctor = json.loads(self.run_command(*command, "doctor", "--json", code=3))
+        self.assertEqual(doctor["facts"]["incompleteOperations"][0]["digest"], key)
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertTrue(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        resumed = json.loads(self.run_command(*repair, "--apply", key))
+        self.assertEqual(resumed["facts"]["operation"]["state"], "completed")
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.assertEqual(self.install(bundle)["facts"]["plan"]["steps"], [])
