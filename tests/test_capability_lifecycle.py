@@ -146,10 +146,12 @@ class CapabilityLifecycleTest(unittest.TestCase):
         binaries = self.root / "bin"
         binaries.mkdir()
         self.env["PATH"] = f"{binaries}:{self.env['PATH']}"
-        for name in ("node", "pdftotext"):
+        for name in ("selected-node", "pdftotext"):
             path = binaries / name
             path.write_text("#!/bin/sh\nexit 42\n")
             path.chmod(0o700)
+        executable = binaries / "node"
+        executable.symlink_to("selected-node")
         self.task(operations=("read", "shell"))
         self.approve("capability", "install", "pdf-text")
         args = ("capability", "use", "pdf-text", "--harness", "codex", "--task", "example-task")
@@ -157,8 +159,7 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.assertIn("--allow-script", blocked["diagnostics"][0])
         reviewed = self.lounge(*args, "--allow-script")["facts"]
         self.lounge(*args, "--apply", reviewed["plan"]["digest"], code=4)
-        executable = binaries / "node"
-        executable.write_text("#!/bin/sh\nexit 43\n")
+        (binaries / "selected-node").write_text("#!/bin/sh\nexit 43\n")
         self.lounge(*args, "--allow-script", "--apply", reviewed["plan"]["digest"], code=4)
         self.approve("door", "scope", "example-task", "--project", "example", "--harness", "codex",
                      "--role", "reviewer", "--operation", "read", "--operation", "shell")

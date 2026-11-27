@@ -1,0 +1,67 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/xlsx",
+  "title": "XLSX workbook analysis",
+  "description": "Read named worksheets and typed XLSX cells and report auditable numeric sums.",
+  "owner": "Agent Lounge",
+  "source": "Agent Lounge Product adapter for openpyxl (https://openpyxl.readthedocs.io/)",
+  "revision": "1",
+  "defaultExposure": "hidden",
+  "resources": {
+    "guide": {
+      "root": "product",
+      "path": "capabilities/xlsx/README.md",
+      "sha256": "64016416780c2b7f11d88be6b093a639d391e85425aae291616f994c9df9deef"
+    },
+    "adapter": {
+      "root": "product",
+      "path": "capabilities/xlsx/read.py",
+      "sha256": "747a09590bbdd62a96bee905fa6c62d1d2dd75476b4a08e3fc871ec43658dbeb"
+    }
+  },
+  "dependencies": ["command:python3", "python-module:openpyxl"],
+  "inputs": ["One approved project-relative .xlsx workbook", "Optional exact worksheet name and bounded A1 range"],
+  "outputs": ["JSON on stdout with worksheet names, typed cells, stored formula caches and optional numeric sum operands"],
+  "strategies": [
+    {
+      "harness": "pi",
+      "method": "on-demand-read",
+      "resource": "adapter",
+      "command": "python3",
+      "args": ["-I", "-B", "{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "codex",
+      "method": "on-demand-read",
+      "resource": "adapter",
+      "command": "python3",
+      "args": ["-I", "-B", "{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "claude",
+      "method": "on-demand-read",
+      "resource": "adapter",
+      "command": "python3",
+      "args": ["-I", "-B", "{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "kimi",
+      "method": "on-demand-read",
+      "resource": "adapter",
+      "command": "python3",
+      "args": ["-I", "-B", "{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "antigravity",
+      "method": "on-demand-read",
+      "resource": "adapter",
+      "command": "python3",
+      "args": ["-I", "-B", "{resource}"],
+      "operations": ["read", "shell"]
+    }
+  ]
+}

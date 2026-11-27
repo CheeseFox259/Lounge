@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -167,6 +168,37 @@ def pdf_fixtures(root, env, commands, runs):
     return observations
 
 
+def docx_fixtures(root, env, commands, runs):
+    if find_spec("docx") is None:
+        return {}
+    observations = {}
+    for harness in ("pi", "kimi"):
+        if commands[harness]["state"] != "observed":
+            continue
+        loader = ("test_native_docx_capability.NativeDocxCapabilityTest."
+                  f"test_{harness}_existing_bash_reads_and_edits_without_loading_a_docx_tool")
+        fixture_env = {**env, "PYTHONPATH": str(ROOT / "tests"), f"LOUNGE_TEST_{harness.upper()}": "1"}
+        samples = []
+        for _ in range(runs):
+            output, _, _ = capture([sys.executable, "-B", "-m", "unittest", loader], root, fixture_env)
+            samples.append(json.loads(output))
+        observations[harness] = samples
+    return observations
+
+
+def xlsx_fixtures(root, env, commands, runs):
+    if commands["pi"]["state"] != "observed" or find_spec("openpyxl") is None:
+        return []
+    loader = ("test_xlsx_native_projection.XlsxNativeProjectionTest."
+              "test_uses_existing_bash_without_changing_native_tool_or_skill_projection")
+    fixture_env = {**env, "PYTHONPATH": str(ROOT / "tests"), "LOUNGE_TEST_XLSX": "1"}
+    samples = []
+    for _ in range(runs):
+        output, _, _ = capture([sys.executable, "-B", "-m", "unittest", loader], root, fixture_env)
+        samples.append(json.loads(output))
+    return samples
+
+
 def check_budgets(data):
     checks = []
     skipped = []
@@ -226,6 +258,31 @@ def check_budgets(data):
             restored = (row["elapsedMs"][2] for row in samples)
         at_most(f"{harness}.pdfEnabledFullTurnMedianMs", median(enabled), limits["enabledFullTurnMedianMs"])
         at_most(f"{harness}.pdfRestoredFullTurnMedianMs", median(restored), limits["restoredFullTurnMedianMs"])
+
+    for harness in ("pi", "kimi"):
+        samples = data["docxFixtures"].get(harness)
+        if not samples or probes[harness].get("version") != TARGETS[(harness, "cli")]:
+            skipped.append(f"{harness} DOCX comparisons require the pinned native executable and python-docx.")
+            continue
+        at_most(f"{harness}.docxProjectionChanges", sum(not row["identicalProjections"] for row in samples),
+                POLICY_LIMITS["defaultLowFrequencyToolSchemaBytesDelta"])
+        at_most(f"{harness}.docxOrdinaryAdapterProcesses",
+                max(row["adapterProcesses"][0] + row["adapterProcesses"][2] for row in samples),
+                POLICY_LIMITS["addedPersistentProcesses"])
+
+    xlsx = data["xlsxFixtures"]
+    if xlsx and probes["pi"].get("version") == TARGETS[("pi", "cli")]:
+        for phase in ("enabled", "restored"):
+            at_most(f"pi.xlsx.{phase}.toolProjectionDeltaBytes",
+                    max(abs(row[phase]["toolProjectionBytes"] - row["default"]["toolProjectionBytes"]) for row in xlsx),
+                    POLICY_LIMITS["defaultLowFrequencyToolSchemaBytesDelta"])
+            at_most(f"pi.xlsx.{phase}.systemPromptDeltaBytes",
+                    max(abs(row[phase]["systemPromptBytes"] - row["default"]["systemPromptBytes"]) for row in xlsx),
+                    POLICY_LIMITS["defaultLowFrequencySkillSummaryBytesDelta"])
+        at_most("pi.xlsx.residualProcesses", max(row["residualProcesses"] for row in xlsx),
+                POLICY_LIMITS["addedPersistentProcesses"])
+    else:
+        skipped.append("Pi XLSX comparisons require the pinned native executable and openpyxl.")
     return checks, skipped
 
 
@@ -252,6 +309,8 @@ def main():
             "launchProbes": commands,
             "piPresets": pi_presets(root, env, args.daily.resolve(), args.samples),
             "pdfFixtures": pdf_fixtures(root, env, commands, args.samples),
+            "docxFixtures": docx_fixtures(root, env, commands, args.samples),
+            "xlsxFixtures": xlsx_fixtures(root, env, commands, args.samples),
         }
         if args.check:
             checks, skipped = check_budgets(output)
