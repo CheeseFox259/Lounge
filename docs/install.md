@@ -24,10 +24,25 @@ tar -xzf agent-lounge.tar.gz -C agent-lounge-bundle
 
 预检只在 PATH 中查找所选 CLI。缺失的 CLI 单独显示为 `missing`，其余安装可继续。安装过程不会启动 Harness、安装依赖、执行归档内的脚本或编辑 shell 启动文件。启动入口后仍由原生 Harness 按其已有设置运行。启动器安装及完整性验证属于本机机械证据，模型、授权、能力激活与 Desktop 支持需另行验证。
 
+## 升级与卸载
+
+使用新归档的 `bin/lounge` 预检升级。该入口也能升级尚未提供 `upgrade` 命令的历史安装。
+
+```sh
+./agent-lounge-new/bin/lounge upgrade --from ./agent-lounge-new --dry-run
+./agent-lounge-new/bin/lounge upgrade --from ./agent-lounge-new
+./agent-lounge-new/bin/lounge upgrade --from ./agent-lounge-new --apply PLAN_DIGEST
+lounge doctor
+```
+
+核对计划中的新旧清单摘要和启动入口。升级预检会对照现有回执、旧清单及文件摘要，发现用户修改时给出冲突路径。应用先验证并写入固定的新 Product，再切换启动器并保存新回执。原 Product 和前次回执保留用于恢复。已选 Harness 的入口继续指向原来的可执行文件。Home 中已有或删除的模板按其当前状态保留。
+
+运行 `lounge uninstall --dry-run` 预检卸载。使用 `lounge uninstall` 生成计划，再执行 `lounge uninstall --apply PLAN_DIGEST`。`preservedEntries` 列出用户修改的入口。卸载清理仍与回执一致的启动器和活动安装回执，保留版本化 Product、Home、Local State 和 Native State。再安装时从固定归档指定原有 `--home` 和所需的 `--harness`。若同名用户入口仍在目标目录，先处理该冲突或选择其他安装目录。要复查已完成的卸载，使用归档内的 `bin/lounge --home HOME`。
+
 ## 排查安装
 
 - `lounge status --json` 显示回执、版本、清单摘要、Home、入口和已选适配状态。应用后的文件摘要由操作日志逐项记录，适配器或回执被替换前的内容保存在私有 Local State。
 - `lounge doctor` 检查入口和 Product 文件，报告内容漂移或中断操作。查看 `dependency-missing` 项时，先确认对应 CLI 仍安装在回执记录的位置。如果路径改变，使用固定发行物和 `--harness` 生成新计划。
 - 若目标路径被修改、存在同名启动器或经过符号链接，安装报告冲突。先核对报告中的目标和所有者，再从安全路径生成新计划。
-- 中断后使用安装目录的 `bin/lounge --home HOME repair --operation DIGEST` 查看状态。显示可续作时，在相同命令中加 `--apply DIGEST`。要回退已写且仍匹配的内容，使用 `--rollback --apply DIGEST`。
+- 中断后使用归档内的 `bin/lounge --home HOME repair --operation DIGEST` 查看状态。显示可续作时，在相同命令中加 `--apply DIGEST`。升级或卸载要回退时，先加 `--rollback` 生成恢复计划，再用 `--rollback --apply RECOVERY_DIGEST` 应用。安装回退使用原操作摘要 `--rollback --apply DIGEST`。诊断会列出已经变化的路径，恢复保留该处的用户内容。
 - 若预检报告归档多了文件或内容、文件模式、摘要有变，重新验证归档，再解压到空目录。

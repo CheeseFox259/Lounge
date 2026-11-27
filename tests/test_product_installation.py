@@ -2,6 +2,7 @@ import hashlib
 from http.server import HTTPServer
 import json
 import os
+import select
 from pathlib import Path
 import shutil
 import signal
@@ -54,8 +55,8 @@ class ProductInstallationTest(unittest.TestCase):
         return archive, manifest_digest
 
     def extract(self, archive):
-        directory = self.root / "extracted"
-        directory.mkdir()
+        directory = self.root / archive.name.removesuffix(".tar.gz") / "extracted"
+        directory.mkdir(parents=True)
         with tarfile.open(archive) as distribution:
             distribution.extractall(directory, filter="data")
         return directory
@@ -271,6 +272,228 @@ class ProductInstallationTest(unittest.TestCase):
         events = [json.loads(line) for line in output.splitlines()]
         evidence = next(event for event in events if event.get("tool_call_id") == "read-home-guidance")
         self.assertIn(note.read_text().strip().splitlines()[-1], evidence["content"])
+
+    def historical_installation(self):
+        ref = "4e787abf604f5cdcda7dc7f23df11637401798d0"
+        historical_builder = self.run_command("git", "-C", str(ROOT), "show", f"{ref}:tools/build-product.py")
+        archive = self.root / "historical.tar.gz"
+        previous_digest = self.run_command(
+            sys.executable, "-c", f"__file__ = {str(BUILDER)!r}\nexec(compile({historical_builder!r}, __file__, 'exec'))",
+            "--ref", ref, "--version", "1.0.0-rc.0", "--output", str(self.root / "historical.bundle"),
+            "--archive", str(archive),
+        ).strip()
+        bundle = self.extract(archive)
+        plan = self.install(bundle)["facts"]["plan"]
+        self.install(bundle, "--apply", plan["digest"])
+        return previous_digest, self.installed("status")["facts"]["installation"]
+
+    def test_upgrade_switches_to_fixed_product_and_preserves_home(self):
+        previous_digest, previous = self.historical_installation()
+        bundle = self.extract(self.archive("upgrade")[0])
+        note = self.home / "knowledge/README.md"
+        note.write_text("Personal content created after installation\n")
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home), "upgrade", "--from", str(bundle), "--json")
+        plan = json.loads(self.run_command(*command))["facts"]["plan"]
+        self.assertTrue(plan["approvable"])
+        self.assertEqual(plan["intent"]["previousManifestDigest"], previous_digest)
+        self.assertFalse(any(step["owner"] == "home" for step in plan["steps"]))
+        self.assertEqual(self.installed("version")["facts"]["version"], "1.0.0-rc.0")
+        self.run_command(*command, "--apply", plan["digest"])
+        current = self.installed("status")["facts"]["installation"]
+        self.assertEqual(current["previousProduct"], previous_digest)
+        self.assertNotEqual(current["manifestDigest"], previous_digest)
+        self.assertTrue((Path(previous["product"]) / "product-manifest.json").is_file())
+        self.assertEqual(note.read_text(), "Personal content created after installation\n")
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.run_command(*command, "--apply", plan["digest"])
+        self.assertEqual(json.loads(self.run_command(*command))["facts"]["plan"]["steps"], [])
+
+    def interrupt_after_replace(self, command, key, path):
+        fault = self.root / "fault injection"
+        fault.mkdir()
+        (fault / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "replace = os.replace\n"
+            "def interrupt(source, destination):\n"
+            "    result = replace(source, destination)\n"
+            "    if os.fspath(destination) == os.environ['LOUNGE_INTERRUPT_AFTER_REPLACE']:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return result\n"
+            "os.replace = interrupt\n"
+        )
+        self.run_command(*command, "--apply", key, code=-signal.SIGKILL,
+                         env={**self.env, "PYTHONPATH": str(fault),
+                              "LOUNGE_INTERRUPT_AFTER_REPLACE": str(path)})
+
+    def test_interrupted_upgrade_resumes_only_when_inputs_still_match(self):
+        previous_digest, previous = self.historical_installation()
+        bundle = self.extract(self.archive("interrupted-upgrade")[0])
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        upgrade = (*command, "upgrade", "--from", str(bundle), "--json")
+        plan = json.loads(self.run_command(*upgrade))["facts"]["plan"]
+        launcher = Path(previous["launcher"])
+        old_launcher = launcher.read_bytes()
+        key = plan["digest"]
+        self.interrupt_after_replace(upgrade, key, launcher)
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertNotEqual(launcher.read_bytes(), old_launcher)
+        self.assertEqual(self.installed("status")["facts"]["installation"]["manifestDigest"], previous_digest)
+        self.assertTrue(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        self.run_command(*repair, "--apply", key)
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.assertEqual(self.installed("status")["facts"]["installation"]["previousProduct"], previous_digest)
+
+    def test_interrupted_upgrade_rolls_back_from_a_new_plan_when_bundle_drifts(self):
+        previous_digest, previous = self.historical_installation()
+        bundle = self.extract(self.archive("rollback-upgrade")[0])
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        upgrade = (*command, "upgrade", "--from", str(bundle), "--json")
+        plan = json.loads(self.run_command(*upgrade))["facts"]["plan"]
+        launcher = Path(previous["launcher"])
+        old_launcher = launcher.read_bytes()
+        key = plan["digest"]
+        self.interrupt_after_replace(upgrade, key, launcher)
+        bundled_template = bundle / "templates/AGENTS.md"
+        bundled_template.write_text("Candidate changed after interruption\n")
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertFalse(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        self.run_command(*repair, "--apply", key, code=4)
+        rollback = json.loads(self.run_command(*repair, "--rollback"))["facts"]["plan"]
+        self.assertNotEqual(rollback["digest"], key)
+        self.assertIn(str(launcher), {step["target"] for step in rollback["steps"]})
+        self.run_command(*repair, "--rollback", "--apply", rollback["digest"])
+        self.assertEqual(launcher.read_bytes(), old_launcher)
+        self.assertEqual(self.installed("status")["facts"]["installation"]["manifestDigest"], previous_digest)
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.assertEqual(bundled_template.read_text(), "Candidate changed after interruption\n")
+        self.run_command(*repair, "--rollback", "--apply", rollback["digest"])
+
+    def test_upgrade_holds_installation_lock_across_running_processes(self):
+        _, previous = self.historical_installation()
+        bundle = self.extract(self.archive("concurrent-upgrade")[0])
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home), "upgrade", "--from", str(bundle), "--json")
+        plan = json.loads(self.run_command(*command))["facts"]["plan"]
+        fault = self.root / "hold launcher switch"
+        fault.mkdir()
+        (fault / "sitecustomize.py").write_text(
+            "import os\n"
+            "replace = os.replace\n"
+            "def pause(source, destination):\n"
+            "    if os.fspath(destination) == os.environ['LOUNGE_PAUSE_AT']:\n"
+            "        print('holding installation lock', flush=True)\n"
+            "        input()\n"
+            "    return replace(source, destination)\n"
+            "os.replace = pause\n"
+        )
+        apply = (*command, "--apply", plan["digest"])
+        with subprocess.Popen(
+            apply, cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**self.env, "PYTHONPATH": str(fault), "LOUNGE_PAUSE_AT": previous["launcher"]},
+        ) as first:
+            try:
+                self.assertTrue(select.select([first.stdout], [], [], 10)[0])
+                self.assertEqual(first.stdout.readline().strip(), "holding installation lock")
+                result = json.loads(self.run_command(*apply, code=3))
+                self.assertIn("holds the installation lock", result["diagnostics"][0])
+                stdout, stderr = first.communicate(input="continue\n", timeout=10)
+                self.assertEqual(first.returncode, 0, stdout + stderr)
+            finally:
+                if first.poll() is None:
+                    first.kill()
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.run_command(*apply)
+
+    def test_upgrade_conflicts_preserve_installed_product_and_changed_files(self):
+        previous_digest, previous = self.historical_installation()
+        bundle = self.extract(self.archive("conflicts")[0])
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home), "upgrade", "--from", str(bundle), "--json")
+        leaf = Path(previous["product"]) / "templates/AGENTS.md"
+        original = leaf.read_bytes()
+        leaf.write_bytes(b"user change before preview\n")
+        conflict = json.loads(self.run_command(*command, code=4))
+        self.assertIn(str(leaf), conflict["diagnostics"][0])
+        leaf.write_bytes(original)
+        plan = json.loads(self.run_command(*command))["facts"]["plan"]
+        leaf.write_bytes(b"user change after preview\n")
+        conflict = json.loads(self.run_command(*command, "--apply", plan["digest"], code=4))
+        self.assertIn(str(leaf), conflict["diagnostics"][0])
+        self.assertEqual(leaf.read_bytes(), b"user change after preview\n")
+        self.assertEqual(self.installed("status")["facts"]["installation"]["manifestDigest"], previous_digest)
+        self.assertFalse(Path(plan["intent"]["productRoot"]).exists())
+
+    def test_uninstall_preserves_user_entries_and_reinstall_reuses_verified_product(self):
+        bundle = self.extract(self.archive("uninstall")[0])
+        commands = self.root / "harnesses"
+        commands.mkdir()
+        (commands / "python3").symlink_to(sys.executable)
+        native = commands / "claude"
+        native.write_text("#!/bin/sh\nexit 0\n")
+        native.chmod(0o755)
+        self.env["PATH"] = f"{commands}:/usr/bin:/bin"
+        native_session = self.user / ".claude/session.json"
+        native_session.parent.mkdir()
+        native_session.write_text("Native session fixture\n")
+        plan = self.install(bundle, "--harness", "claude")["facts"]["plan"]
+        self.install(bundle, "--harness", "claude", "--apply", plan["digest"])
+        user_entry = self.bin_dir / "lounge-claude"
+        user_entry.write_text("My edited launcher\n")
+        note = self.home / "AGENTS.md"
+        note.write_text("My edited Home\n")
+        project = self.root / "project.txt"
+        project.write_text("My unrelated project\n")
+        preview = self.installed("uninstall", "--dry-run")["facts"]
+        self.assertFalse(preview["plan"]["approvable"])
+        self.assertEqual(preview["preservedEntries"], [str(user_entry)])
+        self.assertTrue((self.bin_dir / "lounge").is_file())
+        uninstall = self.installed("uninstall")["facts"]["plan"]
+        self.installed("uninstall", "--apply", uninstall["digest"])
+        self.assertFalse((self.bin_dir / "lounge").exists())
+        self.assertEqual(user_entry.read_text(), "My edited launcher\n")
+        self.assertEqual(native_session.read_text(), "Native session fixture\n")
+        self.assertEqual(project.read_text(), "My unrelated project\n")
+        self.assertEqual(note.read_text(), "My edited Home\n")
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home), "uninstall", "--json")
+        self.assertEqual(json.loads(self.run_command(*command))["facts"]["installation"], "absent")
+        self.run_command(*command, "--apply", uninstall["digest"])
+        self.install(bundle, "--harness", "claude", code=4)
+        user_entry.rename(user_entry.with_suffix(".preserved"))
+        reinstall = self.install(bundle, "--harness", "claude")["facts"]["plan"]
+        self.install(bundle, "--harness", "claude", "--apply", reinstall["digest"])
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.assertEqual(self.install(bundle, "--harness", "claude")["facts"]["plan"]["steps"], [])
+
+    def test_interrupted_uninstall_rolls_back_the_deleted_launcher(self):
+        bundle = self.extract(self.archive("interrupted-uninstall")[0])
+        plan = self.install(bundle)["facts"]["plan"]
+        self.install(bundle, "--apply", plan["digest"])
+        existing = self.installed("status")["facts"]["installation"]
+        launcher = Path(existing["launcher"])
+        original = launcher.read_bytes()
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        uninstall = (*command, "uninstall", "--json")
+        key = json.loads(self.run_command(*uninstall))["facts"]["plan"]["digest"]
+        fault = self.root / "fault injection"
+        fault.mkdir()
+        (fault / "sitecustomize.py").write_text(
+            "import os, signal\n"
+            "unlink = os.unlink\n"
+            "def interrupt(path, *args, **kwargs):\n"
+            "    unlink(path, *args, **kwargs)\n"
+            "    if os.fspath(path) == os.environ['LOUNGE_INTERRUPT_AFTER_UNLINK']:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "os.unlink = interrupt\n"
+        )
+        self.run_command(*uninstall, "--apply", key, code=-signal.SIGKILL,
+                         env={**self.env, "PYTHONPATH": str(fault), "LOUNGE_INTERRUPT_AFTER_UNLINK": str(launcher)})
+        self.assertFalse(launcher.exists())
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertTrue(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        rollback = json.loads(self.run_command(*repair, "--rollback"))["facts"]["plan"]
+        self.assertIn(str(launcher), {step["target"] for step in rollback["steps"]})
+        self.run_command(*repair, "--rollback", "--apply", rollback["digest"])
+        self.assertEqual(launcher.read_bytes(), original)
+        self.assertEqual(self.installed("status")["facts"]["installation"], existing)
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
 
     def test_interrupted_product_write_can_resume_without_changing_repeat_plan(self):
         bundle = self.extract(self.archive("product")[0])

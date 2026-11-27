@@ -218,7 +218,7 @@ def task_selection(layout, args) -> Result:
                "groups": getattr(args, "group", []), "nativeRevision": getattr(args, "native_revision", None)}
     if getattr(args, "native_edit", False):
         request["nativeEdit"] = True
-    intent = {"command": f"preset {action}", "task": task, **request}
+    intent = {"command": f"{args.command} {action}", "task": task, **request}
     operations = home_operations(layout)
     if args.apply:
         lock = nullcontext()
