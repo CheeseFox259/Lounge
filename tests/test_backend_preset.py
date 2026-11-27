@@ -92,3 +92,18 @@ class BackendPresetTest(unittest.TestCase):
         self.assertEqual(observed["configuration"], "native-project-sandbox")
         self.assertEqual(observed["workingDirectory"], str(self.project))
         self.assertIn("Selected task role: Backend", observed["stdout"])
+
+    def test_backend_needs_the_full_device_task_and_role_permission_intersection(self):
+        self.approve("project", "add", "api", "--path", str(self.project), "--category", "applications")
+        self.approve("project", "grant", "api", "--harness", "codex", *PERMISSIONS)
+        self.approve("preset", "install", "backend", "--harness", "codex")
+        self.approve("door", "scope", "read-task", "--project", "api", "--harness", "codex", "--role", "backend",
+                     "--operation", "read")
+        use = ("preset", "use", "backend", "--task", "read-task", "--harness", "codex", "--allow-fallback")
+        self.command(*use, code=3)
+        self.assertFalse(self.invocations.exists())
+        self.approve("door", "scope", "wrong-role", "--project", "api", "--harness", "codex", "--role", "daily-coding",
+                     *PERMISSIONS)
+        self.command("preset", "use", "backend", "--task", "wrong-role", "--harness", "codex", "--allow-fallback",
+                     code=3)
+        self.assertFalse(self.invocations.exists())

@@ -19,6 +19,7 @@ CODEX_PROJECT_SANDBOX = (
     "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--sandbox", "workspace-write",
     "--skip-git-repo-check", "--json", "--strict-config",
     "--disable", "hooks", "--disable", "apps", "--disable", "plugins",
+    "--disable", "computer_use", "--disable", "in_app_browser", "--disable", "code_mode",
     "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
     "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
     "-c", 'shell_environment_policy.inherit="core"',

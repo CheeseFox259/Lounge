@@ -16,6 +16,7 @@
     "instructions": [
       "Read the project guidance and the current public interface or data contract before editing.",
       "Use the approved project scope for implementation and local tests. Preserve existing behavior unless the task explicitly changes the contract.",
+      "For behavior changes, reproduce the missing behavior or verify an acceptance test fails before editing. Run the same check after the edit and cover the compatibility contract with project tests.",
       "Use project-provided tools and local fixtures. Obtain separate approval before starting a service, using a database or network, installing dependencies, or writing additional directories. Do not spawn parallel agents."
     ],
     "inputs": ["Interface or data task and authorized project scope", "Current contract and compatibility constraints", "Acceptance criteria and project test commands"],

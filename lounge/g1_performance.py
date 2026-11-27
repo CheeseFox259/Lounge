@@ -105,6 +105,8 @@ def launch_performance(harness=None, frontend=None):
             scoped_limits.append({"harness": name, "frontend": interface, "runtime": version,
                                   "model": "lounge-fixture/offline", "scenario": "preset-fixtures",
                                   "limits": PI_PROFILE_LIMITS})
+        if name == "codex" and interface == "cli":
+            scenarios += ("backend", "backend-restored")
         if name == "kimi":
             records.extend(kimi_fixtures(version))
             fixtures["kimi"] = {"pdf": KIMI_PDF}
