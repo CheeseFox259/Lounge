@@ -20,7 +20,7 @@ ROLES = {
     "frontend": PERMISSIONS,
     "backend": PERMISSIONS,
     "project-manager": {"read", "write"},
-    "researcher": {"read", "write"},
+    "researcher": {"read", "shell"},
 }
 
 

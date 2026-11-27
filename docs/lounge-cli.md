@@ -133,6 +133,8 @@ Pi 路径可用 `preset install ID --harness pi` 生成不激活的导入包。�
 
 用 `--capability ID` 将已通过 Toolbox 为同一任务取得的合同加入回执，用 `--group DIGEST` 选择 Workbench 已安装的完整验证组合。必须先完成各自的审批，Preset 审批再次检查选中的资源和输入。文件交接、能力激活与调用各自记录。需要单独会话的能力使用 Toolbox 回执里的原生路线。带有未解析的模型偏好、扩展或可选绑定时，先审阅降级再明确传入 `--allow-degraded`。
 
+[Researcher](preset-researcher.md) 使用独立 Claude CLI 会话，只接收已批准的 PDF、DOCX、XLSX 摘录和来源记录。研究环境按任务选择。
+
 用 `lounge preset create personal/auditor --from blank --name 'Authorization Auditor'` 创建空白草稿，或用 `--from daily-coding` 复制已有定义。`--from current --task daily` 从任务回执复制共享定义及已选资源。用 `preset draft ID --json` 读取已保存的草稿，取 `facts.draft` 写入编辑用的 JSON 文件。用 `preset edit ID --from FILE` 审阅并应用编辑，`preset review ID` 查看权限、资源、模型偏好、设备需求和适配差异，最后审批 `preset save ID` 创建精确修订。
 
 - `preset update ID --from FILE` 为已保存的角色准备新草稿，`preset save ID` 保存。`preset rollback ID --revision DIGEST` 选择 Home 的旧修订。任务回执继续保留原批准的修订。

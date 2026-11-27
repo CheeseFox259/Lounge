@@ -203,13 +203,18 @@ def kimi_result(events: list[dict]) -> tuple[str, str]:
 
 
 def run_native_review(harness: str, model: str | None, system: str, request: dict, project: Path) -> dict:
+    return run_native_analysis(harness, model, system, request, project, label="Reviewer")
+
+
+def run_native_analysis(harness: str, model: str | None, system: str, request: dict, project: Path, *,
+                        label: str, executable: str | None = None) -> dict:
     if harness == "antigravity":
         raise LoungeError(3, "The Antigravity Reviewer requires a mechanically restricted independent route")
-    executable = shutil.which(HARNESSES[harness])
+    executable = executable or shutil.which(HARNESSES[harness])
     if executable is None:
         raise LoungeError(3, f"Native CLI is missing: {HARNESSES[harness]}")
     text = json.dumps(request, ensure_ascii=False, indent=0)
-    with tempfile.TemporaryDirectory(prefix="lounge-reviewer-") as directory:
+    with tempfile.TemporaryDirectory(prefix=f"lounge-{label.lower()}-") as directory:
         scratch = Path(directory).resolve()
         cwd = scratch / "scope"
         cwd.mkdir()

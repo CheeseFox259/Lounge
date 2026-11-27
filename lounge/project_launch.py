@@ -61,6 +61,7 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
 
 def launch_task(layout, operations, lifetime, harness, name, task, role, prompt, *, as_json, clean_session, plan_session):
     observer = None
+    research_documents = None
     with operations.locked({operations.scope}):
         pending = operations.interrupted()
         if pending and pending["state"] not in {"completed", "rolled-back"}:
@@ -77,8 +78,9 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             _, conditions = preset_sessions.recheck(layout, selected)
             operations.check_preconditions(conditions)
             route = selected["recovery"]["selection"]
+            item = presets.resolve(layout, identity, selected["preset"]["revision"])
         else:
-            if role == "backend" or role not in ROLES:
+            if role in {"backend", "researcher"} or role not in ROLES:
                 raise LoungeError(3, "Select the task environment with lounge preset use before launching")
             if harness == "antigravity" and not plan_session:
                 raise LoungeError(3, "Use --plan-session for Antigravity launch from the registered directory")
@@ -94,7 +96,13 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         location = safe_grant_project(layout, project, catalog)
         root = Path(project.path)
         guidance = str(root / project.guidance) if project.guidance else None
-        if prompt is not None and guidance is not None:
+        independent = selected is not None and route["strategy"] == "native-research"
+        if independent:
+            from . import research
+            if not prompt or not prompt.strip():
+                raise LoungeError(3, "Researcher requires a research question in --prompt")
+            research_documents = research.evidence(root, selected["capabilities"], conditions)
+        elif prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
         if selected is None:
@@ -102,8 +110,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             if executable is None:
                 raise LoungeError(3, f"Native CLI is missing: {HARNESSES[harness]}")
             command = [str(Path(executable).absolute()), *native_arguments(harness, prompt, clean_session=clean_session)]
-        else:
-            item = presets.resolve(layout, identity, selected["preset"]["revision"])
+        elif not independent:
             prompt = preset_native.role_prompt(item.value, prompt, selected)
             native_session = selected["recovery"].get("nativeSession")
             if route["strategy"] == "wardrobe" and not native_session:
@@ -111,7 +118,23 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                 pipes["pass_fds"] = (observer.fileno(),)
             command = preset_native.command(route, harness, prompt, clean_session=clean_session,
                                             native_session=native_session, observer=observer.fileno() if observer else None)
-        process = subprocess.Popen(command, cwd=root, text=True, **pipes)
+        if not independent:
+            process = subprocess.Popen(command, cwd=root, text=True, **pipes)
+    if independent:
+        result = research.run(route["executable"], root, prompt, item.value["role"], research_documents)
+        native = result.facts["nativeLaunch"]
+        native.update(harness=harness, project=project.id, task=task, role=role, configuration=route["strategy"], exitCode=0)
+        selected.update(runtime=native["runtime"], model=native["model"],
+                        verification={"state": "process-completed", "exitCode": 0,
+                                      "citations": "quotes-and-locators-checked"})
+        observed = "Claude returned a complete response with no built-in or MCP tools"
+        if observed not in selected["evidence"]["native"]:
+            selected["evidence"]["native"].append(observed)
+        with operations.locked({operations.scope}):
+            if preset_sessions.read_receipt(layout, task)[1] == receipt_file:
+                write_document(checked_path(layout.state, preset_sessions.receipt_path(layout, task)), selected)
+        result.facts["environment"] = selected
+        return result
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
         stdout, stderr = process.communicate()
