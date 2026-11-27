@@ -81,7 +81,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             if plan_session and route["strategy"] == "antigravity-edit":
                 raise LoungeError(3, "The selected Antigravity environment is a native edit task. Select a separate plan task.")
         else:
-            if role == "backend" or role not in ROLES:
+            if role in {"backend", "frontend"} or role not in ROLES:
                 raise LoungeError(3, "Select the task environment with lounge preset use before launching")
             if harness == "antigravity" and not plan_session:
                 raise LoungeError(3, "Use --plan-session for Antigravity launch from the registered directory")

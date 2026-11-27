@@ -12,11 +12,11 @@ import tempfile
 
 if __package__:
     from .preset_bindings import binding_report
-    from .presets import definition, document_digest
+    from .presets import PROJECT_SANDBOXES, WORKTREE_SANDBOX, adapter_for, definition, document_digest
     from .skill_resources import require
 else:
     from preset_bindings import binding_report
-    from presets import definition, document_digest
+    from presets import PROJECT_SANDBOXES, WORKTREE_SANDBOX, adapter_for, definition, document_digest
     from skill_resources import require
 
 
@@ -231,16 +231,19 @@ def preview_bundle(bundle: dict, harness: str, bindings: list[dict]) -> dict:
     value = bundle["definition"]
     summaries = [{key: resource[key] for key in sorted(RESOURCE_FIELDS)} for resource in bundle["resources"]]
     scripts = [resource for resource in bundle["resources"] if resource["kind"] == "install-script"]
-    project_sandbox = value.get("adapters", {}).get(harness) == "native-project-sandbox"
-    adapted = list(value["capabilities"]) if harness == "pi" or project_sandbox else []
+    strategy = adapter_for(value, harness)
+    supported = strategy == "wardrobe" or strategy in PROJECT_SANDBOXES
+    adapted = list(value["capabilities"]) if supported else []
     missing = [item["id"] for item in bindings if item["required"] and item["state"] != "available"]
     degraded = [item["id"] for item in bindings if not item["required"] and item["state"] != "available"]
     pending = ["Native runtime, permissions and binding verification"]
-    if project_sandbox:
+    if strategy in PROJECT_SANDBOXES:
         pending.append("Task-scoped native project sandbox and explicit fallback approval")
-    elif harness != "pi":
+    if strategy == WORKTREE_SANDBOX:
+        pending.append("Linked Git worktree and separate authorization for browser, screenshots and local service")
+    if not supported:
         missing.extend([f"{harness} portable Preset adapter", *value["capabilities"]])
-    if value["customizations"] and harness == "pi":
+    if value["customizations"] and strategy == "wardrobe":
         missing.extend(f"Customization activation: {name}" for name in value["customizations"])
     if value["modelPreference"]:
         pending.append("Native model preference")

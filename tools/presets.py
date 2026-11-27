@@ -29,7 +29,9 @@ FIELDS = {
 PRESET_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
-ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", "native-project-sandbox"}, "claude": {"native-coding"},
+WORKTREE_SANDBOX = "native-worktree-sandbox"
+PROJECT_SANDBOXES = {"native-project-sandbox", WORKTREE_SANDBOX}
+ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", *PROJECT_SANDBOXES}, "claude": {"native-coding"},
             "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
 DAILY_SKILLS = {
     "implement": ("SKILL.md",),
@@ -50,6 +52,12 @@ def text(value) -> bool:
 
 def ordered_names(values) -> bool:
     return isinstance(values, list) and all(text(value) for value in values) and len(set(values)) == len(values)
+
+
+def adapter_for(value: dict, harness: str) -> str | None:
+    adapters = value.get("adapters", {})
+    default = "wardrobe" if harness == "pi" and adapters.get("codex") != WORKTREE_SANDBOX else None
+    return adapters.get(harness, default)
 
 
 def definition(value: dict) -> dict:
@@ -73,6 +81,8 @@ def definition(value: dict) -> dict:
     require(isinstance(adapters, dict) and adapters.keys() <= ADAPTERS.keys()
             and all(isinstance(strategy, str) and strategy in ADAPTERS[harness]
                     for harness, strategy in adapters.items()), "invalid Preset adapters")
+    require(WORKTREE_SANDBOX not in adapters.values() or adapters == {"codex": WORKTREE_SANDBOX},
+            "the linked-worktree sandbox must be the sole Preset adapter")
     require(value["modelPreference"] is None or text(value["modelPreference"]), "invalid model preference")
     compatibility = value["compatibility"]
     require(isinstance(compatibility, dict) and compatibility.keys() == {"pi"}
@@ -181,6 +191,8 @@ def pi_review(value: dict) -> tuple[dict, bytes]:
 
 
 def review(value: dict) -> dict:
+    if adapter_for(value, "pi") is None:
+        return {"status": "UNSUPPORTED", "reason": "Pi has no linked-worktree sandbox for this Preset"}
     return pi_review(value)[0]
 
 
@@ -195,6 +207,7 @@ def pi_skill_assets(value: dict) -> dict[str, bytes]:
 
 
 def pi_package(value: dict) -> tuple[dict, dict]:
+    require(adapter_for(value, "pi") == "wardrobe", "this Preset declares no supported Pi adapter")
     report, adapter_bytes = pi_review(value)
     require(report["tools"], "select at least one Capability before preparing a Pi Preset")
     require(not value["customizations"], "explicit Customization resolution is required before Pi import")

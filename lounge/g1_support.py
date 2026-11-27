@@ -50,6 +50,7 @@ MECHANICAL = {
     ("pi", "cli", "preset/minimal-coding"): ("tools/measure-g1.py",),
     ("pi", "cli", "preset/daily-coding"): ("tools/measure-g1.py",),
     ("pi", "cli", "preset/reviewer"): ("tests/test_reviewer.py",),
+    ("codex", "cli", "preset/frontend"): ("tests/test_frontend_preset.py",),
     ("pi", "cli", "capability/pdf-text"): ("tests/test_pi_pdf_capability.py",),
     ("kimi", "cli", "capability/pdf-text"): ("tests/test_kimi_pdf_capability.py",),
 }
@@ -67,7 +68,7 @@ def support_targets(harness=None, frontend=None):
         if name == "pi":
             tasks = {**tasks, **PI_WORK}
         if name == "codex":
-            tasks = {**tasks, "preset/backend": PI_WORK["preset/backend"]}
+            tasks = {**tasks, **{key: PI_WORK[key] for key in ("preset/frontend", "preset/backend")}}
         for operation, task in tasks.items():
             evidence = list(MECHANICAL.get((name, interface, operation), ()))
             limits = [task, "Real task, exact model and runtime enforcement await release verification."]

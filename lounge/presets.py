@@ -284,10 +284,9 @@ def is_independent_reviewer(value: dict) -> bool:
 
 def installation_files(layout: Layout, item: Definition, harness: str) -> dict[str, File]:
     prefix = local_path(layout, f"installed/{item.value['id']}/{item.revision}/{harness}")
-    default_route = "wardrobe" if harness == "pi" else None
-    if harness in {"codex", "claude", "kimi"} and is_independent_reviewer(item.value):
-        default_route = "independent-review"
-    selected_route = item.value.get("adapters", {}).get(harness, default_route)
+    selected_route = portable.adapter_for(item.value, harness)
+    if selected_route is None and harness in {"codex", "claude", "kimi"} and is_independent_reviewer(item.value):
+        selected_route = "independent-review"
     if selected_route is None:
         raise LoungeError(3, f"This Preset declares no {harness} adapter")
     details = {"schemaVersion": 1, "preset": item.reference(), "harness": harness, "strategy": selected_route,
