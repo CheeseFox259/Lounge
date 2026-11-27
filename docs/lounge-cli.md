@@ -1,0 +1,72 @@
+# Agent Lounge 管理 CLI 与运行时契约
+
+`lounge help` 列出 Bookshelf、Noticeboard、Workbench、Toolbox、Wardrobe、Door。用 `lounge help Noticeboard` 或 `lounge project add --help` 查看下一层。全局参数 `--home`、`--json`、`--non-interactive`、`--verbose` 可写在命令前或末尾。
+
+## 开发版安装
+
+需要 macOS 和 Python 3.11 或更高版本。下面的例子把 bundle、Home、可执行入口和 Local State 放在一个临时目录。在项目根目录运行。
+
+```sh
+sandbox="$(mktemp -d)"
+export XDG_DATA_HOME="$sandbox/data"
+export XDG_STATE_HOME="$sandbox/state"
+export XDG_CACHE_HOME="$sandbox/cache"
+python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
+./bin/lounge --home "$sandbox/home" install --from "$sandbox/bundle" --bin-dir "$sandbox/bin"
+```
+
+核对预览中的路径、所有者和摘要。确认后重跑最后一条命令，加入 `--apply <完整摘要>`。再运行 `"$sandbox/bin/lounge" status` 和 `"$sandbox/bin/lounge" doctor`。已有目标 Home 中的同名模板继续由用户拥有。命令不会修改 shell 启动文件。当前安装骨架包含控制面和通用模板，原生适配安装和正式发行物仍待后续工单验收。
+
+从固定 Git 快照打包时，使用 `--ref <提交>` 代替 `--working-tree`。使用工作树打包只能产生开发版。两个模式都按允许列表打包。
+
+| 所有者 | 存放位置与责任 |
+| --- | --- |
+| Product | `${XDG_DATA_HOME:-~/.local/share}/agent-lounge/products/<version>-<manifest-digest>/`。文件来自 Product Manifest。入口放在明确选择的 `--bin-dir`。 |
+| Home | 由安装时的 `--home` 选择，默认选取 Local State 中的当前安装。采用后的模板属于用户。 |
+| Local State | `${XDG_STATE_HOME:-~/.local/state}/agent-lounge/`。本机安装回执、审批计划、操作日志与备份。源码模式使用单独的开发状态目录。缓存由 `XDG_CACHE_HOME` 定位。 |
+| Native State | 原生 Harness 的认证、信任、模型、会话和权限。由对应 Harness 解释和维护。 |
+
+## 状态和诊断
+
+- `lounge status` 显示安装记录和本机机械事实。`--task ID --effective` 单独读取一条任务的有效环境回执。`--live` 显式探测 Harness 的 CLI 版本。尚无事实的模型、激活或原生权限标为 unknown。
+- `lounge doctor` 验证回执列出的 Product 文件和入口，显示未完成操作。Home 正常编辑不影响 Product 健康。
+- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。`--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。若输入漂移，先检查诊断中列出的目标。此次骨架支持恢复本地文件操作。
+
+## 项目和共享知识
+
+- `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
+- `lounge project grant demo --harness codex --operation read` 单独审批受管设备范围。`lounge door scope task-1 --project demo --harness codex --role reviewer --operation read` 单独审批任务范围。
+- `lounge project permissions demo --harness codex --task task-1 --role reviewer` 显示项目、设备、任务和角色四层交集。当前受管目录申请和角色说明记为 advisory。原生强制力仍需目标 Adapter 提供证据。
+- 旧 Home 的 `repos/workspaces.txt` 与各 Harness 原生授权仍由原入口使用。移除或移动登记前，先撤销仍引用该项目的旧授权，避免留下失去指针的访问配置。
+- `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
+- `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组和 CLI 版本。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
+
+## 共同对象
+
+JSON 对象使用 `schemaVersion: 1`。带 SHA-256 的公开标识使用完整小写十六进制。文档摘要以 UTF-8 编码、按键排序的紧凑 JSON 计算。文件摘要以原始字节计算，文件状态同时带权限模式。
+
+| 对象 | 必需内容 |
+| --- | --- |
+| Change Plan | `operationId`、`scope`、`intent`、`inputDigest`、`createdAt`、`expiresAt`、`steps`、`dependencies`、`permissions`、`preconditions`、`externalEffects`。步骤列出所有者、路径、前后摘要、备份与回退方式。公开视图附加 `digest`、`approvable`。 |
+| Product Manifest | `version`、`sourceCommit`、`platforms`、`python`、`files`、`entrypoint`、`verification`、`migrationVersion`。文件项包含 `path`、`kind`、`sha256`、`mode`、`license`。 |
+| Install Receipt | `version`、`manifestDigest`、`home`、`product`、`launcher`、`launcherState`、`files`、`migrationVersion`、`adapters`、`verification`、`previousProduct`、`backups`。文件清单仅包括 Product 所有的条目。 |
+| Support Record | `harness`、`frontend`、`runtime`、`model`、`operation`、`strategy`、`evidence`、`limits`、`verifiedAt`、`enforcement`。支持方式包括 `native`、`adapter`、`new-session`、`independent-session`、`unsupported`、`unverified`。支持声明需要带日期的证据。权限证据区分 `runtime` 和 `guidance`。 |
+| 有效环境回执 | `taskId`、`harness`、`frontend`、`runtime`、`model`、`preset`、`project`、`permissions`、`resources`、`customizations`、`capabilities`、`deviceRequirements`、`degradations`、`verification`、`recovery`、`evidence`。证据分为 `declared`、`native`、`mechanical`。 |
+| 性能记录 | `harness`、`frontend`、`runtime`、`model`、`scenario`、`metrics`。摘要和工具分别计数及计字节。另含重复技能、输入 Token、冷/热启动、激活/恢复时间、额外进程及占用、任务质量与高频动作步数。每项带 `kind`、`unit`、`value`、`evidence`。 |
+
+性能测量的 `kind` 为 `measured`、`estimated` 或 `unknown`。不可观测指标使用 `null`。对照使用同一设备、同一 Harness，并尽量使用同模型和历史。用 `lounge maintain support-record FILE` 或 `lounge maintain performance-record FILE` 校验记录。
+
+## 操作语义
+
+预览将审批材料写入私有 Local State，等待完整摘要批准。加 `--dry-run` 时不写入任何状态，结果不可应用。变更按 Home 或安装范围串行。日志持久化前后状态和已完成步骤；失败时仅用匹配的备份恢复本次写入。冲突保留并发的用户内容。日志中的部分成功需要显式处理。
+
+JSON 模式输出一个含 `status`、`facts`、`unknowns`、`diagnostics` 和 `nextActions` 的对象。普通模式将结果写入 stdout，诊断写入 stderr。
+
+| 退出码 | 含义 |
+| --- | --- |
+| 0 | 成功或没有变更 |
+| 1 | 执行失败 |
+| 2 | 参数错误 |
+| 3 | 审批、依赖、权限或并发阻塞 |
+| 4 | 输入漂移或冲突 |
+| 5 | 部分成功，需检查操作回执 |

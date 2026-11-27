@@ -2,6 +2,12 @@
 
 Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Antigravity 都从这里启动，通过简短索引进入独立业务仓库。公共技能、导航和跨项目改进在这里版本化，业务代码、项目知识和 Git 历史仍属于目标仓库。
 
+## v1.0 管理入口
+
+`./bin/lounge help` 可以从源码检出查看六个模块。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录。加入 `--live` 后才会探测各 Harness 的 CLI 版本。
+
+开发版的安装、项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。首发仍以 [v1.0 实施与发布方案](docs/v1.0-release-plan.md) 为准。
+
 ## 启动
 
 ```bash

@@ -1,0 +1,168 @@
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+import re
+
+from .files import relative
+from .result import LoungeError
+
+
+def record(value: object, fields: str, label: str, *, code: int = 4) -> dict:
+    if not isinstance(value, dict) or set(value) != set(fields.split()) | {"schemaVersion"}:
+        raise LoungeError(code, f"Invalid {label} fields")
+    if type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1:
+        raise LoungeError(code, f"Unsupported {label} schemaVersion")
+    return value
+
+
+def sha256(value: object, *, code: int = 4) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[a-f0-9]{64}", value):
+        raise LoungeError(code, "Expected a complete lowercase SHA-256 digest")
+    return value
+
+
+def identifier(value: str, *, code: int = 2) -> str:
+    if not isinstance(value, str) or not re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}", value):
+        raise LoungeError(code, f"Invalid identity {value!r}")
+    return value
+
+
+def manifest(value: dict) -> dict:
+    value = record(
+        value, "version sourceCommit platforms python files entrypoint verification migrationVersion", "Product Manifest",
+    )
+    if not isinstance(value["version"], str) or not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", value["version"],
+    ):
+        raise LoungeError(4, "Invalid Product version")
+    commit = value["sourceCommit"]
+    if commit is not None and (not isinstance(commit, str) or not re.fullmatch("[a-f0-9]{40}", commit)):
+        raise LoungeError(4, "Invalid Product source commit")
+    if (value["platforms"] != ["darwin"] or value["python"] != ">=3.11"
+            or value["migrationVersion"] != 1 or value["entrypoint"] != "bin/lounge"
+            or value["verification"] != ["doctor", "version"] or not isinstance(value["files"], list)):
+        raise LoungeError(4, "Unsupported Product runtime, entrypoint, or verification")
+    seen = set()
+    for entry in value["files"]:
+        if not isinstance(entry, dict) or set(entry) != {"path", "kind", "sha256", "mode", "license"}:
+            raise LoungeError(4, "Invalid Product file")
+        if not isinstance(entry["path"], str):
+            raise LoungeError(4, "Invalid Product file path")
+        path = relative(entry["path"])
+        if any(part.startswith(".") for part in Path(path).parts):
+            raise LoungeError(4, f"Private path is not a Product file: {path}")
+        if path in seen or path == "product-manifest.json":
+            raise LoungeError(4, f"Duplicate Product file {path}")
+        seen.add(path)
+        if (entry["kind"] not in ("product", "home-template") or entry["mode"] not in (0o644, 0o755)
+                or not isinstance(entry["license"], str) or not entry["license"]):
+            raise LoungeError(4, f"Invalid ownership, file mode, or license for {path}")
+        if (entry["kind"] == "home-template") != path.startswith("templates/"):
+            raise LoungeError(4, f"Incorrect template ownership for {path}")
+        if path == value["entrypoint"] and entry["mode"] != 0o755:
+            raise LoungeError(4, "Product entrypoint must be executable")
+        sha256(entry["sha256"])
+    if "bin/lounge" not in seen or "lounge/cli.py" not in seen:
+        raise LoungeError(4, "Product Manifest is missing its entrypoint or CLI implementation")
+    return value
+
+
+def install_receipt(value: dict) -> dict:
+    value = record(
+        value, "version manifestDigest home product launcher launcherState files migrationVersion adapters verification "
+        "previousProduct backups",
+        "Install Receipt",
+    )
+    sha256(value["manifestDigest"])
+    for field in ("home", "product", "launcher"):
+        if not isinstance(value[field], str) or not Path(value[field]).is_absolute():
+            raise LoungeError(4, f"Invalid installation {field}")
+    if not isinstance(value["files"], dict) or not isinstance(value["adapters"], dict) or not isinstance(value["backups"], list):
+        raise LoungeError(4, "Invalid Install Receipt files or adapters")
+    for path, state in value["files"].items():
+        relative(path)
+        file_state(state)
+    file_state(value["launcherState"])
+    return value
+
+
+def file_state(value: object) -> None:
+    if (not isinstance(value, dict) or set(value) != {"sha256", "mode"}
+            or type(value["mode"]) is not int or not 0 <= value["mode"] <= 0o7777):
+        raise LoungeError(4, "Invalid file state")
+    sha256(value["sha256"])
+
+
+def support_record(value: dict) -> dict:
+    value = record(
+        value, "harness frontend runtime model operation strategy evidence limits verifiedAt enforcement", "Support Record",
+    )
+    if value["frontend"] not in ("cli", "desktop") or value["strategy"] not in (
+        "native", "adapter", "new-session", "independent-session", "unsupported", "unverified",
+    ):
+        raise LoungeError(4, "Invalid Support Record frontend or strategy")
+    if not all(isinstance(value[key], str) and value[key] for key in ("harness", "runtime", "model", "operation")):
+        raise LoungeError(4, "Invalid Support Record identity")
+    for field in ("evidence", "limits"):
+        if not isinstance(value[field], list) or not all(isinstance(item, str) for item in value[field]):
+            raise LoungeError(4, f"Invalid Support Record {field}")
+    if value["strategy"] in {"native", "adapter", "new-session", "independent-session"}:
+        verified_at = value["verifiedAt"]
+        if not value["evidence"] or not isinstance(verified_at, str):
+            raise LoungeError(4, "Claimed support requires dated evidence")
+        try:
+            date.fromisoformat(verified_at)
+        except ValueError as error:
+            raise LoungeError(4, "Claimed support requires an ISO verification date") from error
+    enforcement = value["enforcement"]
+    if (not isinstance(enforcement, dict) or set(enforcement) != {"state", "runtime", "guidance"}
+            or enforcement["state"] not in ("enforced", "advisory", "unknown")
+            or any(not isinstance(enforcement[field], list) or
+                   not all(isinstance(ref, str) and ref for ref in enforcement[field])
+                   for field in ("runtime", "guidance"))):
+        raise LoungeError(4, "Invalid Support Record enforcement evidence")
+    if enforcement["state"] == "enforced" and not enforcement["runtime"]:
+        raise LoungeError(4, "Enforced support requires a native or mechanical runtime observation")
+    return value
+
+
+def environment_receipt(value: dict) -> dict:
+    value = record(
+        value, "taskId harness frontend runtime model preset project permissions resources customizations "
+        "capabilities deviceRequirements degradations verification recovery evidence", "effective environment receipt",
+    )
+    identifier(value["taskId"], code=4)
+    if value["frontend"] not in ("cli", "desktop", "unknown"):
+        raise LoungeError(4, "Invalid effective environment frontend")
+    if not isinstance(value["evidence"], dict) or set(value["evidence"]) != {"declared", "native", "mechanical"}:
+        raise LoungeError(4, "Effective environment must distinguish declared, native, and mechanical evidence")
+    return value
+
+
+PERFORMANCE_UNITS = {
+    "skillSummaries": "count", "skillSummaryBytes": "bytes", "duplicateSkills": "count",
+    "tools": "count", "toolSchemaBytes": "bytes", "inputTokens": "tokens",
+    "coldStart": "ms", "warmStart": "ms", "activation": "ms", "recovery": "ms",
+    "extraProcesses": "count", "processTime": "ms", "taskQuality": "ratio",
+    "operationSteps": "count",
+}
+
+
+def performance_record(value: dict) -> dict:
+    value = record(value, "harness frontend runtime model scenario metrics", "performance record")
+    if not isinstance(value["metrics"], dict) or set(value["metrics"]) != set(PERFORMANCE_UNITS):
+        raise LoungeError(4, "Performance record must state each metric, including unknowns")
+    for name, observation in value["metrics"].items():
+        if not isinstance(observation, dict) or set(observation) != {"kind", "unit", "value", "evidence"}:
+            raise LoungeError(4, f"Invalid performance observation {name}")
+        number = observation["value"]
+        kind = observation["kind"]
+        if observation["unit"] != PERFORMANCE_UNITS[name] or kind not in ("measured", "estimated", "unknown"):
+            raise LoungeError(4, f"Invalid performance unit or evidence kind for {name}")
+        if (kind == "unknown" and number is not None) or (
+            kind != "unknown" and (type(number) not in (int, float) or not 0 <= number < float("inf")
+                                   or not observation["evidence"])
+        ):
+            raise LoungeError(4, f"Performance value and evidence disagree for {name}")
+    return value

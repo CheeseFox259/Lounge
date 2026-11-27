@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import argparse
+from dataclasses import asdict
+from pathlib import Path
+import sys
+
+from .layout import Layout
+from . import access, inventory, knowledge, product, projects, recovery, status
+from .contracts import performance_record, support_record
+from .files import read_document
+from .result import LoungeError, Result
+
+
+class Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+    def error(self, message):
+        raise LoungeError(2, message)
+
+
+MODULES = {
+    "bookshelf": "Bookshelf  Shared knowledge",
+    "project": "Noticeboard  Project registration and device grants",
+    "maintain": "Workbench  Resource inventory and maintenance",
+    "capability": "Toolbox  Discover and acquire capabilities",
+    "preset": "Wardrobe  Preset definitions, selection, and recovery",
+    "door": "Door  Status, native entry, handoff, and product lifecycle",
+}
+
+
+def change_flags(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--apply", metavar="PLAN_DIGEST", help="apply the exact previously reviewed plan")
+    group.add_argument("--dry-run", action="store_true", help="preview without writing any state")
+
+
+def operations(commands, specs, global_flags):
+    for name, description, identity, changes in specs:
+        parser = commands.add_parser(name, parents=[global_flags], help=description, description=description)
+        if identity:
+            parser.add_argument(identity, nargs="?" if name == "search" else None)
+        if changes:
+            change_flags(parser)
+        yield name, parser
+
+
+def build_parser():
+    flags = Parser(add_help=False, argument_default=argparse.SUPPRESS, allow_abbrev=False)
+    flags.add_argument("--home", type=Path, help="select the user's Lounge Home")
+    flags.add_argument("--json", action="store_true", help="emit one structured result")
+    flags.add_argument("--non-interactive", action="store_true", help="disable interactive prompts")
+    flags.add_argument("--verbose", action="store_true", help="include additional diagnostics")
+    flags.add_argument("--source", action="store_true", help="use the source checkout without selecting installed state")
+
+    root = Parser(prog="lounge", description="Manage Agent Lounge without starting a Harness.", parents=[flags],
+                  allow_abbrev=False)
+    commands = root.add_subparsers(dest="command", metavar="COMMAND")
+    module_parsers = {}
+    for module, description in MODULES.items():
+        module_parsers[module] = commands.add_parser(
+            module, parents=[flags], help=description, description=description, allow_abbrev=False,
+        )
+    aliases = {description.split()[0].lower(): name for name, description in MODULES.items()}
+
+    help_command = commands.add_parser("help", parents=[flags], help="show command or module help")
+    help_command.add_argument("module", nargs="?")
+    commands.add_parser("version", parents=[flags], help="show the product version")
+    state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
+    state.add_argument("--task", metavar="ID", help="look up one task record")
+    state.add_argument("--effective", action="store_true", help="show effective environment evidence")
+    state.add_argument("--live", action="store_true", help="explicitly probe installed Harness versions")
+    commands.add_parser("doctor", parents=[flags], help="diagnose local installation and incomplete changes")
+
+    lifecycle = [
+        ("install", "Install or adopt an existing Home", None, True),
+        ("upgrade", "Upgrade from a fixed Product Manifest", None, True),
+        ("repair", "Recover an interrupted operation", None, True),
+        ("uninstall", "Remove Product-owned entries", None, True),
+    ]
+    for name, parser in operations(commands, lifecycle, flags):
+        if name in ("install", "upgrade"):
+            parser.add_argument("--from", dest="bundle", type=Path, help="fixed Product bundle directory")
+        if name == "install":
+            parser.add_argument("--bin-dir", type=Path, help="user-selected executable directory")
+            parser.add_argument("--harness", action="append", choices=status.HARNESSES, help="opt into an adapter")
+        if name == "repair":
+            parser.add_argument("--operation", metavar="DIGEST", help="identify the interrupted operation")
+            parser.add_argument("--rollback", action="store_true", help="restore steps written by the operation")
+
+    project = module_parsers["project"].add_subparsers(dest="action", metavar="ACTION")
+    for name, parser in operations(project, [
+        ("list", "List registered projects", None, False),
+        ("show", "Resolve a registered project", "project", False),
+        ("add", "Register a project without changing access", "project", True),
+        ("update", "Update a project's navigation and guidance", "project", True),
+        ("remove", "Remove a project registration", "project", True),
+        ("grant", "Grant a project to a Harness on this device", "project", True),
+        ("revoke", "Revoke a project's device grant", "project", True),
+        ("permissions", "Explain the effective project, task, and role boundary", "project", False),
+    ], flags):
+        if name in ("add", "update"):
+            parser.add_argument("--path", type=Path)
+            parser.add_argument("--category")
+            parser.add_argument("--name")
+            parser.add_argument("--lifecycle", choices=("active", "maintenance", "paused", "archived"))
+            parser.add_argument("--guidance")
+        if name in ("grant", "revoke", "permissions"):
+            parser.add_argument("--harness", choices=status.HARNESSES, required=True)
+        if name == "grant":
+            parser.add_argument("--operation", action="append", choices=sorted(access.PERMISSIONS))
+        if name == "permissions":
+            parser.add_argument("--task", required=True)
+            parser.add_argument("--role", choices=access.ROLES, required=True)
+
+    specs = {
+        "bookshelf": [("list", "Find shared knowledge", None), ("show", "Read shared knowledge", "id")],
+        "capability": [
+            ("search", "Find optional capabilities", "query"), ("show", "Inspect a capability", "id"),
+            ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
+            ("install", "Prepare a capability", "id"), ("use", "Acquire a capability", "id"),
+            ("release", "Release a capability", "id"), ("update", "Update a capability from a fixed source", "id"),
+            ("remove", "Remove a capability registration", "id"),
+        ],
+        "preset": [
+            ("list", "List reference and user Presets", None), ("show", "Inspect a Preset", "id"),
+            ("create", "Create a Preset draft", "id"), ("edit", "Edit a draft", "id"),
+            ("review", "Review a Preset definition", "id"), ("save", "Save a reviewed revision", "id"),
+            ("use", "Select a Preset", "id"), ("default", "Change the startup default", "id"),
+            ("restore", "Restore a recorded task environment", "task"), ("export", "Export a portable Preset", "id"),
+            ("import", "Import an inactive portable Preset", "bundle"), ("update", "Update a Preset", "id"),
+            ("repair", "Diagnose and repair a Preset", "id"), ("remove", "Remove a Preset", "id"),
+        ],
+        "maintain": [
+            ("inventory", "Inventory managed resources", None), ("show", "Inspect a resource", "id"),
+            ("check", "Check a resource without changing it", "id"), ("preview", "Review an upstream candidate", "id"),
+            ("verify", "Verify an exact candidate", "id"), ("install", "Install a candidate without activating it", "id"),
+            ("repair", "Restore an installed resource", "id"), ("rollback", "Roll back an approved resource revision", "id"),
+            ("support-record", "Validate a Support Record", "file"),
+            ("performance-record", "Validate a performance record", "file"),
+        ],
+        "door": [
+            ("scope", "Preview an approved task scope", "task"),
+            ("launch", "Open a native task", "harness"), ("restore", "Restore a task", "task"),
+            ("handoff", "Prepare an explicit handoff", "task"),
+        ],
+    }
+    read_only = {"list", "show", "search", "validate", "review", "inventory", "check", "preview", "launch",
+                 "support-record", "performance-record"}
+    for module, entries in specs.items():
+        subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
+        for name, parser in operations(subcommands, [
+            (name, description, identity, name not in read_only) for name, description, identity in entries
+        ], flags):
+            if module in ("capability", "preset") and name in ("use", "release", "restore", "default"):
+                parser.add_argument("--harness", choices=status.HARNESSES)
+            if module == "preset" and name in ("create", "edit", "update"):
+                parser.add_argument("--from", dest="definition", type=Path)
+            if module == "maintain" and name in ("preview", "verify", "install", "rollback"):
+                parser.add_argument("--ref", help="fixed upstream or installed revision")
+            if module == "maintain" and name == "inventory":
+                parser.add_argument("--live", action="store_true", help="probe the five Harness CLI versions")
+            if module == "door":
+                parser.add_argument("--project", required=name == "scope", help="registered project identity")
+                if name == "scope":
+                    parser.add_argument("--harness", choices=status.HARNESSES, required=True)
+                    parser.add_argument("--role", choices=access.ROLES, required=True)
+                    parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
+                else:
+                    parser.add_argument("--preset", help="selected Preset identity")
+    return root, module_parsers, aliases
+
+
+def run(args, root, modules, aliases):
+    if not args.command:
+        return Result({"help": root.format_help()}) if getattr(args, "json", False) else root.print_help()
+    if args.command == "help":
+        topic = args.module.lower() if args.module else "all"
+        parser = modules.get(aliases.get(topic, topic))
+        if topic != "all" and parser is None:
+            raise LoungeError(2, f"unknown module {args.module!r}")
+        parser = parser or root
+        return Result({"help": parser.format_help()}) if getattr(args, "json", False) else parser.print_help()
+    if args.command in modules and not args.action:
+        parser = modules[args.command]
+        return Result({"help": parser.format_help()}) if getattr(args, "json", False) else parser.print_help()
+    if args.command == "version":
+        return status.version()
+    layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
+    if args.command == "status":
+        return status.status(layout, task=args.task, effective=args.effective, live=args.live)
+    if args.command == "doctor":
+        return status.doctor(layout)
+    if args.command == "install":
+        return product.install(layout, args.bundle, args.bin_dir, args.harness,
+                               dry_run=args.dry_run, approved=args.apply)
+    if args.command == "repair":
+        return recovery.repair(layout, args.operation, args.apply, revert=args.rollback)
+    if args.command == "bookshelf":
+        return knowledge.list_notes(layout) if args.action == "list" else knowledge.show_note(layout, args.id)
+    if args.command == "project":
+        if args.action == "list":
+            return Result({"projects": [asdict(project) for project in projects.projects(projects.indexes(layout.home))]})
+        if args.action == "show":
+            project = projects.find(projects.indexes(layout.home), args.project)
+            return Result({"project": projects.describe(project)})
+        if args.action == "permissions":
+            return access.evaluate(layout, args.project, args.harness, args.task, args.role)
+        if args.action in ("grant", "revoke"):
+            return access.change_grant(layout, args.action, args.project, args.harness,
+                                       getattr(args, "operation", None), approved=args.apply, dry_run=args.dry_run)
+        return projects.edit(layout, args.action, args.project, path=getattr(args, "path", None),
+                             name=getattr(args, "name", None), category=getattr(args, "category", None),
+                             lifecycle=getattr(args, "lifecycle", None), guidance=getattr(args, "guidance", None),
+                             approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "scope":
+        return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
+                            approved=args.apply, dry_run=args.dry_run)
+    if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
+        path = Path(args.file).expanduser().resolve()
+        document = read_document(path)
+        if document is None:
+            raise LoungeError(3, f"Evidence record missing: {path}")
+        validator = support_record if args.action == "support-record" else performance_record
+        return Result({"record": validator(document)})
+    if args.command == "maintain" and args.action == "inventory":
+        return inventory.resource_inventory(layout, live=args.live)
+    if args.command == "maintain" and args.action in {"show", "check"}:
+        return inventory.check_resource(layout, args.id) if args.action == "check" else inventory.show_resource(layout, args.id)
+    if args.command == "preset" and args.action in {"list", "show"}:
+        return inventory.presets(layout, getattr(args, "id", None))
+    if args.command == "capability" and args.action in {"search", "show"}:
+        show = args.action == "show"
+        return inventory.capabilities(layout, args.id if show else args.query, show=show)
+    operation = " ".join(filter(None, (args.command, getattr(args, "action", None))))
+    raise LoungeError(3, f"{operation} is pending its implementation work package")
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else list(argv)
+    as_json = "--json" in argv[: argv.index("--") if "--" in argv else len(argv)]
+    root, modules, aliases = build_parser()
+    try:
+        args = root.parse_args(argv)
+        result = run(args, root, modules, aliases)
+        if result is not None and getattr(args, "verbose", False):
+            result.facts["command"] = " ".join(filter(None, (args.command, getattr(args, "action", None))))
+    except LoungeError as error:
+        result = Result(diagnostics=(str(error),), next_actions=error.actions, code=error.code)
+    except PermissionError as error:
+        result = Result(diagnostics=(str(error),), code=3)
+    except (ValueError, OSError) as error:
+        result = Result(diagnostics=(str(error),), code=1)
+    return result.emit(as_json) if result is not None else 0

@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import platform
+from pathlib import Path
+
+from tools.skill_resources import folder_hash
+
+from .contracts import sha256
+from .files import checked_path, digest, inspect_file, read_document
+from .layout import Layout
+from .result import LoungeError, Result
+from .status import live_harnesses
+
+
+def managed_files(layout: Layout) -> list[dict]:
+    assets = (
+        ("agent-lounge/pdf-text", "capability", "capabilities/pdf-text/extract.mjs",
+         "shared", "explicit", ("command:pdftotext", "command:node")),
+        ("agent-lounge/pi-pdf-text", "extension", "harnesses/pi/pdf-text.ts",
+         "pi", "explicit", ("agent-lounge/pdf-text",)),
+        ("agent-lounge/pi-preset-tool-scope", "extension", "harnesses/pi/preset-tool-scope.ts",
+         "pi", "explicit", ()),
+        ("agent-lounge/pi-reviewer-scope", "extension", "harnesses/pi/reviewer-scope.ts",
+         "pi", "explicit", ()),
+        ("agent-lounge/antigravity-plugin", "adapter", "harnesses/antigravity/plugin.json",
+         "antigravity", "unknown", ()),
+    )
+    rows = []
+    for identity, kind, path, scope, visibility, needs in assets:
+        location = checked_path(layout.product, path)
+        file = inspect_file(location)
+        if file is None:
+            continue
+        rows.append({
+            "id": identity, "kind": kind, "owner": "Agent Lounge", "source": path,
+            "revision": digest(file.content), "location": str(location), "scope": scope, "visibility": visibility,
+            "dependencies": list(needs), "classification": "shared-managed" if scope == "shared" else "harness-specific",
+            "verification": "file-digest", "recovery": "rebuild from fixed Product Manifest",
+            "license": "MIT" if identity == "agent-lounge/antigravity-plugin" else "unverified",
+        })
+    return rows
+
+
+def upstream_skills(layout: Layout) -> list[dict]:
+    lock = read_document(layout.product / "skills/upstream/matt.lock.json")
+    if lock is None:
+        return []
+    if lock.get("source") != "mattpocock/skills" or not isinstance(lock.get("skills"), dict):
+        raise LoungeError(4, "Invalid pinned skill inventory")
+    rows = []
+    for name, pin in sorted(lock["skills"].items()):
+        location = checked_path(layout.product, f"skills/upstream/matt/{name}/SKILL.md")
+        rows.append({
+            "id": f"matt/{name}", "kind": "skill", "owner": "Matt Pocock",
+            "source": f"{lock['source']}/{name}", "revision": lock["ref"],
+            "treeDigest": sha256(pin["sha256"]), "location": str(location) if location.is_file() else None,
+            "scope": "shared", "visibility": "unknown", "dependencies": [],
+            "classification": "shared-managed" if location.is_file() else "external-reference",
+            "verification": "pinned-inventory", "recovery": "rebuild the corresponding upstream revision",
+            "license": "MIT",
+        })
+    return rows
+
+
+def customization_inventory(layout: Layout) -> list[dict]:
+    reference = layout.product / "skills/resources/implement.json"
+    resource = read_document(reference)
+    if resource is None:
+        return []
+    perfect = resource["perfectPi"]
+    rows = []
+    for item in resource["customizations"]:
+        rows.append({
+            "id": f"agent-lounge/{item['id']}", "kind": "customization", "owner": "Perfect Pi",
+            "source": f"Perfect Pi:{perfect['path']}", "revision": perfect["revision"], "treeDigest": perfect["sha256"],
+            "location": str(reference), "scope": item["scope"], "visibility": "unknown",
+            "dependencies": ["matt/implement"], "classification": "external-reference",
+            "verification": "fixed-derived-source", "recovery": "restore the pinned Perfect Pi reference",
+            "license": "unverified",
+        })
+    return rows
+
+
+def preset_definitions(layout: Layout) -> list[dict]:
+    root = checked_path(layout.product, "presets")
+    definitions = []
+    for path in sorted(root.glob("*.json")):
+        document = read_document(path)
+        if document is not None:
+            definitions.append(document)
+    return definitions
+
+
+def resource_inventory(layout: Layout, *, live: bool = False) -> Result:
+    resources = upstream_skills(layout) + customization_inventory(layout) + managed_files(layout)
+    presets = preset_definitions(layout)
+    for resource in resources:
+        name = resource["id"].split("/")[-1]
+        resource["presets"] = sorted(definition["id"] for definition in presets if name in
+                                     (*definition.get("skillSummaries", []), *definition.get("capabilities", [])))
+        role_resources = {"agent-lounge/pi-preset-tool-scope": "agent-lounge/minimal-coding",
+                          "agent-lounge/pi-reviewer-scope": "agent-lounge/reviewer"}
+        if resource["id"] in role_resources:
+            resource["presets"].append(role_resources[resource["id"]])
+            resource["presets"] = sorted(set(resource["presets"]))
+    ids = {resource["id"] for resource in resources}
+    groups = [
+        {"id": "matt/implementation-workflow", "resources": ["matt/implement", "matt/tdd", "matt/code-review"]},
+        {"id": "agent-lounge/pi-pdf", "resources": ["agent-lounge/pdf-text", "agent-lounge/pi-pdf-text"]},
+    ]
+    facts = {"resources": resources, "compatibilityGroups": [group for group in groups if set(group["resources"]) <= ids],
+             "device": {"os": platform.system(), "architecture": platform.machine(), "python": platform.python_version()}}
+    if live:
+        facts["runtime"] = live_harnesses()
+    return Result(facts, ("nativeResourceVisibility", "nativeMcp", "nativeModelCustomizations"))
+
+
+def show_resource(layout: Layout, identity: str) -> Result:
+    resources = resource_inventory(layout).facts["resources"]
+    matches = [resource for resource in resources if resource["id"] == identity]
+    if not matches:
+        raise LoungeError(3, f"Unknown resource {identity!r}")
+    return Result({"resource": matches[0]})
+
+
+def check_resource(layout: Layout, identity: str) -> Result:
+    resource = show_resource(layout, identity).facts["resource"]
+    location = resource["location"]
+    if resource["verification"] == "file-digest":
+        return Result({"resource": resource, "localVerification": "observed-digest"}, ("effectiveVisibility",))
+    if resource["verification"] == "pinned-inventory" and location is not None:
+        actual = folder_hash(Path(location).parent)
+        if actual != resource["treeDigest"]:
+            return Result({"resource": resource, "localVerification": "drift", "treeDigest": actual},
+                          diagnostics=("Resource files differ from the approved upstream pin.",), code=4)
+        return Result({"resource": resource, "localVerification": "pinned-tree-matches"}, ("effectiveVisibility",))
+    return Result({"resource": resource, "localVerification": "external-reference"},
+                  ("externalSourceVerification", "effectiveVisibility"))
+
+
+def presets(layout: Layout, identity: str | None = None) -> Result:
+    definitions = preset_definitions(layout)
+    if identity is None:
+        return Result({"presets": definitions})
+    match = [item for item in definitions if identity in (item["id"], item["id"].split("/")[-1])]
+    if len(match) != 1:
+        raise LoungeError(3, f"Preset must identify one reference definition: {identity!r}")
+    return Result({"preset": match[0]})
+
+
+def capabilities(layout: Layout, text: str | None, *, show: bool) -> Result:
+    entries = [resource for resource in managed_files(layout) if resource["kind"] == "capability"]
+    if not show:
+        query = (text or "").casefold()
+        return Result({"capabilities": [entry for entry in entries if query in entry["id"].casefold()]})
+    match = [entry for entry in entries if text in (entry["id"], entry["id"].split("/")[-1])]
+    if len(match) != 1:
+        raise LoungeError(3, f"Capability must identify an explicit catalog entry: {text!r}")
+    return Result({"capability": match[0]})

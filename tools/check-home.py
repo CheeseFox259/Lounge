@@ -108,6 +108,7 @@ def main() -> int:
             errors.append(f"workspace does not exist: {path}")
 
     indexed: set[Path] = set()
+    legacy_indexed: set[Path] = set()
     for index in (root / "repos").glob("*.md"):
         for section in re.split(r"(?=^## )", index.read_text(), flags=re.MULTILINE):
             lines = section.splitlines()
@@ -117,6 +118,8 @@ def main() -> int:
                 if line.startswith("- 路径：`") and line.endswith("`")
             ]
             indexed.update(paths)
+            if not any(line.startswith("- 登记 ID：") for line in lines):
+                legacy_indexed.update(paths)
             statuses = [line for line in lines if line.startswith("- 状态：")]
             if not statuses:
                 continue
@@ -128,7 +131,7 @@ def main() -> int:
             if status is None or status[1] not in PROJECT_STATUSES:
                 errors.append(f"invalid project status in {location}: {statuses[0]}")
 
-    for path in sorted(indexed - workspace_set):
+    for path in sorted(legacy_indexed - workspace_set):
         errors.append(f"indexed project is missing from directory grants: {path}")
     support = {canonical("~/Codefield/Consummate_Codex"), canonical("~/Codefield/worktrees")}
     for path in sorted(workspace_set - indexed - support):
