@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, inventory, knowledge, presets, product, project_launch, projects, recovery, status
+from . import access, capabilities, handoff, inventory, knowledge, presets, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -223,7 +223,12 @@ def build_parser():
             if module == "maintain" and name in {"support", "performance"}:
                 parser.add_argument("--harness", choices=status.HARNESSES)
                 parser.add_argument("--frontend", choices=("cli", "desktop"))
-            if module == "door":
+            if module == "door" and name == "handoff":
+                parser.add_argument("--from", dest="notes", type=Path, required=True, help="reviewed JSON task summary")
+                parser.add_argument("--from-frontend", choices=("cli", "desktop"), default="cli")
+                parser.add_argument("--to", choices=status.HARNESSES, required=True, help="receiving Harness")
+                parser.add_argument("--to-frontend", choices=("cli", "desktop"), default="cli")
+            if module == "door" and name != "handoff":
                 parser.add_argument("--project", required=name == "scope", help="registered project identity")
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
@@ -291,6 +296,9 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "scope":
         return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
                             approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "handoff":
+        return handoff.plan(layout, args.task, args.notes, args.from_frontend, args.to, args.to_frontend,
+                            dry_run=args.dry_run, approved=args.apply)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,

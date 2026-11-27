@@ -48,6 +48,23 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
+## Desktop 与 Handoff
+
+在 Antigravity Desktop 里通过原生 Project 创建命名任务。核对 Project 根目录，使用原生会话查看 Diff、浏览器及权限。`lounge status --task TASK --effective` 显示已登记的环境及证据来源。若回执来自 CLI，其环境引用可作为预期配置，Desktop 中的模型、权限和资源使用由原生任务单独核对。
+
+需要跨 Harness 继续时，手动整理必要上下文为 JSON。`goal` 和 `nextStep` 是短文本。`decisions`、`checks` 和 `openQuestions` 是短文本数组，可以留空。
+
+```json
+{"schemaVersion":1,"goal":"检查状态页","decisions":[],"checks":[],"openQuestions":[],"nextStep":"运行项目检查"}
+```
+
+```sh
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex --apply PLAN_DIGEST
+```
+
+如果来源是 CLI，省略 `--from-frontend desktop`。发给 Antigravity Desktop 时使用 `--to antigravity --to-frontend desktop`。预览显示源项目、Git 根、worktree、可用的环境引用及待接收方确认的条件。按摘要应用会把交接保存到私有 Local State。将其中必要内容交给接收会话前，检查摘要可分享，并为接收任务重新确认目录、权限、模型和 Preset。原生会话继续留在原 Project 中。交接材料不自动发送，也不读取聊天历史或认证。
+
 ## 多资源 Workbench
 
 `lounge maintain inventory` 列出资源与兼容组 ID。`maintain preview` 可审阅一个资源或整个组，用 `--also ID` 加入其它资源或组。传入本地 Matt Git 对象库和完整目标提交。Perfect Pi 对象库默认是 `~/perfect-pi`，可用 `--perfect-pi-repo` 指定。缺少 Git 对象时输出 `INVESTIGATION_FAILED`，对象内容相同则输出 `NO_CHANGES`。需要复查历史上的 Perfect Pi 派生版本时，显式指定 `--perfect-pi-ref COMMIT`。
