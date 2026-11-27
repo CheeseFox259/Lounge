@@ -120,7 +120,11 @@ def build_parser():
             parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
 
     specs = {
-        "bookshelf": [("list", "Find shared knowledge", None), ("show", "Read shared knowledge", "id")],
+        "bookshelf": [
+            ("list", "Find shared knowledge", None), ("show", "Read shared knowledge", "id"),
+            ("add", "Add a shared Markdown note", "id"), ("update", "Update a shared Markdown note", "id"),
+            ("remove", "Remove a shared Markdown note", "id"),
+        ],
         "capability": [
             ("search", "Find optional capabilities", "query"), ("show", "Inspect a capability", "id"),
             ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
@@ -173,6 +177,8 @@ def build_parser():
         for name, parser in operations(subcommands, [
             (name, description, identity, name not in read_only) for name, description, identity in entries
         ], flags):
+            if module == "bookshelf" and name in {"add", "update"}:
+                parser.add_argument("--from", dest="draft", required=True, type=Path, help="Markdown draft to review")
             if module == "capability" and name in ("use", "release", "invoke"):
                 parser.add_argument("--harness", choices=status.HARNESSES, required=True)
                 parser.add_argument("--task", required=True, help="approved task scope identity")
@@ -319,7 +325,12 @@ def run(args, root, modules, aliases):
     if args.command == "repair":
         return recovery.repair(layout, args.operation, args.apply, revert=args.rollback, dry_run=args.dry_run)
     if args.command == "bookshelf":
-        return knowledge.list_notes(layout) if args.action == "list" else knowledge.show_note(layout, args.id)
+        if args.action == "list":
+            return knowledge.list_notes(layout)
+        if args.action == "show":
+            return knowledge.show_note(layout, args.id)
+        return knowledge.edit_note(layout, args.action, args.id, getattr(args, "draft", None),
+                                   approved=args.apply, dry_run=args.dry_run)
     if args.command == "project":
         if args.action == "list":
             return Result({"projects": [asdict(project) for project in projects.projects(projects.indexes(layout.home))]})

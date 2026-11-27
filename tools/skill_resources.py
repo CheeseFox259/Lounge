@@ -190,7 +190,7 @@ def read_native_report(path: Path | None) -> dict:
     roots = report.get("writableRoots")
     return {
         "source": "unknown" if path is None else "caller-supplied-native-report",
-        "model": model,
+        "model": model if model != "unknown" else None,
         "writableRoots": None if roots is None else sorted(map(str, write_roots(roots, "native report"))),
         "visibility": "unknown",
         "activation": "unknown",

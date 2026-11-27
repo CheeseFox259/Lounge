@@ -15,6 +15,7 @@ from threading import Thread
 import unittest
 
 from test_kimi_pdf_capability import OfflineModel, tool_call
+from tools.skill_resources import folder_hash
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,7 +72,8 @@ class ProductInstallationTest(unittest.TestCase):
         extracted = self.extract(archive)
         manifest = (extracted / "product-manifest.json").read_bytes()
         self.assertEqual(hashlib.sha256(manifest).hexdigest(), manifest_digest)
-        listed = {entry["path"] for entry in json.loads(manifest)["files"]}
+        entries = {entry["path"]: entry for entry in json.loads(manifest)["files"]}
+        listed = entries.keys()
         self.assertEqual(
             {item.relative_to(extracted).as_posix() for item in extracted.rglob("*") if item.is_file()},
             listed | {"product-manifest.json"},
@@ -80,6 +82,10 @@ class ProductInstallationTest(unittest.TestCase):
                          "docs/support-matrix.md", "docs/changelog.md"} <= listed)
         self.assertTrue({"capabilities/docx/README.md", "capabilities/docx/capability.json",
                          "capabilities/docx/document.py"} <= listed)
+        skill_root = extracted / "skills/upstream/matt"
+        pin = json.loads((skill_root.parent / "matt.lock.json").read_bytes())
+        self.assertEqual(folder_hash(skill_root / "implement"), pin["skills"]["implement"]["sha256"])
+        self.assertEqual(entries["skills/upstream/matt/implement/agents/openai.yaml"]["license"], "MIT")
         performance = self.run_command(
             str(extracted / "bin/lounge"), "--home", str(self.home),
             "maintain", "performance", "--harness", "pi", "--json",

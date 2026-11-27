@@ -22,7 +22,10 @@ from lounge.result import LoungeError
 from tools.presets import PACKAGED_SKILLS
 
 
-PACKAGED_SKILL_FILES = {"skills/upstream/matt/LICENSE"} | {
+PACKAGED_SKILL_FILES = {
+    "skills/upstream/matt/LICENSE",
+    "skills/upstream/matt/implement/agents/openai.yaml",
+} | {
     f"skills/upstream/matt/{name}/{path}" for name, paths in PACKAGED_SKILLS.items() for path in paths
 }
 EXPLICIT_FILES = PACKAGED_SKILL_FILES | {

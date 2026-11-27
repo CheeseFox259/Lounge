@@ -120,6 +120,11 @@ class SkillInspectionTest(unittest.TestCase):
         self.assertEqual(unknown["resolved"]["changes"], {"implementation": "perfect-pi", "verify": "test"})
         codex = self.receipt("codex", "--native-report", str(report))
         self.assertEqual(codex["resolved"]["changes"], {"verify": "test", "response": "concise"})
+        self.add_change("unknown-model", {"model": "unknown"}, {"verify": "skip"})
+        report = self.write_json("native.json", {"model": "unknown"})
+        unknown = self.receipt("pi", "--native-report", str(report))
+        self.assertIsNone(unknown["native"]["model"])
+        self.assertEqual(unknown["resolved"]["changes"], {"implementation": "perfect-pi", "verify": "test"})
 
     def test_product_cli_explains_six_scopes_without_a_workspace_symlink(self):
         self.link.unlink()
