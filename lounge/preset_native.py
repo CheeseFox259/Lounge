@@ -15,6 +15,18 @@ from .files import checked_path, inspect_file
 from .result import LoungeError
 
 
+CODEX_PROJECT_SANDBOX = (
+    "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral", "--sandbox", "workspace-write",
+    "--skip-git-repo-check", "--json", "--strict-config",
+    "--disable", "hooks", "--disable", "apps", "--disable", "plugins",
+    "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "skill_mcp_dependency_install",
+    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
+    "-c", 'shell_environment_policy.inherit="core"',
+    "-c", "sandbox_workspace_write.writable_roots=[]", "-c", "sandbox_workspace_write.network_access=false",
+    "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true", "-c", "sandbox_workspace_write.exclude_slash_tmp=true",
+)
+
+
 def executable_condition(name):
     command = f"command:{name}"
     state = dependency_state(command)
@@ -116,6 +128,12 @@ def selection(layout, item, harness, prepared, allowed, *, native_revision, allo
             if allowed != access.PERMISSIONS:
                 raise LoungeError(3, "The native coding fallback requires this task to allow read, write, and shell")
             degradations.append("Native configuration and model-visible resources remain Harness-owned")
+        elif strategy == "native-project-sandbox":
+            if allowed != access.PERMISSIONS:
+                raise LoungeError(3, "The native project sandbox requires approved read, write, and shell")
+            route["arguments"] = list(CODEX_PROJECT_SANDBOX)
+            if value.get("skillSummaries"):
+                degradations.append("Declared skill summaries are not injected into the native task")
         elif strategy == "native-plan":
             degradations.append("Antigravity plans in a sandboxed native session. Completion requiring project edits needs a separate path.")
         else:
@@ -146,6 +164,10 @@ def command(route, harness, prompt, *, clean_session=False):
     if strategy == "wardrobe":
         return [*route["argvPrefix"], "--", *(["--print", prompt] if prompt is not None else [])]
     executable = route["executable"]
+    if strategy == "native-project-sandbox":
+        if prompt is None:
+            raise LoungeError(3, "The native project sandbox requires a task prompt")
+        return [executable, *route["arguments"], "--", prompt]
     if strategy == "pi-direct":
         arguments = ["--no-extensions", "--no-skills", "--no-mcp", "--tools", ",".join(route["tools"]),
                      "--extension", route["extension"]]
