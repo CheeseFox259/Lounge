@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -23,17 +24,19 @@ CLAUDE_PROVIDER_ENV = {
 
 
 def run_confined(command: list[str], scratch: Path, cwd: Path, environment: dict[str, str], project: Path,
-                 *, timeout: int, request: str | None = None) -> subprocess.CompletedProcess:
+                 *, timeout: int, request: str | None = None, launch_context=nullcontext) -> subprocess.CompletedProcess:
     if not SANDBOX.is_file():
         raise LoungeError(3, "Reviewer requires the macOS filesystem sandbox")
     profile = (f"(version 1) (allow default) (deny file-write*) "
                f"(allow file-write* (subpath {json.dumps(str(scratch), ensure_ascii=False)}) (literal \"/dev/null\")) "
                f"(deny file-read* (subpath {json.dumps(str(project), ensure_ascii=False)})) "
                f"(deny file-write* (subpath {json.dumps(str(cwd), ensure_ascii=False)}))")
-    with subprocess.Popen([str(SANDBOX), "-p", profile, *command], cwd=cwd, env=environment,
-                          text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          stdin=subprocess.PIPE if request is not None else subprocess.DEVNULL,
-                          start_new_session=True) as process:
+    with launch_context():
+        process = subprocess.Popen([str(SANDBOX), "-p", profile, *command], cwd=cwd, env=environment,
+                                   text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   stdin=subprocess.PIPE if request is not None else subprocess.DEVNULL,
+                                   start_new_session=True)
+    with process:
         try:
             output, errors = process.communicate(request, timeout=timeout)
         except subprocess.TimeoutExpired:
@@ -203,13 +206,18 @@ def kimi_result(events: list[dict]) -> tuple[str, str]:
 
 
 def run_native_review(harness: str, model: str | None, system: str, request: dict, project: Path) -> dict:
+    return run_native_analysis(harness, model, system, request, project, label="Reviewer")
+
+
+def run_native_analysis(harness: str, model: str | None, system: str, request: dict, project: Path, *,
+                        label: str, executable: str | None = None, launch_context=nullcontext) -> dict:
     if harness == "antigravity":
         raise LoungeError(3, "The Antigravity Reviewer requires a mechanically restricted independent route")
-    executable = shutil.which(HARNESSES[harness])
+    executable = executable or shutil.which(HARNESSES[harness])
     if executable is None:
         raise LoungeError(3, f"Native CLI is missing: {HARNESSES[harness]}")
     text = json.dumps(request, ensure_ascii=False, indent=0)
-    with tempfile.TemporaryDirectory(prefix="lounge-reviewer-") as directory:
+    with tempfile.TemporaryDirectory(prefix=f"lounge-{label.lower()}-") as directory:
         scratch = Path(directory).resolve()
         cwd = scratch / "scope"
         cwd.mkdir()
@@ -226,7 +234,8 @@ def run_native_review(harness: str, model: str | None, system: str, request: dic
         version = run_confined([executable, "--version"], scratch, cwd, environment, project, timeout=15)
         if version.returncode != 0 or not version.stdout.strip():
             raise ValueError("Native CLI did not report its version")
-        run = run_confined([executable, *flags], scratch, cwd, environment, project, timeout=TIMEOUT, request=stdin)
+        run = run_confined([executable, *flags], scratch, cwd, environment, project, timeout=TIMEOUT, request=stdin,
+                           launch_context=launch_context)
         if run.returncode:
             raise ValueError(f"Native CLI ended with exit status {run.returncode}; check isolated provider authentication")
     events = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]

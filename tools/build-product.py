@@ -39,6 +39,8 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "presets/backend.json", "docs/preset-backend.md",
     "presets/frontend.json", "docs/preset-frontend.md",
     "presets/project-manager.json", "docs/preset-project-manager.md",
+    "presets/researcher.json", "docs/preset-researcher.md",
+    "capabilities/source-register/README.md", "capabilities/source-register/capability.json",
     "tools/presets.py", "tools/preset_bindings.py", "tools/preset_share.py", "tools/preset-recovery.mjs", "tools/reviewer.py",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
     "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",

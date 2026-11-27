@@ -165,6 +165,11 @@ def selection(layout, item, harness, prepared, allowed, *, native_revision, allo
             route["arguments"] = list(CODEX_PROJECT_SANDBOX)
             if value.get("skillSummaries"):
                 degradations.append("Declared skill summaries are not injected into the native task")
+        elif strategy == "native-research":
+            from .research import sandbox_condition
+            if allowed != {"read", "shell"} or groups or value.get("skillSummaries"):
+                raise LoungeError(3, "Researcher requires read and Toolbox execution without writes or extra native resources")
+            conditions.append(sandbox_condition())
         elif strategy == "native-plan":
             if native_edit:
                 if allowed != access.PERMISSIONS:

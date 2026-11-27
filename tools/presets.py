@@ -31,7 +31,7 @@ VERSION = re.compile(r"\d+\.\d+\.\d+")
 OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
 WORKTREE_SANDBOX = "native-worktree-sandbox"
 PROJECT_SANDBOXES = {"native-project-sandbox", WORKTREE_SANDBOX}
-ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", *PROJECT_SANDBOXES}, "claude": {"native-coding"},
+ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", *PROJECT_SANDBOXES}, "claude": {"native-coding", "native-research"},
             "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
 PACKAGED_SKILLS = {
     "implement": ("SKILL.md",),
@@ -61,7 +61,8 @@ def ordered_names(values) -> bool:
 
 def adapter_for(value: dict, harness: str) -> str | None:
     adapters = value.get("adapters", {})
-    default = "wardrobe" if harness == "pi" and adapters.get("codex") != WORKTREE_SANDBOX else None
+    dedicated_routes = {WORKTREE_SANDBOX, "native-research"}
+    default = "wardrobe" if harness == "pi" and dedicated_routes.isdisjoint(adapters.values()) else None
     return adapters.get(harness, default)
 
 
@@ -197,7 +198,7 @@ def pi_review(value: dict) -> tuple[dict, bytes]:
 
 def review(value: dict) -> dict:
     if adapter_for(value, "pi") is None:
-        return {"status": "UNSUPPORTED", "reason": "Pi has no linked-worktree sandbox for this Preset"}
+        return {"status": "UNSUPPORTED", "reason": "This Preset declares no supported Pi adapter"}
     return pi_review(value)[0]
 
 

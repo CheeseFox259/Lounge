@@ -176,6 +176,12 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
     if installed["strategy"] == WORKTREE_SANDBOX:
         route["worktree"] = worktree
         route["separateAuthorization"] = ["browser", "screenshots", "local-service", "additional-directories"]
+    independent = route["strategy"] == "native-research"
+    if independent:
+        from .research import ARCHIVE, validate_selection
+        validate_selection(acquired)
+        if not any(entry["id"] == ARCHIVE for entry in acquired):
+            degradations.append("Local sources only. Externally retrieved sources were not approved for this task.")
     conditions += [item.condition(), *installation_conditions, *capability_conditions, *group_conditions, *route_conditions]
     receipt = environment_receipt({
         "schemaVersion": 1, "taskId": task, "harness": harness, "frontend": "cli",
@@ -189,7 +195,7 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
         "capabilities": acquired, "deviceRequirements": requirements, "degradations": degradations,
         "verification": {"state": "selected"},
         "recovery": {"strategy": "task-environment", "state": "selected", "nativeSession": None,
-                     "roleKind": "main-agent", "selection": route,
+                     "roleKind": "independent-session" if independent else "main-agent", "selection": route,
                      "allowFallback": allow_fallback, "allowDegraded": allow_degraded},
         "evidence": {"declared": ["Preset definition and approved task scope"], "native": [],
                      "mechanical": ["Exact prepared Preset files", "Current project and device grant"]},

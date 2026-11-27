@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/source-register",
+  "title": "Approved primary-source register",
+  "description": "Read the provenance of approved archived research documents offline.",
+  "owner": "Agent Lounge",
+  "source": "Agent Lounge Product",
+  "revision": "1",
+  "defaultExposure": "hidden",
+  "resources": {
+    "guide": {
+      "root": "product",
+      "path": "capabilities/source-register/README.md",
+      "sha256": "20158454441ac8a466e252bc834468d8e170749f48ba7c0accb9efe47f63c632"
+    }
+  },
+  "dependencies": [],
+  "inputs": ["One approved project-relative JSON register with archived document hashes and primary-source references"],
+  "outputs": ["Offline provenance for exact Researcher evidence paths"],
+  "strategies": [
+    {"harness": "claude", "method": "on-demand-read", "resource": "guide", "command": null,
+     "args": [], "operations": ["read"]}
+  ]
+}

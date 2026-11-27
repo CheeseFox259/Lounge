@@ -107,6 +107,8 @@ def launch_performance(harness=None, frontend=None):
                                   "limits": PI_PROFILE_LIMITS})
         if name == "codex" and interface == "cli":
             scenarios += ("frontend", "frontend-restored", "backend", "backend-restored")
+        if name == "claude" and interface == "cli":
+            scenarios += ("researcher", "researcher-restored")
         if name == "kimi":
             records.extend(kimi_fixtures(version))
             fixtures["kimi"] = {"pdf": KIMI_PDF}
