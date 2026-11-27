@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -190,10 +191,48 @@ class PresetLifecycleTest(unittest.TestCase):
         output = self.command(*launch)["facts"]["nativeLaunch"]["stdout"]
         self.assertIn('Approved Toolbox handoff: {"id": "agent-lounge/pdf-text"', output)
         self.assertIn('"inputs": ["sample.pdf"]', output)
+        interactive = subprocess.run([str(CLI), "--home", str(self.home), *launch[:-2]], cwd=self.root,
+                                     env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(interactive.returncode, 0, interactive.stderr)
+        self.assertIn("--prompt-interactive=Selected task role: Daily Coding", interactive.stdout)
+        self.assertIn('"inputs": ["sample.pdf"]', interactive.stdout)
         document.write_bytes(b"changed input")
         self.command(*launch, code=4)
         self.apply("preset", "release", "daily")
         self.command("preset", "restore", "daily", code=4)
+
+    def test_interactive_native_coding_carries_the_role_and_registered_guidance(self):
+        project = self.root / "demo"
+        project.mkdir()
+        guide = project / "guidance.md"
+        guide.write_text("Local project rules")
+        self.apply("project", "add", "demo", "--path", str(project), "--guidance", guide.name)
+        permissions = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        for harness, option in (("codex", "--sandbox workspace-write --"), ("claude", "--append-system-prompt"),
+                                ("kimi", "--agent-file")):
+            with self.subTest(harness=harness):
+                fixture = self.root / harness
+                fixture.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import sys
+print(' '.join(sys.argv[1:]))
+if '--agent-file' in sys.argv:
+    print(Path(sys.argv[sys.argv.index('--agent-file') + 1]).read_text())
+""")
+                fixture.chmod(0o700)
+                self.apply("project", "grant", "demo", "--harness", harness, *permissions)
+                self.apply("door", "scope", harness, "--project", "demo", "--harness", harness,
+                           "--role", "daily-coding", *permissions)
+                self.apply("preset", "install", "daily-coding", "--harness", harness)
+                self.apply("preset", "use", "daily-coding", "--harness", harness, "--task", harness, "--allow-fallback")
+                launch = ("door", "launch", harness, "--project", "demo", "--task", harness, "--preset", "daily-coding")
+                run = subprocess.run([str(CLI), "--home", str(self.home), *launch], cwd=self.root, env=self.env,
+                                     capture_output=True, text=True, timeout=15)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertIn(option, run.stdout)
+                self.assertIn("Selected task role: Daily Coding", run.stdout)
+                self.assertIn(str(guide), run.stdout)
 
     def test_antigravity_native_edit_is_explicit_and_requires_a_current_write_scope(self):
         executable = self.root / "agy"

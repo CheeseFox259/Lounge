@@ -237,16 +237,20 @@ def antigravity_result(stdout, purpose):
     return None, None
 
 
-def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None, interactive_role=None):
+def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None, interactive_role=None,
+            interactive_profile=None):
     from .project_launch import native_arguments
     strategy = route["strategy"]
+    if interactive_role is not None:
+        initial_message = (interactive_role + "\n\nAcknowledge the selected environment and wait for the user to give a task. "
+                           "Use tools only after the user gives a task.")
     if strategy == "wardrobe":
         if native_session:
             prefix = [*route["recoveryArgv"], "resume-pi", native_session]
         else:
             prefix = [*route["argvPrefix"], "--session-observer-fd", str(observer)]
         return [*prefix, "--plan-digest", route["nativePlanDigest"], "--",
-                *(["--print", prompt] if prompt is not None else [])]
+                *(["--print", prompt] if prompt is not None else [initial_message] if interactive_role is not None else [])]
     executable = route["executable"]
     if strategy in PROJECT_SANDBOXES:
         if prompt is None:
@@ -254,7 +258,7 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
         return [executable, *route["arguments"], "--", prompt]
     if strategy == "antigravity-edit":
         if prompt is None:
-            return [executable, *route["arguments"]]
+            return [executable, *route["arguments"], f"--prompt-interactive={initial_message}"]
         return [executable, *route["arguments"], "--disable-slash-commands", "--output-format", "stream-json",
                 f"--print={prompt}"]
     if strategy == "pi-direct":
@@ -270,4 +274,13 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
     if strategy == "native-coding" and harness == "claude" and prompt is not None:
         return [executable, "--print", "--safe-mode", "--permission-mode", "acceptEdits", "--permission-prompts", "none",
                 "--output-format", "stream-json", "--verbose", "--", prompt]
+    if interactive_role is not None:
+        if harness == "claude":
+            return [executable, "--append-system-prompt", interactive_role]
+        if harness == "kimi":
+            return [executable, "--agent-file", str(interactive_profile)]
+        if harness == "antigravity":
+            return [executable, "--sandbox", "--mode", "plan", f"--prompt-interactive={initial_message}"]
+        if harness == "codex":
+            return [executable, *native_arguments(harness, None, clean_session=False), "--", initial_message]
     return [executable, *native_arguments(harness, prompt, clean_session=clean_session)]

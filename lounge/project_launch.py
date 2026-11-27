@@ -118,8 +118,16 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                 raise LoungeError(3, f"Native CLI is missing: {HARNESSES[harness]}")
             command = [str(Path(executable).absolute()), *native_arguments(harness, prompt, clean_session=clean_session)]
         elif not independent:
-            interactive_role = (preset_native.role_prompt(item.value, "", selected)
-                                if prompt is None and route["strategy"] == "pi-direct" else None)
+            interactive_role = None
+            interactive_profile = None
+            if prompt is None:
+                guidance_hint = f"Read the project guidance at {guidance} when starting the task." if guidance else ""
+                interactive_role = preset_native.role_prompt(item.value, guidance_hint, selected)
+                if harness == "kimi":
+                    directory = lifetime.enter_context(tempfile.TemporaryDirectory(prefix="lounge-kimi-profile-"))
+                    interactive_profile = Path(directory) / "lounge-task.md"
+                    interactive_profile.write_text("---\nname: lounge-task\ndescription: Selected Lounge task environment\n---\n"
+                                                   "${base_prompt}\n\n" + interactive_role, encoding="utf-8")
             prompt = preset_native.role_prompt(item.value, prompt, selected)
             native_session = selected["recovery"].get("nativeSession")
             if route["strategy"] == "wardrobe" and not native_session:
@@ -127,7 +135,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                 pipes["pass_fds"] = (observer.fileno(),)
             command = preset_native.command(route, harness, prompt, clean_session=clean_session,
                                             native_session=native_session, observer=observer.fileno() if observer else None,
-                                            interactive_role=interactive_role)
+                                            interactive_role=interactive_role, interactive_profile=interactive_profile)
         if not independent:
             process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     if independent:
