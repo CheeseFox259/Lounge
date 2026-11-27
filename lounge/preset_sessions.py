@@ -239,7 +239,7 @@ def task_selection(layout, args) -> Result:
                "harness": args.harness, "fallback": getattr(args, "allow_fallback", False),
                "degraded": getattr(args, "allow_degraded", False), "capabilities": getattr(args, "capability", []),
                "groups": getattr(args, "group", []), "nativeRevision": getattr(args, "native_revision", None)}
-    intent = {"command": f"preset {action}", "task": task, **request}
+    intent = {"command": f"{args.command} {action}", "task": task, **request}
     operations = home_operations(layout)
     if args.apply:
         lock = nullcontext()
@@ -283,8 +283,13 @@ def task_selection(layout, args) -> Result:
             raise LoungeError(3, "The recorded task uses a different Harness")
         selected = current
         if action == "restore":
-            _, conditions = recheck(layout, current)
-            selected["recovery"]["state"] = "selected"
+            if current["recovery"].get("strategy") == "independent-review":
+                from .reviewer import review_restore_checks
+                conditions = review_restore_checks(layout, current)
+                selected["recovery"]["state"] = "ready-for-review"
+            else:
+                _, conditions = recheck(layout, current)
+                selected["recovery"]["state"] = "selected"
         else:
             selected["recovery"]["state"] = "released"
     result = operations.preview(intent, [Change("local-state", name, before, File(payload(selected), 0o600))],

@@ -30,7 +30,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 
 - `lounge status` 显示安装记录和本机机械事实。`--task ID --effective` 单独读取一条任务的有效环境回执。`--live` 显式探测 Harness 的 CLI 版本。尚无事实的模型、激活或原生权限标为 unknown。
 - `lounge doctor` 验证回执列出的 Product 文件和入口，显示适配器依赖状态与未完成操作。Home 正常编辑不影响 Product 健康。
-- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。`--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。若输入漂移，先检查诊断中列出的目标。安装中断且还没有回执时，用 `--home` 指回原计划的 Home。继续安装需要原归档内容和相同的已选 CLI 依赖，回退只需要本机保存的计划。
+- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。安装和 Home 操作用 `--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。升级和卸载先用 `--rollback` 生成恢复计划，再用 `--rollback --apply RECOVERY_DIGEST` 应用。若输入漂移，先检查诊断中列出的目标。安装中断且还没有回执时，用 `--home` 指回原计划的 Home。继续安装需要原归档内容和相同的已选 CLI 依赖，回退只需要本机保存的计划。
 
 ## 项目和共享知识
 
@@ -47,6 +47,48 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
+
+## 独立 Reviewer
+
+为登记的 Git 工作树审批当前设备的 `read` 授权，再审批 `reviewer` 任务范围。每条预览命令返回各自的审批摘要。
+
+```sh
+lounge project grant demo --harness claude --operation read
+lounge door scope review-1 --project demo --harness claude --role reviewer --operation read
+```
+
+获得本次独立审查的授权后运行以下命令。`--base` 解析到固定 Git 提交。重复 `--file` 选择代码范围，项目登记的指导会自动纳入，也可用 `--guidance` 指定额外文件。请仅选择可提交给所选模型提供方的内容。
+
+```sh
+lounge door review claude --project demo --task review-1 --base HEAD \
+  --file src/config.py --goal 'Review the configuration change for regressions.' --authorized --json
+```
+
+- Codex、Claude Code、Pi 和 Kimi Code 可运行独立 Reviewer。Antigravity 需显式传入 `--fallback claude`、`--fallback codex`、`--fallback pi` 或 `--fallback kimi`，并为申请与实际运行的两个 Harness 各审批设备读取授权。任务范围绑定到命令中的申请 Harness。结果记录两者。
+- Reviewer 的模型只能获得冻结的文本范围。Pi 暴露范围内的读取和检索工具，其余独立路径直接在请求里提供选定的内容。macOS 文件系统策略拒绝进程及其子进程写入临时目录之外，也禁止直接访问真实项目文件。运行时配置关闭委派和自动加载的工具资源。审查准则和完成标准属于角色说明。
+- 输出按严重度排列，并给出文件、版本侧、行号、原文证据、影响、未运行检查及不确定项。`lounge status --task review-1 --effective` 读取环境回执。回执保留 Preset 修订、固定基线和范围摘要。审查正文与源文件内容只出现在本次运行中。
+- 自定义只读 Preset 使用 `--preset namespace/name --revision DIGEST`。先保存修订并对实际运行的 Harness 执行 `preset install`，再用完整 identity 审批任务角色。该路由允许 `code.read` 和 `code.search`，不加载额外资源，不委派。`preset release review-1` 释放任务环境，`preset restore review-1` 核对原修订、项目和授权。应用恢复后，再提供文件范围和本次授权启动新的独立审查。
+
+## Desktop 与 Handoff
+
+为 Antigravity 审批项目设备授权和 `daily-coding` 任务范围后，运行 `lounge door desktop TASK` 查看项目根目录、获准操作和固定 Daily Coding 定义。按输出在 Antigravity Desktop 打开原生 Project，创建命名会话，并在 Desktop 核对模型和权限预设。此路径通过原生 Project 和显式角色指引选择环境。使用原生会话查看 Diff 和浏览器。Reviewer 使用独立的 CLI 只读路径。
+
+需要读取 PDF 时，按 [按需 Capability](#按需-capability) 准备并审批 `lounge capability use pdf-text --harness antigravity --task TASK --input PROJECT_PATH`。运行 `lounge door desktop TASK --capability pdf-text` 核对当前授权和精确输入，再在同一 Desktop 会话中用原生文件读取。结束时按计划释放该 Capability。`lounge status --task TASK --effective` 查看已登记的环境回执。桌面模型、工具使用和原生会话由 Desktop 单独核对。
+
+继续使用桌面时，从原生 Project 重新打开原会话。CLI 的受管环境可用 `lounge door restore TASK` 预览固定修订和当前依赖，再加入 `--apply PLAN_DIGEST` 应用。恢复结果记录受管环境选择。跨前端续作使用下面的 Handoff。
+
+需要跨 Harness 继续时，手动整理必要上下文为 JSON。`goal` 和 `nextStep` 是短文本。`decisions`、`checks` 和 `openQuestions` 是短文本数组，可以留空。
+
+```json
+{"schemaVersion":1,"goal":"检查状态页","decisions":[],"checks":[],"openQuestions":[],"nextStep":"运行项目检查"}
+```
+
+```sh
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex --apply PLAN_DIGEST
+```
+
+如果来源是 CLI，省略 `--from-frontend desktop`。发给 Antigravity Desktop 时使用 `--to antigravity --to-frontend desktop`。预览显示源项目、Git 根、worktree、可用的环境引用及待接收方确认的条件。按摘要应用会把交接保存到私有 Local State。将其中必要内容交给接收会话前，检查摘要可分享，并为接收任务重新确认目录、权限、模型和 Preset。原生会话继续留在原 Project 中。交接材料不自动发送，也不读取聊天历史或认证。
 
 ## 多资源 Workbench
 

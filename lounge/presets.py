@@ -274,9 +274,19 @@ def revision_change(layout: Layout, args) -> Result:
     return result
 
 
+def is_independent_reviewer(value: dict) -> bool:
+    return (value["scope"] == {"write": "none", "delegation": "none"}
+            and {"code.read"} <= set(value["capabilities"]) <= {"code.read", "code.search"}
+            and not any(value.get(field) for field in ("customizations", "extensions", "adapters", "toolboxCapabilities",
+                                                      "compatibilityGroups", "skillSummaries"))
+            and not any(item["required"] for item in value["deviceRequirements"]))
+
+
 def installation_files(layout: Layout, item: Definition, harness: str) -> dict[str, File]:
     prefix = local_path(layout, f"installed/{item.value['id']}/{item.revision}/{harness}")
     selected_route = portable.adapter_for(item.value, harness)
+    if selected_route is None and harness in {"codex", "claude", "kimi"} and is_independent_reviewer(item.value):
+        selected_route = "independent-review"
     if selected_route is None:
         raise LoungeError(3, f"This Preset declares no {harness} adapter")
     details = {"schemaVersion": 1, "preset": item.reference(), "harness": harness, "strategy": selected_route,

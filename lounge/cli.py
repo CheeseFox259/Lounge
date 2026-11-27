@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, inventory, knowledge, presets, product, project_launch, projects, recovery, status
+from . import access, capabilities, handoff, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -159,10 +159,12 @@ def build_parser():
         "door": [
             ("scope", "Preview an approved task scope", "task"),
             ("launch", "Open a native task", "harness"), ("restore", "Restore a task", "task"),
+            ("review", "Run an independent scoped Reviewer", "harness"),
+            ("desktop", "Check the scope and resources for a native Desktop task", "task"),
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health",
+    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health", "desktop",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
@@ -223,14 +225,36 @@ def build_parser():
             if module == "maintain" and name in {"support", "performance"}:
                 parser.add_argument("--harness", choices=status.HARNESSES)
                 parser.add_argument("--frontend", choices=("cli", "desktop"))
-            if module == "door":
-                parser.add_argument("--project", required=name == "scope", help="registered project identity")
+            if module == "door" and name == "handoff":
+                parser.add_argument("--from", dest="notes", type=Path, required=True, help="reviewed JSON task summary")
+                parser.add_argument("--from-frontend", choices=("cli", "desktop"), default="cli")
+                parser.add_argument("--to", choices=status.HARNESSES, required=True, help="receiving Harness")
+                parser.add_argument("--to-frontend", choices=("cli", "desktop"), default="cli")
+            if module == "door" and name == "restore":
+                parser.add_argument("--harness", choices=status.HARNESSES, help="confirm the recorded Harness")
+            if module == "door" and name == "desktop":
+                parser.add_argument("--capability", action="append", default=[], help="check an explicitly acquired Capability")
+            if module == "door" and name in {"scope", "launch", "review"}:
+                parser.add_argument("--project", required=name in {"scope", "review"}, help="registered project identity")
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
                     parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
                     parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
-                else:
+                elif name != "review":
                     parser.add_argument("--preset", help="selected Preset identity")
+                if name == "review":
+                    parser.add_argument("--task", required=True, help="approved Reviewer task scope identity")
+                    parser.add_argument("--preset", default="agent-lounge/reviewer", help="read-only Reviewer Preset identity")
+                    parser.add_argument("--revision", help="select an exact Reviewer definition digest")
+                    parser.add_argument("--fallback", choices=("codex", "claude", "pi", "kimi"),
+                                        help="explicit independent Reviewer alternative for Antigravity")
+                    parser.add_argument("--base", required=True, help="base commit or ref")
+                    parser.add_argument("--file", required=True, action="append", help="explicit project-relative code file")
+                    parser.add_argument("--guidance", default=[], action="append", help="additional project-relative guidance")
+                    parser.add_argument("--goal", required=True, help="review objective")
+                    parser.add_argument("--model", help="select a native model")
+                    parser.add_argument("--provider-config", type=Path, help="Pi provider declaration")
+                    parser.add_argument("--authorized", action="store_true", help="authorize this independent one-turn review")
                 if name == "launch":
                     parser.add_argument("--task", help="approved task scope identity")
                     parser.add_argument("--prompt", help="run one prompt through the native CLI")
@@ -269,8 +293,12 @@ def run(args, root, modules, aliases):
     if args.command == "install":
         return product.install(layout, args.bundle, args.bin_dir, args.harness,
                                dry_run=args.dry_run, approved=args.apply)
+    if args.command == "upgrade":
+        return product.upgrade(layout, args.bundle, dry_run=args.dry_run, approved=args.apply)
+    if args.command == "uninstall":
+        return product.uninstall(layout, dry_run=args.dry_run, approved=args.apply)
     if args.command == "repair":
-        return recovery.repair(layout, args.operation, args.apply, revert=args.rollback)
+        return recovery.repair(layout, args.operation, args.apply, revert=args.rollback, dry_run=args.dry_run)
     if args.command == "bookshelf":
         return knowledge.list_notes(layout) if args.action == "list" else knowledge.show_note(layout, args.id)
     if args.command == "project":
@@ -291,6 +319,16 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "scope":
         return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
                             approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "review":
+        from .reviewer import run_review
+        return run_review(layout, args)
+    if args.command == "door" and args.action == "handoff":
+        return handoff.plan(layout, args.task, args.notes, args.from_frontend, args.to, args.to_frontend,
+                            dry_run=args.dry_run, approved=args.apply)
+    if args.command == "door" and args.action == "restore":
+        return preset_sessions.task_selection(layout, args)
+    if args.command == "door" and args.action == "desktop":
+        return handoff.desktop_entry(layout, args.task, args.capability)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,
