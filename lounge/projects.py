@@ -10,7 +10,7 @@ import tomllib
 from .changes import Change, Operations, file_record
 from .contracts import identifier
 from .files import File, checked_path, digest, inspect_file, json_object, relative
-from .layout import Layout
+from .layout import Layout, path_key
 from .result import LoungeError, Result
 
 
@@ -103,7 +103,7 @@ def indexes(home: Path) -> dict[str, Index]:
     sections = [section.project for index in result.values() for _, section in index.sections if section]
     for label, values in (
         ("identity", [project.id.casefold() for project in sections]),
-        ("path", [project.path for project in sections]),
+        ("path", [path_key(Path(project.path)) for project in sections]),
         ("name", [project.name.casefold() for project in sections]),
     ):
         if len(set(values)) != len(values):
@@ -116,8 +116,10 @@ def projects(catalog: dict[str, Index]) -> list[Project]:
 
 
 def find(catalog: dict[str, Index], text: str) -> Project:
+    requested = Path(text)
+    location = path_key(requested.resolve()) if requested.is_absolute() else None
     matching = [project for project in projects(catalog) if text.casefold() in
-                {project.id.casefold(), project.name.casefold()} or text == project.path]
+                {project.id.casefold(), project.name.casefold()} or location == path_key(Path(project.path))]
     if len(matching) != 1:
         raise LoungeError(4 if matching else 3, f"Project must resolve to a unique registration: {text!r}")
     return matching[0]
@@ -144,7 +146,7 @@ def describe(project: Project) -> dict:
     checkout = git_checkout(path)
     if checkout is not None:
         root, common = checkout
-        kind = "nested-directory" if root != path else "worktree" if common is not None else "git"
+        kind = "nested-directory" if path_key(root) != path_key(path) else "worktree" if common is not None else "git"
         return {**description, "kind": kind, "gitRoot": str(root),
                 "worktree": None if common is None else {"path": str(root), "commonGitDirectory": str(common)}}
     nested = sorted(str(child.resolve()) for child in path.iterdir()
@@ -157,11 +159,11 @@ def home_operations(layout: Layout) -> Operations:
     return Operations(layout.state, f"home:{layout.home}", {"home": layout.home, "local-state": layout.state})
 
 
-def legacy_workspace(layout: Layout) -> tuple[File | None, set[str]]:
+def legacy_workspace(layout: Layout) -> tuple[File | None, set[Path]]:
     file = inspect_file(checked_path(layout.home, "repos/workspaces.txt"))
     if file is None:
         return None, set()
-    paths = {str((layout.home / Path(line).expanduser()).resolve()) for raw in file.content.decode().splitlines()
+    paths = {path_key((layout.home / Path(line).expanduser()).resolve()) for raw in file.content.decode().splitlines()
              if (line := raw.strip()) and not line.startswith("#")}
     return file, paths
 
@@ -169,7 +171,8 @@ def legacy_workspace(layout: Layout) -> tuple[File | None, set[str]]:
 def legacy_grant_references(layout: Layout, project: Project) -> tuple[list[dict], list[str]]:
     workspace, paths = legacy_workspace(layout)
     snapshots = {"repos/workspaces.txt": workspace}
-    references = ["repos/workspaces.txt"] if project.path in paths else []
+    location = path_key(Path(project.path))
+    references = ["repos/workspaces.txt"] if location in paths else []
     for name, (section, key) in HOME_NATIVE_GRANTS.items():
         file = inspect_file(checked_path(layout.home, name))
         snapshots[name] = file
@@ -180,10 +183,10 @@ def legacy_grant_references(layout: Layout, project: Project) -> tuple[list[dict
             values = document.get(section, {}).get(key, [])
             if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
                 raise ValueError("Expected a list of directory paths")
-            paths = {str((layout.home / Path(value).expanduser()).resolve()) for value in values}
+            paths = {path_key((layout.home / Path(value).expanduser()).resolve()) for value in values}
         except (AttributeError, ValueError) as error:
             raise LoungeError(4, f"Cannot read the native directory list in {name}") from error
-        if project.path in paths:
+        if location in paths:
             references.append(name)
     conditions = [{"kind": "file", "owner": "home", "path": name, "expected": file_record(file)}
                   for name, file in snapshots.items()]
@@ -200,7 +203,8 @@ def catalog_precondition(catalog: dict[str, Index], changes: list[Change]) -> di
 
 def safe_project(layout: Layout, project: Project) -> dict:
     path = Path(project.path)
-    if path in {Path("/"), Path.home().resolve(), (Path.home() / "Codefield").resolve(), layout.home} or path in layout.home.parents:
+    broad = {Path("/"), Path.home().resolve(), (Path.home() / "Codefield").resolve(), layout.home}
+    if path_key(path) in {path_key(area) for area in broad} or path_key(path) in path_key(layout.home).parents:
         raise LoungeError(4, f"Path is too broad or is the Home: {path}")
     facts = describe(project)
     if facts["kind"] == "missing":
@@ -239,9 +243,10 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
         if any(char in project.name + project.path for char in ("`", "\n", "\r")):
             raise LoungeError(2, "Project name and path must fit on one Markdown line")
         safe_project(layout, project)
+        location = path_key(Path(project.path))
         for existing in projects(catalog):
             if existing != original and (
-                existing.id.casefold() == project.id.casefold() or existing.path == project.path
+                existing.id.casefold() == project.id.casefold() or location == path_key(Path(existing.path))
                 or existing.name.casefold() == project.name.casefold()
             ):
                 raise LoungeError(4, f"Project identity, path, or name duplicates {existing.id}")

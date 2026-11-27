@@ -6,7 +6,7 @@ from uuid import uuid4
 from .changes import Change, file_record
 from .contracts import identifier, record
 from .files import File, checked_path, digest, directory_identity, inspect_file, json_object, payload
-from .layout import Layout, guard_native
+from .layout import Layout, guard_native, overlapping_paths, path_key
 from .projects import (Index, Project, catalog_precondition, find, home_operations, indexes, legacy_grant_references,
                        legacy_workspace, projects, safe_project)
 from .result import LoungeError, Result
@@ -98,10 +98,10 @@ def safe_grant_project(layout: Layout, project: Project, catalog: dict[str, Inde
     path = Path(project.path)
     guard_native(path)
     managed = (layout.product, layout.state, layout.cache, layout.data / "products")
-    if any(path == area or path in area.parents or area in path.parents for area in managed):
+    if any(overlapping_paths(path, area) for area in managed):
         raise LoungeError(4, f"Project directory overlaps Product or Local State: {path}")
     location = safe_project(layout, project)
-    if location["kind"] == "container" or any(path in Path(child.path).parents for child in projects(catalog)):
+    if location["kind"] == "container" or any(path_key(path) in path_key(Path(child.path)).parents for child in projects(catalog)):
         raise LoungeError(4, "Grant a specific registered child project, not a parent directory")
     return location
 
@@ -210,7 +210,7 @@ def scope(layout: Layout, task: str, project_id: str, harness: str, role: str, r
 def evaluate(layout: Layout, project_id: str, harness: str, task: str, role: str) -> Result:
     project = find(indexes(layout.home), project_id)
     facts = permission_facts(layout, project, harness, task, role)
-    facts["legacyWorkspaceGrant"] = project.path in legacy_workspace(layout)[1]
+    facts["legacyWorkspaceGrant"] = path_key(Path(project.path)) in legacy_workspace(layout)[1]
     effective = facts["effectiveOperations"]
     return Result({"permissions": facts}, ("nativeEnforcement",),
                   diagnostics=() if effective else ("Project, device, task, and role grant no requested operations.",),

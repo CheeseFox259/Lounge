@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import unicodedata
 import tempfile
 from threading import Thread
 import time
@@ -196,6 +198,21 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         native.write_text(json.dumps(user_settings))
         self.command(*revoke, "--apply", preview["plan"]["digest"])
         self.assertEqual(json.loads(native.read_text()), user_settings)
+
+    @unittest.skipUnless(sys.platform == "darwin", "macOS path equivalence")
+    def test_equivalent_paths_cannot_register_twice_or_grant_managed_state(self):
+        accented = self.root / "Café"
+        accented.mkdir()
+        equivalent = accented.with_name(unicodedata.normalize("NFD", accented.name.upper()))
+        self.apply(("project", "add", "accented", "--path", str(accented)))
+        duplicate = self.command("project", "add", "duplicate", "--path", str(equivalent), code=4)
+        self.assertIn("duplicates accented", " ".join(duplicate["diagnostics"]))
+
+        managed = self.root / "STATE/agent-lounge/example"
+        managed.mkdir(parents=True)
+        self.apply(("project", "add", "overlap", "--path", str(managed)))
+        grant = self.command("project", "grant", "overlap", "--harness", "kimi", code=4)
+        self.assertIn("overlaps Product or Local State", " ".join(grant["diagnostics"]))
 
     def test_parent_directory_and_a_narrower_task_cannot_enable_a_full_native_launch(self):
         self.apply(self.add)

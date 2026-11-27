@@ -22,9 +22,12 @@ NATIVE_LOCATIONS = {
 }
 
 
+def path_key(path: Path) -> Path:
+    return Path(normalize("NFC", str(path)).casefold()) if sys.platform == "darwin" else path
+
+
 def overlapping_paths(first: Path, second: Path) -> bool:
-    if sys.platform == "darwin":
-        first, second = (Path(normalize("NFC", str(path)).casefold()) for path in (first, second))
+    first, second = path_key(first), path_key(second)
     return first.is_relative_to(second) or second.is_relative_to(first)
 
 
