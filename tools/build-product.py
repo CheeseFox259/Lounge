@@ -23,13 +23,15 @@ from lounge.result import LoungeError
 
 EXPLICIT_FILES = {
     "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
+    "capabilities/xlsx/README.md", "capabilities/xlsx/capability.json", "capabilities/xlsx/read.py",
     "templates/knowledge/README.md", "templates/repos/README.md",
     "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
     "capabilities/pdf-text/README.md", "capabilities/pdf-text/capability.json", "capabilities/pdf-text/extract.mjs",
     "capabilities/docx/README.md", "capabilities/docx/capability.json", "capabilities/docx/document.py",
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",
     "harnesses/antigravity/plugin.json", "harnesses/antigravity/LICENSE",
-    "presets/minimal-coding.json", "presets/reviewer.json",
+    "presets/minimal-coding.json", "presets/daily-coding.json", "presets/reviewer.json",
+    "tools/presets.py", "tools/preset_bindings.py", "tools/preset_share.py", "tools/preset-recovery.mjs",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
     "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",
     "docs/v1.0-workbench-evidence.md",

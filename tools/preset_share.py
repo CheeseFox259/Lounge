@@ -10,8 +10,14 @@ import stat
 import sys
 import tempfile
 
-from presets import definition, document_digest
-from skill_resources import require
+if __package__:
+    from .preset_bindings import binding_report
+    from .presets import definition, document_digest
+    from .skill_resources import require
+else:
+    from preset_bindings import binding_report
+    from presets import definition, document_digest
+    from skill_resources import require
 
 
 MAX_BUNDLE = 1024 * 1024
@@ -194,24 +200,29 @@ def atomic_document(path: Path, value: dict) -> None:
         os.link(stage, path)
 
 
-def export_bundle(args: argparse.Namespace) -> dict:
-    value = portable_definition(local_document(args.definition))
+def portable_bundle(value: dict, catalog_path: Path | None = None) -> dict:
+    value = portable_definition(value)
     public = {}
-    if args.catalog:
-        catalog = local_document(args.catalog)
+    if catalog_path:
+        catalog = local_document(catalog_path)
         exact_fields(catalog, {"schemaVersion", "resources"}, "public resource catalog")
         require(type(catalog["schemaVersion"]) is int and catalog["schemaVersion"] == 1,
                 "unsupported public resource catalog schema")
         public = index_resources(catalog["resources"], includes_content=False)
     selected = selected_resources(value["customizations"], public)
     resources = [
-        {**resource, "content": read_portable_file(args.catalog.parent.resolve(),
+        {**resource, "content": read_portable_file(catalog_path.parent.resolve(),
                                                    PurePosixPath(resource["origin"]["path"]),
                                                    MAX_RESOURCE).decode("utf-8")}
         for resource in selected.values()
     ]
-    bundle = validated_bundle({"schemaVersion": 1, "definition": value,
-                               "definitionDigest": document_digest(value), "resources": resources})
+    return validated_bundle({"schemaVersion": 1, "definition": value,
+                             "definitionDigest": document_digest(value), "resources": resources})
+
+
+def export_bundle(args: argparse.Namespace) -> dict:
+    value = local_document(args.definition)
+    bundle = portable_bundle(value, args.catalog)
     atomic_document(args.bundle, bundle)
     return {"status": "EXPORTED", "presetId": value["id"], "bundleDigest": document_digest(bundle)}
 
@@ -269,8 +280,6 @@ def import_bundle(bundle: dict, report: dict, args: argparse.Namespace) -> dict:
 
 
 def main() -> int:
-    from preset_bindings import binding_report
-
     parser = argparse.ArgumentParser(description="Review and transfer inactive portable Preset bundles.")
     commands = parser.add_subparsers(dest="command", required=True)
     export = commands.add_parser("export")

@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, inventory, knowledge, product, project_launch, projects, recovery, status
+from . import access, capabilities, inventory, knowledge, presets, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -43,7 +43,7 @@ def operations(commands, specs, global_flags):
     for name, description, identity, changes in specs:
         parser = commands.add_parser(name, parents=[global_flags], help=description, description=description)
         if identity:
-            parser.add_argument(identity, nargs="?" if name == "search" else None)
+            parser.add_argument(identity, nargs="?" if name in {"search", "default"} else None)
         if changes:
             change_flags(parser)
         yield name, parser
@@ -132,11 +132,15 @@ def build_parser():
         "preset": [
             ("list", "List reference and user Presets", None), ("show", "Inspect a Preset", "id"),
             ("create", "Create a Preset draft", "id"), ("edit", "Edit a draft", "id"),
+            ("draft", "Recover the saved Preset draft", "id"),
             ("review", "Review a Preset definition", "id"), ("save", "Save a reviewed revision", "id"),
-            ("use", "Select a Preset", "id"), ("default", "Change the startup default", "id"),
+            ("install", "Prepare a Preset without selecting it", "id"),
+            ("use", "Select a Preset", "id"), ("release", "Release a task Preset", "task"),
+            ("default", "Inspect or change the startup default", "id"),
             ("restore", "Restore a recorded task environment", "task"), ("export", "Export a portable Preset", "id"),
             ("import", "Import an inactive portable Preset", "bundle"), ("update", "Update a Preset", "id"),
-            ("repair", "Diagnose and repair a Preset", "id"), ("remove", "Remove a Preset", "id"),
+            ("repair", "Diagnose and repair a Preset", "id"), ("rollback", "Select an earlier Preset revision", "id"),
+            ("remove", "Remove an unreferenced Preset revision", "id"),
         ],
         "maintain": [
             ("inventory", "Inventory managed resources", None), ("show", "Inspect a resource", "id"),
@@ -158,7 +162,7 @@ def build_parser():
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "inventory", "check", "preview", "launch", "health",
+    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
@@ -176,10 +180,22 @@ def build_parser():
                                         help="bind a new project-relative output to an approved write route")
             if module == "capability" and name == "update":
                 parser.add_argument("--from", dest="definition", type=Path, required=True)
-            if module == "preset" and name in ("use", "release", "restore", "default"):
-                parser.add_argument("--harness", choices=status.HARNESSES)
-            if module == "preset" and name in ("create", "edit", "update"):
-                parser.add_argument("--from", dest="definition", type=Path)
+            if module == "preset":
+                if name in {"show", "create", "review", "install", "use", "default", "export", "repair", "rollback", "remove"}:
+                    parser.add_argument("--revision", help="select an exact definition digest")
+                elif name in {"edit", "save", "update"}:
+                    parser.set_defaults(revision=None)
+                if name in {"use", "release", "restore", "default", "install", "repair"}:
+                    parser.add_argument("--harness", choices=status.HARNESSES)
+                if name in {"create", "edit", "update"}:
+                    parser.add_argument("--from", dest="definition",
+                                        help="a definition file, or for create: blank, current, or a Preset identity")
+                if name == "create":
+                    parser.add_argument("--name", help="the new Preset display name")
+                    parser.add_argument("--task", help="existing task for --from current")
+                if name == "export":
+                    parser.add_argument("--output", type=Path, required=True)
+                    parser.add_argument("--catalog", type=Path, help="public resource catalog for referenced Customizations")
             if module == "maintain" and name == "preview":
                 parser.add_argument("--ref", help="fixed upstream commit")
                 parser.add_argument("--also", action="append", default=[], metavar="ID", help="include another resource or group")
@@ -294,8 +310,8 @@ def run(args, root, modules, aliases):
     if args.command == "maintain":
         from .workbench_groups import run as maintain_resources
         return maintain_resources(layout, args)
-    if args.command == "preset" and args.action in {"list", "show"}:
-        return inventory.presets(layout, getattr(args, "id", None))
+    if args.command == "preset":
+        return presets.run(layout, args)
     if args.command == "capability":
         if args.action in {"search", "show"}:
             show = args.action == "show"
