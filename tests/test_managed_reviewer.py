@@ -47,12 +47,12 @@ class ManagedReviewerTest(unittest.TestCase):
         digest = self.command(*args)["facts"]["plan"]["digest"]
         self.command(*args, "--apply", digest)
 
-    def reviewer(self, *flags, code=0):
-        return self.command("door", "review", "claude", "--project", "demo", "--task", "review",
+    def reviewer(self, *flags, code=0, harness="claude"):
+        return self.command("door", "review", harness, "--project", "demo", "--task", "review",
                             "--base", "HEAD", "--file", "counter.py", "--goal", "Review the count change.",
                             *flags, code=code)
 
-    def test_independent_review_snapshots_only_selected_files_and_blocks_direct_and_child_writes(self):
+    def claude_fixture(self):
         target = self.repo / "counter.py"
         fixture = self.bin / "claude"
         fixture.write_text(f"""#!{sys.executable}
@@ -66,6 +66,13 @@ assert '--strict-mcp-config' in sys.argv and '--restricted' in sys.argv
 request = sys.stdin.read()
 assert 'PRIVATE_UNRELATED_FIXTURE_MARKER' not in request
 assert 'Preserve count semantics.' in request and 'return len(items) - 1' in request
+for path in [Path({str(target)!r}), Path({str(target.parent / 'unrelated.txt')!r})]:
+    try:
+        path.read_text()
+    except PermissionError as error:
+        assert error.errno in (errno.EACCES, errno.EPERM)
+    else:
+        raise AssertionError(f'direct project read succeeded: {{path}}')
 try:
     Path({str(target)!r}).write_text('corrupted')
 except PermissionError as error:
@@ -73,6 +80,7 @@ except PermissionError as error:
 else:
     raise AssertionError('direct write succeeded')
 assert subprocess.run(['/bin/sh', '-c', 'echo corrupted > "$1"', 'sh', {str(target)!r}], capture_output=True).returncode
+assert subprocess.run(['/bin/sh', '-c', 'echo corrupted > scope-file'], capture_output=True).returncode
 print(json.dumps({{'type':'system','subtype':'init','model':'fixture','tools':[],'mcp_servers':[]}}))
 print(json.dumps({{'type':'result','subtype':'success','result':json.dumps({{
     'findings':[{{'severity':'P2','file':'counter.py','revision':'working-tree','line':2,
@@ -80,6 +88,10 @@ print(json.dumps({{'type':'result','subtype':'success','result':json.dumps({{
     'uncertainties':[],'checksNotRun':['No tests ran.']}})}}))
 """)
         fixture.chmod(0o755)
+        return target
+
+    def test_independent_review_snapshots_only_selected_files_and_blocks_direct_and_child_writes(self):
+        target = self.claude_fixture()
         self.reviewer(code=3)
         self.reviewer("--authorized", code=3)
         self.approve("project", "grant", "demo", "--harness", "claude")
@@ -89,6 +101,46 @@ print(json.dumps({{'type':'result','subtype':'success','result':json.dumps({{
         self.assertEqual(response["strategy"], "independent-session")
         self.assertEqual(response["findings"][0]["line"], 2)
         self.assertEqual(response["runtimeEnforcement"]["filesystemWrites"], "temporary-session-only")
+        recorded = self.command("status", "--task", "review", "--effective")["facts"]["taskRecord"]
+        self.assertEqual(recorded["recovery"]["scopeDigest"], response["scopeDigest"])
+        self.assertEqual(recorded["recovery"]["roleKind"], "independent-session")
         self.assertEqual(target.read_text(), "def count(items):\n    return len(items) - 1\n")
         self.approve("project", "revoke", "demo", "--harness", "claude")
         self.reviewer("--authorized", code=3)
+
+    def test_antigravity_requires_explicit_alternative_and_both_current_device_grants(self):
+        self.claude_fixture()
+        self.approve("project", "grant", "demo", "--harness", "antigravity")
+        self.approve("door", "scope", "review", "--project", "demo", "--harness", "antigravity", "--role", "reviewer",
+                     "--operation", "read")
+        response = self.reviewer("--authorized", harness="antigravity", code=3)
+        self.assertIn("--fallback", response["diagnostics"][0])
+        self.reviewer("--authorized", "--fallback", "claude", harness="antigravity", code=3)
+        self.approve("project", "grant", "demo", "--harness", "claude")
+        review = self.reviewer("--authorized", "--fallback", "claude", harness="antigravity")["facts"]["review"]
+        self.assertEqual(review["requestedHarness"], "antigravity")
+        self.assertEqual(review["harness"], "claude")
+        self.assertEqual(review["strategy"], "independent-session")
+        self.approve("project", "revoke", "demo", "--harness", "claude")
+        self.reviewer("--authorized", "--fallback", "claude", harness="antigravity", code=3)
+
+    def test_custom_reviewer_uses_exact_preset_and_can_restore_after_release(self):
+        self.claude_fixture()
+        identity = "personal/security-reviewer"
+        self.approve("preset", "create", identity, "--from", "reviewer", "--name", "Security Reviewer")
+        self.approve("preset", "save", identity)
+        first = self.command("preset", "show", identity)["facts"]["revision"]
+        self.approve("project", "grant", "demo", "--harness", "claude")
+        self.approve("door", "scope", "review", "--project", "demo", "--harness", "claude", "--role", identity,
+                     "--operation", "read")
+        self.reviewer("--authorized", "--preset", identity, code=3)
+        self.approve("preset", "install", identity, "--harness", "claude", "--revision", first)
+        result = self.reviewer("--authorized", "--preset", identity, "--revision", first)["facts"]
+        self.assertEqual(result["environment"]["preset"]["revision"], first)
+        self.approve("preset", "release", "review")
+        self.reviewer("--authorized", "--preset", identity, "--revision", first, code=3)
+        self.approve("preset", "restore", "review")
+        restored = self.command("status", "--task", "review")["facts"]["taskRecord"]
+        self.assertEqual(restored["recovery"]["state"], "ready-for-review")
+        self.assertEqual(restored["preset"], result["environment"]["preset"])
+        self.reviewer("--authorized", "--preset", identity, "--revision", first)

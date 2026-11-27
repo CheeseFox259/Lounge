@@ -98,8 +98,9 @@ def codex_command(scratch: Path, environment: dict[str, str], model: str | None)
     if "OPENAI_API_KEY" in os.environ:
         environment["OPENAI_API_KEY"] = os.environ["OPENAI_API_KEY"]
     return ["--ask-for-approval", "never", "exec", "--ignore-user-config", "--ignore-rules", "--ephemeral",
-            "--disable", "shell_tool", "--disable", "plugins", "--disable", "hooks", "--disable", "multi_agent_v2",
-            "--disable", "multi_agent", "--disable", "apps", "-c", 'web_search="disabled"',
+            "--disable", "shell_tool", "--disable", "unified_exec", "--disable", "sleep_tool", "--disable", "plugins",
+            "--disable", "hooks", "--disable", "multi_agent_v2", "--disable", "multi_agent", "--disable", "apps",
+            "-c", 'web_search="disabled"',
             "--sandbox", "read-only", "--skip-git-repo-check", "--json", *(["--model", model] if model else []), "-"]
 
 
@@ -153,7 +154,8 @@ def kimi_command(scratch: Path, environment: dict[str, str], model: str | None, 
             raise ValueError("Select a model alias with a configured Kimi provider")
         provider = record["provider"]
         selected = {"default_model": model, "models": {model: record},
-                    "providers": {provider: source_config["providers"][provider]}}
+                    "providers": {provider: source_config["providers"][provider]},
+                    "thinking": {"enabled": False}}
         (home / "config.toml").write_text("\n".join(f"{key} = {toml_value(value)}" for key, value in selected.items()))
     agent = scratch / "reviewer.md"
     agent.write_text("---\nname: reviewer\ndescription: Evidence-only review\ntools: []\n---\n" + system + "\n")
@@ -170,9 +172,10 @@ def result_json(text: str) -> dict:
 
 
 def codex_result(events: list[dict]) -> tuple[str, str]:
-    completed = [event["item"] for event in events if event.get("type") == "item.completed"]
-    if any(item.get("type") not in {"agent_message", "reasoning"} for item in completed):
+    items = [event["item"] for event in events if event.get("type") in {"item.started", "item.updated", "item.completed"}]
+    if any(item.get("type") not in {"agent_message", "reasoning"} for item in items):
         raise ValueError("Codex emitted a tool action outside the Reviewer boundary")
+    completed = [event["item"] for event in events if event.get("type") == "item.completed"]
     responses = [item["text"] for item in completed if item["type"] == "agent_message"]
     if not responses or not any(event.get("type") == "turn.completed" for event in events):
         raise ValueError("Codex did not complete the review turn")

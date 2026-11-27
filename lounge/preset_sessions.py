@@ -236,8 +236,13 @@ def task_selection(layout, args) -> Result:
             raise LoungeError(3, "The recorded task uses a different Harness")
         selected = current
         if action == "restore":
-            _, conditions = recheck(layout, current)
-            selected["recovery"]["state"] = "selected"
+            if current["recovery"].get("strategy") == "independent-review":
+                from .reviewer import review_restore_checks
+                conditions = review_restore_checks(layout, current)
+                selected["recovery"]["state"] = "ready-for-review"
+            else:
+                _, conditions = recheck(layout, current)
+                selected["recovery"]["state"] = "selected"
         else:
             selected["recovery"]["state"] = "released"
     result = operations.preview(intent, [Change("local-state", name, before, File(payload(selected), 0o600))],

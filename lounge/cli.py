@@ -234,6 +234,10 @@ def build_parser():
                     parser.add_argument("--preset", help="selected Preset identity")
                 if name == "review":
                     parser.add_argument("--task", required=True, help="approved Reviewer task scope identity")
+                    parser.add_argument("--preset", default="agent-lounge/reviewer", help="read-only Reviewer Preset identity")
+                    parser.add_argument("--revision", help="select an exact Reviewer definition digest")
+                    parser.add_argument("--fallback", choices=("codex", "claude", "pi", "kimi"),
+                                        help="explicit independent Reviewer alternative for Antigravity")
                     parser.add_argument("--base", required=True, help="base commit or ref")
                     parser.add_argument("--file", required=True, action="append", help="explicit project-relative code file")
                     parser.add_argument("--guidance", default=[], action="append", help="additional project-relative guidance")
