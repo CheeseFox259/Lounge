@@ -12,10 +12,16 @@ from .result import LoungeError, Result
 from .status import HARNESSES
 
 
-def native_arguments(harness: str, prompt: str | None) -> list[str]:
+def native_arguments(harness: str, prompt: str | None, *, clean_session: bool) -> list[str]:
     if harness == "codex":
         sandbox = ["--sandbox", "workspace-write"]
-        return sandbox if prompt is None else ["exec", *sandbox, "--skip-git-repo-check", "--", prompt]
+        if prompt is None:
+            return sandbox
+        configuration = ["--ignore-user-config", "--ephemeral"] if clean_session else []
+        return ["exec", *configuration, *sandbox, "--skip-git-repo-check", "--", prompt]
+    if harness == "antigravity":
+        mode = ["--sandbox", "--mode", "plan"]
+        return mode if prompt is None else [*mode, f"--print={prompt}"]
     if prompt is None:
         return []
     if harness == "kimi":
@@ -24,7 +30,8 @@ def native_arguments(harness: str, prompt: str | None) -> list[str]:
 
 
 def launch(layout: Layout, harness: str, name: str | None, task: str | None,
-           role: str | None, prompt: str | None, *, as_json: bool) -> Result:
+           role: str | None, prompt: str | None, *, as_json: bool, clean_session: bool = False,
+           plan_session: bool = False) -> Result:
     if name is None or task is None or role not in ROLES:
         raise LoungeError(2, "Project launch requires --project NAME, --task ID, and --preset ROLE")
     if harness not in HARNESSES:
@@ -32,8 +39,12 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
     identifier(task)
     if as_json and prompt is None:
         raise LoungeError(2, "Use --prompt for a JSON result, or start the native interactive session without --json")
-    if harness == "antigravity":
-        raise LoungeError(3, "Managed project launch needs a verified Antigravity native Project binding")
+    if clean_session and (harness != "codex" or prompt is None):
+        raise LoungeError(2, "--clean-session requires a Codex --prompt launch")
+    if plan_session and harness != "antigravity":
+        raise LoungeError(2, "--plan-session requires the Antigravity CLI")
+    if harness == "antigravity" and not plan_session:
+        raise LoungeError(3, "Use --plan-session for Antigravity launch from the registered directory")
     executable = shutil.which(HARNESSES[harness])
     if executable is None:
         raise LoungeError(3, f"Native CLI is missing: {HARNESSES[harness]}")
@@ -60,15 +71,16 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
         guidance = str(root / project.guidance) if project.guidance else None
         if prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
-        command = [executable, *native_arguments(harness, prompt)]
+        command = [executable, *native_arguments(harness, prompt, clean_session=clean_session)]
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
         process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
         stdout, stderr = process.communicate()
+    configuration = "plan-session" if plan_session else "clean-session" if clean_session else "native"
     native = {"harness": harness, "project": project.id, "task": task, "role": role, "workingDirectory": project.path,
               "gitRoot": location["gitRoot"], "guidance": guidance, "exitCode": process.returncode,
-              "permissionEnforcement": "unknown"}
+              "permissionEnforcement": "unknown", "configuration": configuration}
     if as_json:
         native.update(stdout=stdout, stderr=stderr)
     return Result({"nativeLaunch": native}, ("nativePermissionEnforcement",),

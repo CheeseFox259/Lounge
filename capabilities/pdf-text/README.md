@@ -6,9 +6,25 @@
 | 所有者与权威资源 | Agent Lounge 当前 Git 检出中的 [提取程序](extract.mjs)。Poppler 由设备维护者独立管理 |
 | Pi 适配 | [Pi 原生扩展](../../harnesses/pi/pdf-text.ts) 在显式启动的新会话中注册 `lounge_pdf_text` |
 | Kimi 适配 | [按需读取](#在-kimi-code-中使用)，使用原生 `Read` 和 `Bash` 调用同一提取程序 |
-| 设备依赖 | 已验证 Pi CLI 1.6.0 和 Kimi Code CLI 2.7.2。独立命令需要 Node.js ≥22.19，各入口均依赖 PATH 上的 `pdftotext` |
+| 设备依赖 | 可执行交接的独立命令需要 Node.js ≥22.19 与 PATH 上的 `pdftotext`。Antigravity CLI 原生读取使用现有 `read_file` |
 | 访问范围 | 当前项目目录内的相对 `.pdf` 路径，解析后的文件仍须位于该目录内。继承现有进程权限，结果写到工具输出或 stdout |
-| 支持范围 | Pi CLI 的新会话激活和 Kimi Code CLI 的按需读取已验证。原生会话内热卸载、桌面和其他 Harness 待验证 |
+| 受管取得 | `lounge capability show pdf-text` 查看定义，按 [管理流程](../../docs/lounge-cli.md#按需-capability) 准备、取得和释放 |
+
+## 五种 CLI 路径
+
+下表汇总开发期间的直接原生验证。另从固定开发归档安装，用 Toolbox 管理取得和释放，并在五个 CLI 中核对了合成 PDF 的唯一标记。归档验证使用 Pi 和 Kimi Code 的固定离线模型，以及 Codex、Claude Code 和 Antigravity 的真实模型会话。
+
+| Harness | 受管交接 | 已观察的直接原生验证 | 负载与恢复 |
+| --- | --- | --- | --- |
+| Pi 1.6.0 | 新会话加载单个显式 PDF 扩展 | `magpie/codex/gpt-6.2-sol` 实际调用 `lounge_pdf_text` | 首轮 Token 为 6036、6074、6036。退出专用进程后，新普通会话回到对照工具投影 |
+| Codex 0.172.0 | 通过既有 Shell 按需调用提取器 | 模型 `unknown`。独立只读会话完成提取并返回合成 PDF 的文本 | 新增工具、会话恢复和进程残留的对照为 `unknown` |
+| Claude Code 2.1.332 | 通过既有 Bash 按需调用提取器 | `minimax-cn/MiniMax-M3.1-Flash[1m]` 的工具结果和最终答复均有合成 PDF 的预期文本 | 模型输入及恢复负载的对照为 `unknown` |
+| Kimi Code 2.7.2 | 通过既有 `Read` 和 `Bash` 按需使用同一提取器 | 模型 `unknown`。真实 CLI 使用两种工具完成提取 | 原生回环夹具的默认与恢复工具定义相同。实际模型 Token 为 `unknown` |
+| Antigravity CLI 1.5.18 | 从项目目录使用原生 `read_file` | `agy --sandbox --mode plan` 使用 `read_file` 返回合成 PDF 的唯一标记，项目文件保持原样。模型 `unknown` | 原生权限和负载的完整对照为 `unknown` |
+
+Codex、Claude Code 和 Kimi Code 的交接在 `projectPath` 运行返回的 `argv`，并传入取得计划中的相对 PDF 路径。Pi 启动返回的专用会话，再让 `lounge_pdf_text` 读取该路径。Antigravity 使用原生会话读取同一路径，直接验证使用 `--sandbox --mode plan --print`。完成原生操作后按任务身份释放交接。
+
+开发验证记录位于 `.scratch/agent-lounge-v1/evidence/V1-06/`，包含 `native-extractor-preflight/` 与 `checkpoint-install-native.json`。Pi 和 Kimi Code 的既有证据及复验方式见下文。
 
 ## 在 Pi 中使用
 

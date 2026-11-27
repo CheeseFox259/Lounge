@@ -24,8 +24,8 @@ from lounge.result import LoungeError
 EXPLICIT_FILES = {
     "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
     "templates/knowledge/README.md", "templates/repos/README.md",
-    "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md",
-    "capabilities/pdf-text/README.md", "capabilities/pdf-text/extract.mjs",
+    "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
+    "capabilities/pdf-text/README.md", "capabilities/pdf-text/capability.json", "capabilities/pdf-text/extract.mjs",
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",
     "harnesses/antigravity/plugin.json", "harnesses/antigravity/LICENSE",
     "presets/minimal-coding.json", "presets/reviewer.json",

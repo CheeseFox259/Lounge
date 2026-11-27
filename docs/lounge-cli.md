@@ -37,7 +37,9 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
 - `lounge project grant demo --harness kimi --operation read --operation write --operation shell` 单独审批本机设备范围。用 `lounge door scope task-1 --project demo --harness kimi --role daily-coding --operation read --operation write --operation shell` 单独审批本次任务。两个命令均需按各自的摘要应用。
 - `lounge door launch kimi --project demo --task task-1 --preset daily-coding` 从已登记的项目根打开原生会话。管理入口核对项目、设备、任务和角色的权限交集。当前项目启动适配接受 `read`、`write`、`shell` 均获准的任务。默认以交互方式使用原生 CLI。指定 `--prompt` 可运行一轮非交互任务，搭配 `--json` 返回原生进程输出。该模式会把明确登记的指导入口加到请求中。
-- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。Antigravity 需要已验证的原生 Project 绑定。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- `lounge door launch antigravity --project demo --task task-1 --preset daily-coding --plan-session` 从登记目录打开 Antigravity CLI 的原生 sandboxed plan 模式。回执记录 `plan-session`，原生权限强制力为 unknown。需要编辑、使用 Shell 或继续既有原生 Project 的任务须另选入口并检查其原生权限。
+- Codex 的单轮 `--prompt` 可以显式加 `--clean-session`，跳过 Codex 用户配置并关闭会话持久化，仍使用原生认证和 `workspace-write` 沙箱。回执的 `configuration` 字段记录选用的模式。后续需要继续原生会话时，使用默认启动方式。
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
 - `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
@@ -67,6 +69,21 @@ lounge maintain preview perfect-pi/implementation-workflow \
 `maintain contrast perfect-pi/model-habits` 审阅并按摘要执行固定 Perfect Pi 扩展的 Pi 模型对照。受控模型提供方保持本机认证与真实提供方独立。它比较同一原生任务实际发送给匹配模型和对照模型的提示。Workbench 的验收只覆盖受控原生任务。用旧版 `tools/workbench-skill.sh use --model PROVIDER/MODEL` 可显式打开单资源 Pi 交互会话。
 
 验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
+
+## 按需 Capability
+
+`lounge capability search pdf` 和 `lounge capability show pdf-text` 查看目录、来源、资源摘要、适用 Harness 和取得方式。低频能力延迟到显式查找或取得时读取。
+
+1. 用 `lounge capability install pdf-text` 预览，再用 `--apply DIGEST` 在 Local State 准备固定版本。相关依赖继续由其原安装工具维护。
+2. 用 `lounge capability use pdf-text --harness antigravity --task task-1 --input reports/sample.pdf` 预览并应用取得计划。任务须已有匹配的目录和操作授权。每个 `--input` 应为项目内的相对路径，文件字节和权限模式进入审批。可执行交接还要求任务有 `shell` 权限，并显式传入 `--allow-script`。写入策略须有 `write` 权限，并为每个输出传入 `--output`，绑定项目内现有目录中的新文件路径。
+3. 使用批准结果中的 `projectPath`、`inputs`、`outputs`、`resource` 和 `argv` 在原生会话完成工作。`argv` 为原生命令的固定前缀，PDF 提取器还接收计划选定的相对路径。进程启动和实际权限仍由调用方和原生 Harness 控制。实际写入由工具保护目标文件。各 PDF 路径的用法与证据见 [PDF 文本提取](../capabilities/pdf-text/README.md)。
+4. 工作结束后用 `lounge capability release pdf-text --harness antigravity --task task-1` 预览并应用回退到精简环境。另开的原生会话需要退出；若要用干净历史继续工作，请开启普通会话。既有会话保留自己的历史。
+
+`lounge status --capability pdf-text --task task-1 --harness antigravity` 分别显示注册来源、准备回执、取得记录和本机可用性。缺少原生观测时，模型可见性、激活和调用为 `unknown`。已记录的取得是审批与交接事实。
+
+用 `lounge capability validate DEFINITION` 校验自定义定义，再用 `lounge capability add DEFINITION` 审阅和登记。定义使用 JSON `schemaVersion: 1`。身份为 `namespace/name`，名称在目录中唯一，`agent-lounge/` 由 Product 所有。自定义 `resources` 条目包含 `root`、`path`、`sha256`。`home` 根使用 Home 相对路径，`external` 根使用固定的绝对路径。选择 `native` 或 `on-demand-read`、`command: null`、`args: []` 和 `operations: ["read"]`，即可给相应 Harness 交接独立维护的指令文档。完整字段可参考 [内置定义](../capabilities/pdf-text/capability.json)。依赖声明支持 `command:` 与 `python-module:`，本机预检检查声明依赖是否可找到。
+
+用 `lounge capability update ID --from DEFINITION` 审阅相同身份的新定义和资源摘要。`lounge capability repair ID` 核对并准备登记的固定版本。先释放相关取得记录，再应用 `lounge capability remove ID` 移除 Home 登记和本机回执。内置定义随 Product 维护。外部文件仍归声明的资源所有者。
 
 ## 共同对象
 

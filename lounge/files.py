@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -85,17 +86,36 @@ class File:
         return {"sha256": digest(self.content), "mode": self.mode}
 
 
-def inspect_file(path: Path) -> File | None:
+@contextmanager
+def regular_file(path: Path):
     if path.resolve() != path:
         raise LoungeError(4, f"Symbolic link in managed path {path}")
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            metadata = os.fstat(stream.fileno())
-            if not stat.S_ISREG(metadata.st_mode):
-                raise LoungeError(4, f"Expected a regular file at {path}")
-            return File(stream.read(), stat.S_IMODE(metadata.st_mode))
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return None
+        yield None
+        return
+    with os.fdopen(descriptor, "rb") as stream:
+        mode = os.fstat(stream.fileno()).st_mode
+        if not stat.S_ISREG(mode):
+            raise LoungeError(4, f"Expected a regular file at {path}")
+        yield stream, stat.S_IMODE(mode)
+
+
+def inspect_file(path: Path) -> File | None:
+    with regular_file(path) as opened:
+        if opened is None:
+            return None
+        stream, mode = opened
+        return File(stream.read(), mode)
+
+
+def digest_file(path: Path) -> dict | None:
+    with regular_file(path) as opened:
+        if opened is None:
+            return None
+        stream, mode = opened
+        return {"sha256": hashlib.file_digest(stream, "sha256").hexdigest(), "mode": mode}
 
 
 def sync_directory(directory: Path) -> None:
