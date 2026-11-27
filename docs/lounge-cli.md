@@ -48,6 +48,27 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
+## 独立 Reviewer
+
+为登记的 Git 工作树审批当前设备的 `read` 授权，再审批 `reviewer` 任务范围。每条预览命令返回各自的审批摘要。
+
+```sh
+lounge project grant demo --harness claude --operation read
+lounge door scope review-1 --project demo --harness claude --role reviewer --operation read
+```
+
+获得本次独立审查的授权后运行以下命令。`--base` 解析到固定 Git 提交。重复 `--file` 选择代码范围，项目登记的指导会自动纳入，也可用 `--guidance` 指定额外文件。请仅选择可提交给所选模型提供方的内容。
+
+```sh
+lounge door review claude --project demo --task review-1 --base HEAD \
+  --file src/config.py --goal 'Review the configuration change for regressions.' --authorized --json
+```
+
+- Codex、Claude Code、Pi 和 Kimi Code 可运行独立 Reviewer。Antigravity 需显式传入 `--fallback claude`、`--fallback codex`、`--fallback pi` 或 `--fallback kimi`，并为申请与实际运行的两个 Harness 各审批设备读取授权。任务范围绑定到命令中的申请 Harness。结果记录两者。
+- Reviewer 的模型只能获得冻结的文本范围。Pi 暴露范围内的读取和检索工具，其余独立路径直接在请求里提供选定的内容。macOS 文件系统策略拒绝进程及其子进程写入临时目录之外，也禁止直接访问真实项目文件。运行时配置关闭委派和自动加载的工具资源。审查准则和完成标准属于角色说明。
+- 输出按严重度排列，并给出文件、版本侧、行号、原文证据、影响、未运行检查及不确定项。`lounge status --task review-1 --effective` 读取环境回执。回执保留 Preset 修订、固定基线和范围摘要。审查正文与源文件内容只出现在本次运行中。
+- 自定义只读 Preset 使用 `--preset namespace/name --revision DIGEST`。先保存修订并对实际运行的 Harness 执行 `preset install`，再用完整 identity 审批任务角色。该路由允许 `code.read` 和 `code.search`，不加载额外资源，不委派。`preset release review-1` 释放任务环境，`preset restore review-1` 核对原修订、项目和授权。应用恢复后，再提供文件范围和本次授权启动新的独立审查。
+
 ## 多资源 Workbench
 
 `lounge maintain inventory` 列出资源与兼容组 ID。`maintain preview` 可审阅一个资源或整个组，用 `--also ID` 加入其它资源或组。传入本地 Matt Git 对象库和完整目标提交。Perfect Pi 对象库默认是 `~/perfect-pi`，可用 `--perfect-pi-repo` 指定。缺少 Git 对象时输出 `INVESTIGATION_FAILED`，对象内容相同则输出 `NO_CHANGES`。需要复查历史上的 Perfect Pi 派生版本时，显式指定 `--perfect-pi-ref COMMIT`。

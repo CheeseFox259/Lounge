@@ -29,7 +29,7 @@ FIELDS = {
 PRESET_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
-ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding"}, "claude": {"native-coding"},
+ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", "native-project-sandbox"}, "claude": {"native-coding"},
             "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
 DAILY_SKILLS = {
     "implement": ("SKILL.md",),
