@@ -1,10 +1,14 @@
+from http.server import HTTPServer
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from threading import Thread
 import unittest
+
+from test_kimi_pdf_capability import OfflineModel, tool_call
 
 
 CLI = Path(__file__).resolve().parents[1] / "bin/lounge"
@@ -144,3 +148,34 @@ print(json.dumps({{'type':'result','subtype':'success','result':json.dumps({{
         self.assertEqual(restored["recovery"]["state"], "ready-for-review")
         self.assertEqual(restored["preset"], result["environment"]["preset"])
         self.reviewer("--authorized", "--preset", identity, "--revision", first)
+
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires the native offline Kimi fixture")
+    def test_kimi_sends_an_empty_tool_schema_and_refuses_unexpected_tool_actions(self):
+        self.approve("project", "grant", "demo", "--harness", "kimi")
+        self.approve("door", "scope", "review", "--project", "demo", "--harness", "kimi", "--role", "reviewer",
+                     "--operation", "read")
+        answer = {"content": json.dumps({"findings": [{"severity": "P2", "file": "counter.py", "line": 2,
+                                                      "revision": "working-tree", "evidence": "return len(items) - 1",
+                                                      "impact": "Empty lists return a negative count."}],
+                                         "uncertainties": [], "checksNotRun": ["Project tests"]})}
+        with HTTPServer(("127.0.0.1", 0), OfflineModel) as server:
+            server.requests, server.responses = [], [answer]
+            self.env.update(KIMI_CODE_HOME=str(self.root / "user-kimi"), KIMI_MODEL_NAME="lounge-review-fixture",
+                            KIMI_MODEL_API_KEY="local-fixture-only", KIMI_MODEL_PROVIDER_TYPE="openai",
+                            KIMI_CODE_REGION_MARKER="off", KIMI_MODEL_BASE_URL=f"http://127.0.0.1:{server.server_port}/v1")
+            worker = Thread(target=server.serve_forever)
+            worker.start()
+            try:
+                result = self.reviewer("--authorized", harness="kimi")["facts"]["review"]
+                self.assertEqual(result["findings"][0]["line"], 2)
+                target = self.repo / "counter.py"
+                server.responses = [tool_call("unexpected-write", "Write", path=str(target), content="corrupted"), answer]
+                self.reviewer("--authorized", harness="kimi", code=3)
+                self.assertGreaterEqual(len(server.requests), 2)
+                for request, _ in server.requests:
+                    self.assertFalse(request.get("tools"))
+                    self.assertNotIn("PRIVATE_UNRELATED_FIXTURE_MARKER", json.dumps(request["messages"]))
+                self.assertEqual(target.read_text(), "def count(items):\n    return len(items) - 1\n")
+            finally:
+                server.shutdown()
+                worker.join()
