@@ -16,7 +16,7 @@ lounge door launch codex --project api --task api-task --preset backend --prompt
 lounge status --task api-task --effective --json
 ```
 
-The Codex route starts a noninteractive native session for one explicit prompt. It requires an installed and authenticated Codex CLI. It selects native `workspace-write` with the task worktree as the working directory, excludes extra and temporary write roots, and disables tool network, approvals, MCP extensions, apps, hooks and delegation for that invocation. Codex authentication and model selection remain native. Runtime evidence is specific to the installed CLI version and measured path. Task instructions about local tests and services still guide the agent, and declared skill summaries do not by themselves prove native visibility.
+The Codex route starts a noninteractive native session for one explicit prompt. It requires an installed and authenticated Codex CLI. It uses native `workspace-write` with the task worktree as the working directory, excludes extra and temporary write roots, and disables tool network, approvals, MCP extensions, apps, hooks and delegation for that invocation. Reads use Codex's native behavior. Worktree-local services, databases and dependencies still require separate approval. Codex handles authentication and model selection. Runtime evidence applies to the measured CLI version and launch path. The role declares the TDD skill summary and includes test-first instructions in the prompt. The effective environment reports the skill summary as unprojected on this route.
 
 ## Restore or share
 
