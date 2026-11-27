@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/daily-coding",
+  "name": "Daily Coding",
+  "version": "1.0.0",
+  "purpose": "Deliver a scoped development change with project checks and a focused review.",
+  "capabilities": ["code.read", "code.search", "code.edit", "shell"],
+  "customizations": [],
+  "skillSummaries": ["implement", "tdd", "code-review", "diagnosing-bugs"],
+  "modelPreference": null,
+  "compatibility": {"pi": ">=1.6.0"},
+  "deviceRequirements": [],
+  "scope": {"write": "native-project-grants", "delegation": "explicit-authorization"},
+  "adapters": {"pi": "wardrobe", "codex": "native-coding", "claude": "native-coding", "kimi": "native-coding", "antigravity": "native-plan"},
+  "role": {
+    "instructions": [
+      "Follow the project guidance and the agreed task boundary.",
+      "Use the smallest implementation and verification loop that proves the change.",
+      "Acquire document and research capabilities only when the task requires them."
+    ],
+    "inputs": ["Task brief", "Registered project and worktree", "Project checks and acceptance criteria"],
+    "output": "Report the implemented change, focused review findings, and verification evidence.",
+    "completion": "Exercise the affected user path, run project checks, and identify any unresolved failure."
+  }
+}

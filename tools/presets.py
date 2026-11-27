@@ -8,12 +8,16 @@ import re
 import sys
 import tempfile
 
-from skill_resources import read_json, require
-from preset_bindings import binding_report
+if __package__:
+    from .skill_resources import read_json, require
+    from .preset_bindings import binding_report
+else:
+    from skill_resources import read_json, require
+    from preset_bindings import binding_report
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILT_INS = {name: ROOT / "presets" / f"{name}.json" for name in ("minimal-coding", "reviewer")}
+BUILT_INS = {path.stem: path for path in (ROOT / "presets").glob("*.json")}
 PI_ADAPTER = "preset-tool-scope.ts"
 PI_TEMPLATE = re.compile(r"/\* Preset environment \*/ \{.*?\n  \}", re.DOTALL)
 PI_TOOLS = {"code.read": ("read",), "code.search": ("grep", "find", "ls"),
@@ -24,6 +28,9 @@ FIELDS = {
 }
 PRESET_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
+OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
+ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding"}, "claude": {"native-coding"},
+            "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
 
 
 def document_digest(value: dict) -> str:
@@ -40,9 +47,9 @@ def ordered_names(values) -> bool:
 
 
 def definition(value: dict) -> dict:
-    require(isinstance(value, dict) and FIELDS <= value.keys() <= FIELDS | {"derivedFrom", "skillSummaries"},
+    require(isinstance(value, dict) and FIELDS <= value.keys() <= FIELDS | OPTIONAL_FIELDS,
             "unknown or missing Preset fields")
-    require(value["schemaVersion"] == 1, "unsupported Preset schema")
+    require(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1, "unsupported Preset schema")
     require(text(value["id"]) and PRESET_ID.fullmatch(value["id"]), "expected a namespace/name Preset identity")
     require(text(value["version"]) and VERSION.fullmatch(value["version"]), "expected a three-part Preset version")
     require(text(value["name"]) and text(value["purpose"]), "name and purpose are required")
@@ -51,6 +58,13 @@ def definition(value: dict) -> dict:
     require(ordered_names(value["customizations"]), "invalid Customization list")
     require("skillSummaries" not in value or ordered_names(value["skillSummaries"]),
             "invalid skill summary allowlist")
+    for field in ("extensions", "toolboxCapabilities", "compatibilityGroups"):
+        values = value.get(field, [])
+        require(ordered_names(values) and all(PRESET_ID.fullmatch(item) for item in values), f"invalid {field} list")
+    adapters = value.get("adapters", {})
+    require(isinstance(adapters, dict) and adapters.keys() <= ADAPTERS.keys()
+            and all(isinstance(strategy, str) and strategy in ADAPTERS[harness]
+                    for harness, strategy in adapters.items()), "invalid Preset adapters")
     require(value["modelPreference"] is None or text(value["modelPreference"]), "invalid model preference")
     compatibility = value["compatibility"]
     require(isinstance(compatibility, dict) and compatibility.keys() == {"pi"}
@@ -91,14 +105,28 @@ def write_json(path: Path, data: dict) -> None:
         document.write("\n")
 
 
+def blank(identity: str, name: str) -> dict:
+    value = {
+        "schemaVersion": 1, "id": identity, "name": name, "version": "1.0.0",
+        "purpose": "Describe the purpose of this Preset.", "capabilities": [], "customizations": [],
+        "skillSummaries": [], "modelPreference": None, "compatibility": {"pi": ">=1.6.0"},
+        "deviceRequirements": [], "scope": {"write": "none", "delegation": "none"},
+        "role": {"instructions": [], "inputs": [], "output": "Define the expected result.",
+                 "completion": "Define the completion standard."},
+    }
+    return definition(value)
+
+
+def derived(value: dict, identity: str, name: str | None) -> dict:
+    require(identity != value["id"], "copying a Preset requires a new identity")
+    source = {"id": value["id"], "digest": document_digest(value), "capabilities": value["capabilities"]}
+    return definition({**value, "id": identity, "name": name or value["name"], "version": "1.0.0", "derivedFrom": source})
+
+
 def draft(args: argparse.Namespace) -> dict:
     if args.source == "blank":
         require(args.identity and args.name, "provide --id and --name for a blank draft")
-        value = definition(read_json(BUILT_INS["reviewer"]))
-        value.update(id=args.identity, name=args.name, purpose="Describe the purpose of this Preset.",
-                     capabilities=[], role={"instructions": [], "inputs": [],
-                                            "output": "Define the expected result.",
-                                            "completion": "Define the completion standard."})
+        value = blank(args.identity, args.name)
     else:
         source = definition(read_json(BUILT_INS.get(args.source, Path(args.source))))
         value = {**source, "derivedFrom": {"id": source["id"], "digest": document_digest(source),
@@ -146,18 +174,10 @@ def review(value: dict) -> dict:
     return pi_review(value)[0]
 
 
-def prepare_pi(value: dict, destination: Path, approved: str, *, allow_degraded: bool = False,
-               wardrobe_bindings: Path | None = None) -> dict:
+def pi_package(value: dict) -> tuple[dict, dict]:
     report, adapter_bytes = pi_review(value)
-    require(approved == report["digest"], "Preset changed since review")
     require(report["tools"], "select at least one Capability before preparing a Pi Preset")
     require(not value["customizations"], "explicit Customization resolution is required before Pi import")
-    bindings = binding_report(value, "pi", wardrobe_bindings)
-    require(not any(item["required"] and item["state"] == "unsupported" for item in bindings),
-            "Pi cannot enforce a required device declaration without a supported kind")
-    require(allow_degraded or all(item["required"] for item in bindings),
-            "review optional device bindings and pass --allow-degraded to accept their possible absence")
-    require(not destination.exists() and not destination.is_symlink(), "package directory already exists")
     role = value["role"]
     preset = {key: value[key] for key in ("schemaVersion", "id", "name", "version", "compatibility")}
     preset.update(packages={"self": {"source": "."}}, resources=[
@@ -174,13 +194,28 @@ def prepare_pi(value: dict, destination: Path, approved: str, *, allow_degraded:
                        for item in value["deviceRequirements"] if item.get("kind") == "command"]
     if native_bindings:
         manifest["wardrobe"]["deviceBindings"] = native_bindings
+    package = {"profile.json": value, "preset.json": preset, "package.json": manifest, PI_ADAPTER: adapter_bytes}
+    return report, package
+
+
+def prepare_pi(value: dict, destination: Path, approved: str, *, allow_degraded: bool = False,
+               wardrobe_bindings: Path | None = None) -> dict:
+    report, package = pi_package(value)
+    require(approved == report["digest"], "Preset changed since review")
+    bindings = binding_report(value, "pi", wardrobe_bindings)
+    require(not any(item["required"] and item["state"] == "unsupported" for item in bindings),
+            "Pi cannot enforce a required device declaration without a supported kind")
+    require(allow_degraded or all(item["required"] for item in bindings),
+            "review optional device bindings and pass --allow-degraded to accept their possible absence")
+    require(not destination.exists() and not destination.is_symlink(), "package directory already exists")
     with tempfile.TemporaryDirectory(prefix=".preset-", dir=destination.parent) as temporary:
         stage = Path(temporary) / "package"
         stage.mkdir()
-        write_json(stage / "profile.json", value)
-        write_json(stage / "preset.json", preset)
-        write_json(stage / "package.json", manifest)
-        (stage / PI_ADAPTER).write_bytes(adapter_bytes)
+        for name, content in package.items():
+            if isinstance(content, bytes):
+                (stage / name).write_bytes(content)
+            else:
+                write_json(stage / name, content)
         stage.rename(destination)
     return {"status": "PREPARED", "packageDirectory": str(destination), "digest": report["digest"],
             "nativeStart": "blocked" if any(item["required"] and item["state"] != "available" for item in bindings)
