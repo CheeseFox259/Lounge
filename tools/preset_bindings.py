@@ -5,7 +5,10 @@ import os
 from pathlib import Path
 import stat
 
-from skill_resources import require
+if __package__:
+    from .skill_resources import require
+else:
+    from skill_resources import require
 
 
 MAX_BINDING_STORE = 1024 * 1024
