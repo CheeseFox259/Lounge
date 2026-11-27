@@ -231,7 +231,9 @@ class CapabilityLifecycleTest(unittest.TestCase):
         use = ("capability", "use", "docx", "--harness", "codex", "--task", "example-task", "--allow-script")
         self.lounge(*use, code=2)
         self.lounge(*use, "--input", original.name, "--input", unrelated.name, code=2)
-        read = self.approve(*use, "--input", original.name)["acquisition"]["argv"]
+        acquisition = self.approve(*use, "--input", original.name)["acquisition"]
+        self.assertNotIn("adapterArgv", acquisition)
+        read = acquisition["argv"]
         self.assertIn("invoke", read)
 
         def invoke(argv, *args, code=0):

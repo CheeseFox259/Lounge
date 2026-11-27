@@ -35,6 +35,11 @@ def read_receipt(layout, task: str, *, optional=False) -> tuple[str, File | None
         raise LoungeError(4, f"Invalid Environment Receipt at {path}: {error}") from error
     if value["taskId"] != task:
         raise LoungeError(4, "Environment Receipt does not match the requested task")
+    acquired = value["capabilities"]
+    if isinstance(acquired, list):
+        for entry in acquired:
+            if isinstance(entry, dict) and entry.get("id") in (capabilities.DOCX, capabilities.XLSX) and entry.get("invocationGuard"):
+                entry.pop("adapterArgv", None)
     return name, file, value
 
 
@@ -78,8 +83,8 @@ def selected_capabilities(layout, names, task, harness, project, allowed):
             raise LoungeError(3, f"Acquire {identity} through Toolbox for this task before selecting the Preset")
         if not set(current["operations"]) <= allowed:
             raise LoungeError(3, f"Capability {identity} exceeds the selected Preset's permissions")
-        acquisition, guards = capabilities.acquire(layout, definition, task, harness, current["scriptAuthorized"],
-                                                   current["inputs"], current["outputs"])
+        acquisition, guards, _ = capabilities.acquire(layout, definition, task, harness, current["scriptAuthorized"],
+                                                      current["inputs"], current["outputs"])
         if acquisition != current:
             raise LoungeError(4, f"Capability {identity} has route or dependency drift")
         conditions.extend([*sources, *capabilities.source_conditions(layout, definition), *guards,

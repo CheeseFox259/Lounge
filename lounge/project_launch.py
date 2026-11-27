@@ -109,7 +109,7 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             from . import research
             if not prompt or not prompt.strip():
                 raise LoungeError(3, "Researcher requires a research question in --prompt")
-            research_documents = research.evidence(root, selected["capabilities"], conditions)
+            research_documents = research.evidence(layout, root, selected["capabilities"], conditions)
         elif prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}

@@ -248,6 +248,8 @@ def receipt(layout: Layout, identity: str) -> tuple[str, File | None, dict]:
             identifier(task, code=4)
             if not isinstance(acquisition, dict) or acquisition.get("task") != task or acquisition.get("id") != identity:
                 raise LoungeError(4, "Invalid Capability acquisition receipt")
+            if identity in (DOCX, XLSX) and acquisition.get("invocationGuard"):
+                acquisition.pop("adapterArgv", None)
     return name, file, data
 
 
@@ -352,8 +354,16 @@ def document_conditions(project: Project, inputs: list[str], outputs: list[str])
     return conditions
 
 
+def adapter_arguments(path: Path, route: dict, dependencies: list[dict]) -> list[str] | None:
+    command = route["command"]
+    if command is None:
+        return None
+    executable = next(item["expected"]["location"] for item in dependencies if item["name"] == f"command:{command}")
+    return [executable, *(str(path) if argument == "{resource}" else argument for argument in route["args"])]
+
+
 def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: bool,
-            inputs: list[str], outputs: list[str]) -> tuple[dict, list[dict]]:
+            inputs: list[str], outputs: list[str]) -> tuple[dict, list[dict], list[str] | None]:
     project, allowed, conditions = task_context(layout, task, harness)
     route, dependencies = choose_route(value, harness, allowed, allow_script, bool(outputs))
     path, source_state = resource_state(layout, value["resources"][route["resource"]])
@@ -364,15 +374,11 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
     if identity == XLSX and (len(inputs) != 1 or Path(inputs[0]).suffix.lower() != ".xlsx"):
         raise LoungeError(2, "XLSX requires exactly one .xlsx input")
     documents = document_conditions(project, inputs, outputs)
-    command = route["command"]
-    argv = None
-    if command:
-        executable = next(item["expected"]["location"] for item in dependencies if item["name"] == f"command:{command}")
-        argv = [executable, *(str(path) if argument == "{resource}" else argument for argument in route["args"])]
+    argv = adapter_arguments(path, route, dependencies)
     acquisition = {"id": identity, "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
                    "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
                    "inputs": inputs, "outputs": outputs, "scriptAuthorized": argv is not None, "nativeState": "unknown"}
-    if command and not identity.startswith("agent-lounge/"):
+    if argv and not identity.startswith("agent-lounge/"):
         acquisition["executionPolicy"] = "manual-external"
     if identity in (DOCX, XLSX):
         scope_path = access.local_path(layout, "tasks", task)
@@ -381,11 +387,11 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
         operation = "write" if outputs else "read"
         approval = digest(payload({"definition": value, "resource": source_state, "scope": scope_conditions,
                                    "documents": documents, "dependencies": dependencies}))
-        acquisition.update(adapterArgv=argv, invocationGuard=approval,
+        acquisition.update(invocationGuard=approval,
                            argv=[str(checked_path(layout.product, "bin/lounge")), "--home", str(layout.home), "--json",
                                  *(["--source"] if layout.source else []), "capability", "invoke", identity,
                                  "--task", task, "--harness", harness, "--operation", operation, "--approval", approval])
-    return acquisition, [*conditions, *documents, *dependencies]
+    return acquisition, [*conditions, *documents, *dependencies], argv
 
 
 def invoke_document(layout: Layout, name: str, task: str, harness: str, operation: str, approval: str, *,
@@ -418,15 +424,14 @@ def invoke_document(layout: Layout, name: str, task: str, harness: str, operatio
         if identity == XLSX and (paragraphs or (sheet is None) != (cells is None) or (sum_cells and sheet is None)):
             raise LoungeError(2, "XLSX accepts --sheet and --range together, with optional --sum")
         inputs, outputs = current["inputs"], current["outputs"]
-        approved, conditions = acquire(layout, value, task, harness, current["scriptAuthorized"], inputs, outputs)
-        if approved != current:
+        approved, conditions, arguments = acquire(layout, value, task, harness, current["scriptAuthorized"], inputs, outputs)
+        if approved != current or arguments is None:
             raise LoungeError(4, f"The approved {title} files, task, or dependencies changed. Review a new handoff.")
         operations.check_preconditions([*sources, *source_conditions(layout, value), *conditions])
         root = Path(approved["projectPath"])
         expected = {condition["path"]: condition["expected"] for condition in conditions
                     if condition["kind"] in {"absolute-file", "project-directory"}}
         context = {"root": expected[str(root)]}
-        arguments = list(approved["adapterArgv"])
         if inputs:
             context["input"] = expected[str(root / inputs[0])]
         if identity == DOCX:
@@ -540,7 +545,7 @@ def use_or_release(layout: Layout, action: str, name: str, task: str, harness: s
         if data["definitionDigest"] != digest(payload(value)):
             raise LoungeError(3, "Prepare this exact Capability revision with lounge capability install")
         conditions.extend(source_conditions(layout, value))
-        requested, guard = acquire(layout, value, task, harness, allow_script, inputs, outputs)
+        requested, guard, _ = acquire(layout, value, task, harness, allow_script, inputs, outputs)
         if acquisition is not None and acquisition != requested:
             raise LoungeError(3, "Release the previous Capability acquisition before changing its route")
         acquisition = requested

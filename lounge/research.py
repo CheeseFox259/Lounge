@@ -7,8 +7,9 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
+from . import capabilities
 from .contracts import sha256
-from .files import File, checked_path, digest_file, json_object, regular_file
+from .files import File, checked_path, digest, digest_file, json_object, payload, regular_file
 from .result import LoungeError, Result
 from .reviewer_native import SANDBOX, run_native_analysis
 
@@ -75,8 +76,7 @@ def execute(argv: list[str], directory: Path, root: Path, name: str) -> str:
     return result.stdout.decode("utf-8")
 
 
-def extract(entry: dict, directory: Path, root: Path, name: str) -> dict[str, str]:
-    identity, argv = entry["id"], entry.get("adapterArgv", entry["argv"])
+def extract(identity: str, argv: list[str], directory: Path, root: Path, name: str) -> dict[str, str]:
     if identity == "agent-lounge/pdf-text":
         pages = execute([*argv, f"./{name}"], directory, root, name).split("\f")
         return {f"page {number}": text(page) for number, page in enumerate(pages, 1) if text(page)}
@@ -132,16 +132,24 @@ def source_records(content: bytes, documents: dict) -> dict:
     return indexed
 
 
-def evidence(root: Path, acquired: list[dict], conditions: list[dict]) -> dict:
+def evidence(layout, root: Path, acquired: list[dict], conditions: list[dict]) -> dict:
+    catalog = capabilities.catalog(layout, {})
     expected = {entry["path"]: entry["expected"] for entry in conditions if entry["kind"] == "absolute-file"}
     documents = {}
     register = None
     size = 0
     try:
         for entry in acquired:
+            identity = entry["id"]
+            if identity != ARCHIVE:
+                _, definition, _ = capabilities.select(catalog, identity)
+                _, guards, argv = capabilities.acquire(layout, definition, entry["task"], entry["harness"],
+                                                       entry["scriptAuthorized"], entry["inputs"], entry["outputs"])
+                if argv is None or digest(payload(guards)) != entry["guardDigest"]:
+                    raise LoungeError(4, f"The approved Researcher adapter or inputs changed: {identity}")
             for name in entry["inputs"]:
                 file = snapshot(root, name, expected[str(root / name)])
-                if entry["id"] == ARCHIVE:
+                if identity == ARCHIVE:
                     register = file.content
                     if len(register) > MAX_EVIDENCE:
                         raise LoungeError(3, "Researcher source register exceeds the evidence limit")
@@ -151,7 +159,7 @@ def evidence(root: Path, acquired: list[dict], conditions: list[dict]) -> dict:
                     staged = directory / name
                     staged.parent.mkdir(parents=True, exist_ok=True)
                     staged.write_bytes(file.content)
-                    excerpts = extract(entry, directory, root, name)
+                    excerpts = extract(identity, argv, directory, root, name)
                 size += len(json.dumps(excerpts, ensure_ascii=False).encode())
                 if size > MAX_EVIDENCE:
                     raise LoungeError(3, "Researcher evidence exceeds 96 KiB. Approve smaller documents or excerpts.")
