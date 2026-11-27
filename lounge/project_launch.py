@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from .access import PERMISSIONS, ROLES, permission_facts, safe_grant_project
@@ -97,6 +98,9 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         if prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
+        captured_plan = selected is not None and route["strategy"] == "native-plan" and prompt is not None
+        if captured_plan:
+            pipes["stdout"] = subprocess.PIPE
         if selected is None:
             executable = shutil.which(HARNESSES[harness])
             if executable is None:
@@ -115,12 +119,18 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
         stdout, stderr = process.communicate()
+    native_result, plan_failure = preset_native.plan_result(stdout) if captured_plan else (None, None)
+    if captured_plan and not as_json:
+        sys.stdout.write(stdout)
+        sys.stdout.flush()
     configuration = "plan-session" if plan_session else "clean-session" if clean_session else "native"
     native = {"harness": harness, "project": project.id, "task": task, "role": role, "workingDirectory": project.path,
               "gitRoot": location["gitRoot"], "guidance": guidance, "exitCode": process.returncode,
               "permissionEnforcement": "unknown", "configuration": configuration}
     if as_json:
         native.update(stdout=stdout, stderr=stderr)
+    if native_result is not None:
+        native["nativeResult"] = native_result
     facts = {"nativeLaunch": native}
     if selected is not None:
         native["configuration"] = route["strategy"]
@@ -128,6 +138,10 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             native["nativeConfiguration"] = configuration
         selected["verification"] = {"state": "process-completed" if process.returncode == 0 else "process-failed",
                                     "exitCode": process.returncode}
+        if native_result is not None:
+            selected["verification"]["nativeResult"] = native_result
+        if plan_failure and process.returncode == 0:
+            selected["verification"].update(state="native-result-failed", diagnostic=plan_failure)
         if "Native CLI exit observed" not in selected["evidence"]["mechanical"]:
             selected["evidence"]["mechanical"].append("Native CLI exit observed")
         if route.get("runtimeVersion"):
@@ -146,6 +160,6 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             if current_receipt == receipt_file:
                 write_document(checked_path(layout.state, name), selected)
         facts["environment"] = selected
+    diagnostic = f"Native {harness} process exited with code {process.returncode}" if process.returncode else plan_failure
     return Result(facts, ("nativePermissionEnforcement", "nativeModel", "nativeResourceVisibility"),
-                  diagnostics=(f"Native {harness} process exited with code {process.returncode}",)
-                  if process.returncode else (), code=int(process.returncode != 0))
+                  diagnostics=(diagnostic,) if diagnostic else (), code=int(diagnostic is not None))

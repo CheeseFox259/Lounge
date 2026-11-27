@@ -87,6 +87,8 @@ lounge preset restore daily
 
 Codex、Claude Code 和 Kimi Code 的编码替代路径要求任务同时批准读、写和 Shell。Antigravity 使用原生 `--sandbox --mode plan`，受管选择仅允许读。选择备用路径需要 `--allow-fallback`。回执将原生进程退出、资源准备和实际模型可见性独立记录。原生模型、工具权限和上下文无法确认时标为 `unknown`。`door launch` 将角色契约和已批准的资源交接加入 `--prompt`；在其他 Harness 打开交互会话后，可用 `preset show` 查看角色契约。内置 Reviewer 使用独立只读 `lounge door review`。
 
+带 `--prompt` 的 Antigravity 受管规划会记录原生结果状态。原生结果报告失败或返回空计划时，Door 以失败退出，并保留原生进程退出码供诊断。
+
 Pi 路径可用 `preset install ID --harness pi` 生成不激活的导入包。按 CLI 说明在 Pi 执行 `/wardrobe import …`、检查原生修订，并用 `/wardrobe bind` 绑定所需本机命令。用 `preset use ID --harness pi --task ID --native-revision REVISION` 绑定已批准的原生修订。设置 `LOUNGE_WARDROBE_DIR`、`WARDROBE_NATIVE_AGENT_DIR` 和 `WARDROBE_PI_CLI`，分别指向 Wardrobe manager 目录、Pi 原生 agent 目录以及 Pi 的模块化 CLI 入口。Wardrobe 缺失或版本不兼容时，`--allow-fallback` 可选择直接 Pi 工具和技能投影。直接路径要求无必需的设备绑定。确认工作目录的原生信任和真实模型后启动。直接投影和其他备用路径的恢复重建任务级选择。Wardrobe 路径取得原生会话绑定后，恢复并再次启动会继续准确绑定的会话。
 
 用 `--capability ID` 将已通过 Toolbox 为同一任务取得的合同加入回执，用 `--group DIGEST` 选择 Workbench 已安装的完整验证组合。必须先完成各自的审批，Preset 审批再次检查选中的资源和输入。文件交接、能力激活与调用各自记录。需要单独会话的能力使用 Toolbox 回执里的原生路线。带有未解析的模型偏好、扩展或可选绑定时，先审阅降级再明确传入 `--allow-degraded`。

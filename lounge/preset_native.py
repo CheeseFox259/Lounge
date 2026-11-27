@@ -177,6 +177,29 @@ def role_prompt(value, prompt, environment=None):
                       f"Expected output: {role['output']}", f"Completion: {role['completion']}", *additions, "", prompt])
 
 
+def plan_result(stdout):
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") != "result":
+            continue
+        result = event.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+            continue
+        status = result["status"]
+        response = result.get("response")
+        available = isinstance(response, str) and bool(response.strip())
+        diagnostic = None
+        if status != "SUCCESS":
+            diagnostic = "Antigravity reported an unsuccessful plan result"
+        elif not available:
+            diagnostic = "Antigravity returned an empty plan response"
+        return {"status": status, "responseAvailable": available}, diagnostic
+    return None, None
+
+
 def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None):
     from .project_launch import native_arguments
     strategy = route["strategy"]
