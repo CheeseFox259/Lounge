@@ -78,6 +78,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             _, conditions = preset_sessions.recheck(layout, selected)
             operations.check_preconditions(conditions)
             route = selected["recovery"]["selection"]
+            if plan_session and route["strategy"] == "antigravity-edit":
+                raise LoungeError(3, "The selected Antigravity environment is a native edit task. Select a separate plan task.")
         else:
             if role == "backend" or role not in ROLES:
                 raise LoungeError(3, "Select the task environment with lounge preset use before launching")
@@ -98,8 +100,9 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         if prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
-        captured_plan = selected is not None and route["strategy"] == "native-plan" and prompt is not None
-        if captured_plan:
+        antigravity_strategy = route["strategy"] if selected is not None and harness == "antigravity" else None
+        capture_result = antigravity_strategy in {"native-plan", "antigravity-edit"} and prompt is not None
+        if capture_result:
             pipes["stdout"] = subprocess.PIPE
         if selected is None:
             executable = shutil.which(HARNESSES[harness])
@@ -119,8 +122,11 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
         stdout, stderr = process.communicate()
-    native_result, plan_failure = preset_native.plan_result(stdout) if captured_plan else (None, None)
-    if captured_plan and not as_json:
+    purpose = "edit" if antigravity_strategy == "antigravity-edit" else "plan"
+    native_result, native_failure = preset_native.antigravity_result(stdout, purpose) if capture_result else (None, None)
+    if antigravity_strategy == "antigravity-edit" and native_result is None:
+        native_failure = "Antigravity returned no terminal edit result"
+    if capture_result and not as_json:
         sys.stdout.write(stdout)
         sys.stdout.flush()
     configuration = "plan-session" if plan_session else "clean-session" if clean_session else "native"
@@ -140,8 +146,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                                     "exitCode": process.returncode}
         if native_result is not None:
             selected["verification"]["nativeResult"] = native_result
-        if plan_failure and process.returncode == 0:
-            selected["verification"].update(state="native-result-failed", diagnostic=plan_failure)
+        if native_failure and process.returncode == 0:
+            selected["verification"].update(state="native-result-failed", diagnostic=native_failure)
         if "Native CLI exit observed" not in selected["evidence"]["mechanical"]:
             selected["evidence"]["mechanical"].append("Native CLI exit observed")
         if route.get("runtimeVersion"):
@@ -160,6 +166,6 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             if current_receipt == receipt_file:
                 write_document(checked_path(layout.state, name), selected)
         facts["environment"] = selected
-    diagnostic = f"Native {harness} process exited with code {process.returncode}" if process.returncode else plan_failure
+    diagnostic = f"Native {harness} process exited with code {process.returncode}" if process.returncode else native_failure
     return Result(facts, ("nativePermissionEnforcement", "nativeModel", "nativeResourceVisibility"),
                   diagnostics=(diagnostic,) if diagnostic else (), code=int(diagnostic is not None))

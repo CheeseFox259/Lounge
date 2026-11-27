@@ -197,6 +197,8 @@ def build_parser():
                 if name == "use":
                     parser.add_argument("--task", required=True, help="select a Preset for an approved task scope")
                     parser.add_argument("--allow-fallback", action="store_true", help="review a native alternative")
+                    parser.add_argument("--native-edit", action="store_true",
+                                        help="review a new Antigravity CLI project with native editing")
                     parser.add_argument("--allow-degraded", action="store_true", help="accept unavailable optional resources")
                     parser.add_argument("--capability", action="append", default=[], help="include a task's Toolbox acquisition")
                     parser.add_argument("--group", action="append", default=[], help="include an installed Workbench revision digest")
