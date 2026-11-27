@@ -75,6 +75,9 @@ class PresetLifecycleTest(unittest.TestCase):
                                        home=recipient)["facts"].get("installation"))
         self.assertIsNone(self.command("preset", "default", "--harness", "pi",
                                        home=recipient)["facts"]["default"])
+        self.apply("preset", "remove", identity, "--revision", second)
+        self.command("preset", "show", identity, "--revision", second, code=3)
+        self.assertEqual(self.command("preset", "show", identity)["facts"]["revision"], first)
 
     def test_task_selection_and_restore_pin_the_previous_revision(self):
         executable = self.root / "codex"
@@ -118,6 +121,43 @@ class PresetLifecycleTest(unittest.TestCase):
         self.assertEqual(candidate["operation"]["state"], "completed")
         draft = self.command("preset", "draft", "personal/next-daily")["facts"]["draft"]
         self.assertEqual(draft["derivedFrom"]["digest"], selected["preset"]["revision"])
+        self.apply("preset", "create", "personal/copied-daily", "--from", "daily-coding")
+        copied = self.command("preset", "draft", "personal/copied-daily")["facts"]["draft"]
+        self.assertEqual(copied["derivedFrom"]["digest"], selected["preset"]["revision"])
+
+    def test_minimal_uses_only_the_approved_default_and_repairs_its_exact_revision(self):
+        executable = self.root / "codex"
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        project = self.root / "demo"
+        project.mkdir()
+        operations = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        self.apply("project", "add", "demo", "--path", str(project))
+        self.apply("project", "grant", "demo", "--harness", "codex", *operations)
+        self.apply("door", "scope", "minimal", "--project", "demo", "--harness", "codex",
+                   "--role", "minimal-coding", *operations)
+        prepare = ("minimal-coding", "--harness", "codex")
+        reference = self.apply("preset", "install", *prepare)["installation"]["preset"]
+        revision = ("--revision", reference["revision"])
+        default = ("preset", "default", *prepare, *revision)
+        self.command(*default)
+        self.assertIsNone(self.command("preset", "default", "--harness", "codex")["facts"]["default"])
+        self.assertEqual(self.apply(*default)["default"]["preset"], reference)
+        [installation] = (self.root / "state").rglob("installation.json")
+        installation.write_text("{}")
+        selection = ("preset", "use", "default", "--task", "minimal", "--harness", "codex", "--allow-fallback")
+        self.command(*selection, code=4)
+        self.command("preset", "install", *prepare, code=4)
+        self.command("preset", "repair", *prepare, code=2)
+        self.apply("preset", "repair", *prepare, *revision)
+        selected = self.apply(*selection)["environment"]
+        self.assertEqual(selected["preset"], reference)
+        self.assertEqual(selected["resources"], [])
+        self.assertEqual(selected["capabilities"], [])
+        self.apply("preset", "release", "minimal")
+        restored = self.apply("preset", "restore", "minimal")["environment"]
+        self.assertEqual(restored["preset"], reference)
 
     def test_acquired_toolbox_input_is_pinned_and_handed_to_the_native_task(self):
         executable = self.root / "agy"
@@ -151,3 +191,85 @@ class PresetLifecycleTest(unittest.TestCase):
         self.command(*launch, code=4)
         self.apply("preset", "release", "daily")
         self.command("preset", "restore", "daily", code=4)
+
+    def test_antigravity_native_edit_is_explicit_and_requires_a_current_write_scope(self):
+        executable = self.root / "agy"
+        executable.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$@"\n'
+            'printf \'%s\\n\' \'{"event":"result","result":{"status":"SUCCESS","response":"Ready"}}\'\n'
+        )
+        executable.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        project = self.root / "demo"
+        project.mkdir()
+        operations = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        self.apply("project", "add", "demo", "--path", str(project))
+        self.apply("project", "grant", "demo", "--harness", "antigravity", *operations)
+        scope = ("door", "scope", "daily", "--project", "demo", "--harness", "antigravity", "--role", "daily-coding")
+        self.apply(*scope, "--operation", "read")
+        self.apply("preset", "install", "daily-coding", "--harness", "antigravity")
+        use = ("preset", "use", "daily-coding", "--harness", "antigravity", "--task", "daily", "--allow-fallback")
+        self.command(*use, "--native-edit", code=3)
+        self.apply(*scope, *operations)
+        plan = self.command(*use, "--native-edit")["facts"]["plan"]
+        self.command(*use, "--apply", plan["digest"], code=4)
+        selected = self.command(*use, "--native-edit", "--apply", plan["digest"])["facts"]["environment"]
+        self.assertEqual(selected["permissions"]["operations"], ["read", "shell", "write"])
+        self.assertEqual(selected["permissions"]["enforcement"], "advisory")
+        launch = ("door", "launch", "antigravity", "--project", "demo", "--task", "daily", "--preset", "daily-coding",
+                  "--prompt", "Implement the approved change.")
+        self.command(*launch, "--plan-session", code=3)
+        native = self.command(*launch)["facts"]["nativeLaunch"]
+        self.assertEqual(native["configuration"], "antigravity-edit")
+        self.assertIn("--sandbox\n--mode\naccept-edits\n--new-project\n", native["stdout"])
+        self.assertEqual(native["nativeResult"], {"status": "SUCCESS", "responseAvailable": True})
+        interactive = subprocess.run([str(CLI), "--home", str(self.home), *launch[:-2]],
+                                     cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(interactive.returncode, 0, interactive.stderr)
+        self.assertEqual(interactive.stdout.splitlines()[:4], ["--sandbox", "--mode", "accept-edits", "--new-project"])
+        self.assertNotIn("--output-format", interactive.stdout)
+        self.apply("preset", "release", "daily")
+        restored = self.apply("preset", "restore", "daily")["environment"]
+        self.assertEqual(restored["recovery"]["selection"], selected["recovery"]["selection"])
+        self.apply("project", "revoke", "demo", "--harness", "antigravity")
+        self.command(*launch, code=3)
+
+    def test_antigravity_plan_reports_empty_native_success_as_a_failed_launch(self):
+        executable = self.root / "agy"
+        executable.write_text('#!/bin/sh\ncat "$PLAN_STREAM"\n')
+        executable.chmod(0o700)
+        stream = self.root / "native-plan.jsonl"
+        self.env.update(PATH=f"{self.root}:{self.env['PATH']}", PLAN_STREAM=str(stream))
+        project = self.root / "demo"
+        project.mkdir()
+        self.apply("project", "add", "demo", "--path", str(project))
+        self.apply("project", "grant", "demo", "--harness", "antigravity", "--operation", "read")
+        self.apply("door", "scope", "daily", "--project", "demo", "--harness", "antigravity",
+                   "--role", "daily-coding", "--operation", "read")
+        self.apply("preset", "install", "daily-coding", "--harness", "antigravity")
+        self.apply("preset", "use", "daily-coding", "--harness", "antigravity", "--task", "daily", "--allow-fallback")
+        launch = ("door", "launch", "antigravity", "--project", "demo", "--task", "daily",
+                  "--preset", "daily-coding", "--prompt", "Plan the scoped change.")
+
+        def native_result(status, response):
+            stream.write_text(json.dumps({"event": "init", "init": {}}) + "\n" + json.dumps({
+                "event": "result", "result": {"status": status, "response": response},
+            }) + "\n")
+
+        native_result("SUCCESS", "")
+        failure = self.command(*launch, code=1)
+        self.assertIn("Antigravity returned an empty plan response", failure["diagnostics"])
+        self.assertEqual(failure["facts"]["nativeLaunch"]["exitCode"], 0)
+        self.assertEqual(failure["facts"]["environment"]["verification"]["state"], "native-result-failed")
+        plain = subprocess.run([str(CLI), "--home", str(self.home), *launch], cwd=self.root, env=self.env,
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(plain.returncode, 1, plain.stdout + plain.stderr)
+        self.assertIn("Antigravity returned an empty plan response", plain.stdout + plain.stderr)
+
+        native_result("ERROR", "Native provider failed")
+        self.assertIn("Antigravity reported an unsuccessful plan result", self.command(*launch, code=1)["diagnostics"])
+
+        native_result("SUCCESS", "Read the input, update the normalization, and verify with the focused tests.")
+        success = self.command(*launch)["facts"]
+        self.assertEqual(success["nativeLaunch"]["nativeResult"], {"status": "SUCCESS", "responseAvailable": True})
+        self.assertEqual(success["environment"]["verification"]["state"], "process-completed")

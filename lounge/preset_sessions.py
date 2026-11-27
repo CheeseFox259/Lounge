@@ -138,11 +138,11 @@ def with_workbench_lock(layout, receipt):
 
 
 def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, capability_names, group_names,
-                native_revision):
+                native_revision, native_edit=False):
     from . import preset_native
     scope, project, allowed, conditions = task_scope(layout, task, harness, item)
     installed, installation_conditions = presets.prepared(layout, item, harness)
-    if installed["strategy"] == "native-plan":
+    if installed["strategy"] == "native-plan" and not native_edit:
         allowed &= {"read"}
     acquired, capability_conditions = selected_capabilities(
         layout, [*item.value.get("toolboxCapabilities", []), *capability_names], task, harness, project, allowed,
@@ -150,7 +150,7 @@ def environment(layout, item, *, task, harness, allow_fallback, allow_degraded, 
     groups, group_conditions = selected_groups(layout, group_names, item.value.get("compatibilityGroups", []), harness)
     route, route_conditions, requirements, degradations = preset_native.selection(
         layout, item, harness, installed, allowed, native_revision=native_revision,
-        allow_fallback=allow_fallback, allow_degraded=allow_degraded, groups=groups,
+        allow_fallback=allow_fallback, allow_degraded=allow_degraded, groups=groups, native_edit=native_edit,
     )
     conditions += [item.condition(), *installation_conditions, *capability_conditions, *group_conditions, *route_conditions]
     receipt = environment_receipt({
@@ -184,6 +184,7 @@ def recheck(layout, receipt) -> tuple[dict, list[dict]]:
         allow_degraded=recovery["allowDegraded"], capability_names=[row["id"] for row in receipt["capabilities"]],
         group_names=[row["revision"] for row in receipt["resources"] if row.get("kind") == "compatibility-group"],
         native_revision=recovery["selection"].get("nativeRevision"),
+        native_edit=recovery["selection"]["strategy"] == "antigravity-edit",
     )
     exact = ("project", "permissions", "preset", "resources", "capabilities", "deviceRequirements", "degradations")
     if any(observed[key] != receipt[key] for key in exact) or observed["recovery"]["selection"] != recovery["selection"]:
@@ -215,6 +216,8 @@ def task_selection(layout, args) -> Result:
                "harness": args.harness, "fallback": getattr(args, "allow_fallback", False),
                "degraded": getattr(args, "allow_degraded", False), "capabilities": getattr(args, "capability", []),
                "groups": getattr(args, "group", []), "nativeRevision": getattr(args, "native_revision", None)}
+    if getattr(args, "native_edit", False):
+        request["nativeEdit"] = True
     intent = {"command": f"{args.command} {action}", "task": task, **request}
     operations = home_operations(layout)
     if args.apply:
@@ -251,7 +254,7 @@ def task_selection(layout, args) -> Result:
         selected, checks = environment(
             layout, item, task=task, harness=args.harness, allow_fallback=args.allow_fallback,
             allow_degraded=args.allow_degraded, capability_names=args.capability, group_names=args.group,
-            native_revision=args.native_revision,
+            native_revision=args.native_revision, native_edit=args.native_edit,
         )
         conditions.extend(checks)
     else:

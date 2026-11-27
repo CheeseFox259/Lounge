@@ -119,11 +119,14 @@ def selected_pi_skills(layout, names, groups):
     return skills, conditions
 
 
-def selection(layout, item, harness, prepared, allowed, *, native_revision, allow_fallback, allow_degraded, groups):
+def selection(layout, item, harness, prepared, allowed, *, native_revision, allow_fallback, allow_degraded, groups,
+              native_edit=False):
     value = item.value
     strategy = prepared["strategy"]
     if native_revision and harness != "pi":
         raise LoungeError(2, "--native-revision applies only to Pi Wardrobe")
+    if native_edit and (harness != "antigravity" or strategy != "native-plan"):
+        raise LoungeError(2, "--native-edit requires an Antigravity Preset with a native plan adapter")
     if harness == "pi" and native_revision:
         route, conditions, requirements = pi_wardrobe(layout, native_revision, item, prepared, allowed)
         degradations = []
@@ -163,7 +166,13 @@ def selection(layout, item, harness, prepared, allowed, *, native_revision, allo
             if value.get("skillSummaries"):
                 degradations.append("Declared skill summaries are not injected into the native task")
         elif strategy == "native-plan":
-            degradations.append("Antigravity plans in a sandboxed native session. Completion requiring project edits needs a separate path.")
+            if native_edit:
+                if allowed != access.PERMISSIONS:
+                    raise LoungeError(3, "The Antigravity edit route requires approved read, write, and shell")
+                route.update(strategy="antigravity-edit", arguments=["--sandbox", "--mode", "accept-edits", "--new-project"])
+                degradations.append("Antigravity owns the new native project, permissions, and model-visible resources")
+            else:
+                degradations.append("Antigravity plans in a sandboxed native session. Completion requiring project edits needs a separate path.")
         else:
             raise LoungeError(3, f"No task launch route for {harness}")
     if any(rule["required"] and rule["state"] != "available" for rule in requirements):
@@ -196,6 +205,29 @@ def role_prompt(value, prompt, environment=None):
                       f"Expected output: {role['output']}", f"Completion: {role['completion']}", *additions, "", prompt])
 
 
+def antigravity_result(stdout, purpose):
+    for line in reversed(stdout.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get("event") != "result":
+            continue
+        result = event.get("result")
+        if not isinstance(result, dict) or not isinstance(result.get("status"), str):
+            continue
+        status = result["status"]
+        response = result.get("response")
+        available = isinstance(response, str) and bool(response.strip())
+        diagnostic = None
+        if status != "SUCCESS":
+            diagnostic = f"Antigravity reported an unsuccessful {purpose} result"
+        elif not available:
+            diagnostic = f"Antigravity returned an empty {purpose} response"
+        return {"status": status, "responseAvailable": available}, diagnostic
+    return None, None
+
+
 def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None):
     from .project_launch import native_arguments
     strategy = route["strategy"]
@@ -211,6 +243,11 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
         if prompt is None:
             raise LoungeError(3, "The native project sandbox requires a task prompt")
         return [executable, *route["arguments"], "--", prompt]
+    if strategy == "antigravity-edit":
+        if prompt is None:
+            return [executable, *route["arguments"]]
+        return [executable, *route["arguments"], "--disable-slash-commands", "--output-format", "stream-json",
+                f"--print={prompt}"]
     if strategy == "pi-direct":
         arguments = ["--no-extensions", "--no-skills", "--no-mcp", "--tools", ",".join(route["tools"]),
                      "--extension", route["extension"]]

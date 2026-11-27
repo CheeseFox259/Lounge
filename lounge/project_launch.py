@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from .access import PERMISSIONS, ROLES, permission_facts, safe_grant_project
@@ -77,6 +78,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             _, conditions = preset_sessions.recheck(layout, selected)
             operations.check_preconditions(conditions)
             route = selected["recovery"]["selection"]
+            if plan_session and route["strategy"] == "antigravity-edit":
+                raise LoungeError(3, "The selected Antigravity environment is a native edit task. Select a separate plan task.")
         else:
             if role == "backend" or role not in ROLES:
                 raise LoungeError(3, "Select the task environment with lounge preset use before launching")
@@ -97,6 +100,10 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         if prompt is not None and guidance is not None:
             prompt = f"Read the project guidance at {guidance}.\n\n{prompt}"
         pipes = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE} if as_json else {}
+        antigravity_strategy = route["strategy"] if selected is not None and harness == "antigravity" else None
+        capture_result = antigravity_strategy in {"native-plan", "antigravity-edit"} and prompt is not None
+        if capture_result:
+            pipes["stdout"] = subprocess.PIPE
         if selected is None:
             executable = shutil.which(HARNESSES[harness])
             if executable is None:
@@ -115,12 +122,21 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
     # The child is active once created, so later revocations can proceed while it runs.
     with process:
         stdout, stderr = process.communicate()
+    purpose = "edit" if antigravity_strategy == "antigravity-edit" else "plan"
+    native_result, native_failure = preset_native.antigravity_result(stdout, purpose) if capture_result else (None, None)
+    if capture_result and antigravity_strategy == "antigravity-edit" and native_result is None:
+        native_failure = "Antigravity returned no terminal edit result"
+    if capture_result and not as_json:
+        sys.stdout.write(stdout)
+        sys.stdout.flush()
     configuration = "plan-session" if plan_session else "clean-session" if clean_session else "native"
     native = {"harness": harness, "project": project.id, "task": task, "role": role, "workingDirectory": project.path,
               "gitRoot": location["gitRoot"], "guidance": guidance, "exitCode": process.returncode,
               "permissionEnforcement": "unknown", "configuration": configuration}
     if as_json:
         native.update(stdout=stdout, stderr=stderr)
+    if native_result is not None:
+        native["nativeResult"] = native_result
     facts = {"nativeLaunch": native}
     if selected is not None:
         native["configuration"] = route["strategy"]
@@ -128,6 +144,10 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             native["nativeConfiguration"] = configuration
         selected["verification"] = {"state": "process-completed" if process.returncode == 0 else "process-failed",
                                     "exitCode": process.returncode}
+        if native_result is not None:
+            selected["verification"]["nativeResult"] = native_result
+        if native_failure and process.returncode == 0:
+            selected["verification"].update(state="native-result-failed", diagnostic=native_failure)
         if "Native CLI exit observed" not in selected["evidence"]["mechanical"]:
             selected["evidence"]["mechanical"].append("Native CLI exit observed")
         if route.get("runtimeVersion"):
@@ -146,6 +166,6 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
             if current_receipt == receipt_file:
                 write_document(checked_path(layout.state, name), selected)
         facts["environment"] = selected
+    diagnostic = f"Native {harness} process exited with code {process.returncode}" if process.returncode else native_failure
     return Result(facts, ("nativePermissionEnforcement", "nativeModel", "nativeResourceVisibility"),
-                  diagnostics=(f"Native {harness} process exited with code {process.returncode}",)
-                  if process.returncode else (), code=int(process.returncode != 0))
+                  diagnostics=(diagnostic,) if diagnostic else (), code=int(diagnostic is not None))
