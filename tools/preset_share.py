@@ -231,11 +231,14 @@ def preview_bundle(bundle: dict, harness: str, bindings: list[dict]) -> dict:
     value = bundle["definition"]
     summaries = [{key: resource[key] for key in sorted(RESOURCE_FIELDS)} for resource in bundle["resources"]]
     scripts = [resource for resource in bundle["resources"] if resource["kind"] == "install-script"]
-    adapted = list(value["capabilities"]) if harness == "pi" else []
+    project_sandbox = value.get("adapters", {}).get(harness) == "native-project-sandbox"
+    adapted = list(value["capabilities"]) if harness == "pi" or project_sandbox else []
     missing = [item["id"] for item in bindings if item["required"] and item["state"] != "available"]
     degraded = [item["id"] for item in bindings if not item["required"] and item["state"] != "available"]
     pending = ["Native runtime, permissions and binding verification"]
-    if harness != "pi":
+    if project_sandbox:
+        pending.append("Task-scoped native project sandbox and explicit fallback approval")
+    elif harness != "pi":
         missing.extend([f"{harness} portable Preset adapter", *value["capabilities"]])
     if value["customizations"] and harness == "pi":
         missing.extend(f"Customization activation: {name}" for name in value["customizations"])
