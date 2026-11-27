@@ -30,7 +30,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 
 - `lounge status` 显示安装记录和本机机械事实。`--task ID --effective` 单独读取一条任务的有效环境回执。`--live` 显式探测 Harness 的 CLI 版本。尚无事实的模型、激活或原生权限标为 unknown。
 - `lounge doctor` 验证回执列出的 Product 文件和入口，显示适配器依赖状态与未完成操作。Home 正常编辑不影响 Product 健康。
-- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。`--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。若输入漂移，先检查诊断中列出的目标。安装中断且还没有回执时，用 `--home` 指回原计划的 Home。继续安装需要原归档内容和相同的已选 CLI 依赖，回退只需要本机保存的计划。
+- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。安装和 Home 操作用 `--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。升级和卸载先用 `--rollback` 生成恢复计划，再用 `--rollback --apply RECOVERY_DIGEST` 应用。若输入漂移，先检查诊断中列出的目标。安装中断且还没有回执时，用 `--home` 指回原计划的 Home。继续安装需要原归档内容和相同的已选 CLI 依赖，回退只需要本机保存的计划。
 
 ## 项目和共享知识
 
