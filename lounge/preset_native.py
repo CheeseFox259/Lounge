@@ -1,0 +1,155 @@
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+
+from tools.presets import PI_ADAPTER, PI_TOOLS
+
+from . import access, presets
+from .contracts import HARNESSES, identifier
+from .dependencies import dependency_state
+from .files import checked_path, inspect_file
+from .result import LoungeError
+
+
+def executable_condition(name):
+    command = f"command:{name}"
+    state = dependency_state(command)
+    if state is None:
+        raise LoungeError(3, f"Missing native command {name}")
+    return {"kind": "dependency", "name": command, "expected": state}
+
+
+def pi_wardrobe(layout, native_revision, item, prepared, allowed):
+    identifier(native_revision)
+    node = executable_condition("node")
+    installation = Path(prepared["packageDirectory"])
+    config = {}
+    for flag, name in (("wardrobe-dir", "LOUNGE_WARDROBE_DIR"), ("agent-dir", "WARDROBE_NATIVE_AGENT_DIR"),
+                       ("pi", "WARDROBE_PI_CLI")):
+        value = os.environ.get(name)
+        if not value or not Path(value).is_absolute():
+            raise LoungeError(3, f"Set {name} to the native Pi Wardrobe location before selecting a revision")
+        config[flag] = str(Path(value).resolve())
+    launcher = checked_path(layout.product, "tools/preset-recovery.mjs")
+    adapter = inspect_file(installation / PI_ADAPTER)
+    argv = [node["expected"]["location"], str(launcher), "inspect-profile-pi", native_revision,
+            "--preset", item.value["id"], "--adapter-digest", adapter.state()["sha256"],
+            *(token for key, value in config.items() for token in (f"--{key}", value))]
+    try:
+        inspected = subprocess.run(argv, capture_output=True, text=True, timeout=15)
+        report = json.loads(inspected.stdout or inspected.stderr)
+    except (ValueError, OSError, subprocess.SubprocessError) as error:
+        raise LoungeError(3, f"Pi Wardrobe could not inspect the exact native revision: {error}") from error
+    if inspected.returncode or report.get("status") != "READY":
+        raise LoungeError(3, report.get("diagnostic", "Pi Wardrobe revision is unavailable"))
+    if report.get("revision") != native_revision:
+        raise LoungeError(4, "Pi Wardrobe returned a different revision")
+    expected_tools = [tool for capability in item.value["capabilities"] for tool in PI_TOOLS[capability]]
+    if report.get("tools") != expected_tools or access.definition_permissions(item.value) - allowed:
+        raise LoungeError(3, "The verified Pi revision's tools exceed the approved task scope or differ from the Preset")
+    conditions = [node, presets.source_condition(launcher, inspect_file(launcher))]
+    conditions.extend({"kind": "absolute-file", "path": source["path"], "expected": source["state"]}
+                      for source in report["preconditions"])
+    runtime = report["runtime"]
+    route = {"strategy": "wardrobe", "nativeRevision": native_revision, "nativePlanDigest": report["digest"],
+             "runtimeVersion": runtime, "argvPrefix": [*argv[:2], "run-profile-pi", *argv[3:]], "tools": expected_tools}
+    return route, conditions, report["deviceRequirements"]
+
+
+def selected_pi_skills(layout, names, groups):
+    skills = {}
+    conditions = []
+    from . import workbench_groups
+    for name in names:
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", name):
+            raise LoungeError(3, f"No scope-safe native skill projection for {name!r}")
+        paths = [checked_path(workbench_groups.workbench(layout), f"revisions/{row['revision']}/installed/perfect-pi/{name}/SKILL.md")
+                 for row in groups]
+        paths = [path for path in paths if inspect_file(path) is not None]
+        if len(paths) > 1:
+            raise LoungeError(4, f"Selected Workbench revisions overlap on skill {name}")
+        path = paths[0] if paths else checked_path(layout.product, f"skills/upstream/matt/{name}/SKILL.md")
+        if file := inspect_file(path):
+            skills[name] = str(path)
+            conditions.append(presets.source_condition(path, file))
+    return skills, conditions
+
+
+def selection(layout, item, harness, prepared, allowed, *, native_revision, allow_fallback, allow_degraded, groups):
+    value = item.value
+    strategy = prepared["strategy"]
+    if native_revision and harness != "pi":
+        raise LoungeError(2, "--native-revision applies only to Pi Wardrobe")
+    if harness == "pi" and native_revision:
+        route, conditions, requirements = pi_wardrobe(layout, native_revision, item, prepared, allowed)
+        degradations = []
+        if value.get("skillSummaries"):
+            degradations.append("Model-visible skill summaries require a Pi runtime observation")
+    else:
+        requirements = [{"id": rule["id"], "required": rule["required"], "state": "unsupported"}
+                        for rule in value["deviceRequirements"]]
+        required = [row["id"] for row in requirements if row["required"]]
+        if required:
+            raise LoungeError(3, f"Required device bindings cannot be verified on this route: {', '.join(required)}")
+        if not allow_fallback:
+            raise LoungeError(3, "Select an exact native Wardrobe revision or explicitly accept the native fallback")
+        executable = executable_condition(HARNESSES[harness])
+        conditions = [executable]
+        route = {"strategy": "pi-direct" if harness == "pi" else strategy,
+                 "executable": executable["expected"]["location"], "runtimeIdentity": executable["expected"]}
+        degradations = []
+        if harness == "pi":
+            if access.definition_permissions(value) - allowed:
+                raise LoungeError(3, "This Pi Preset declares tools outside the approved task scope")
+            adapter = Path(prepared["packageDirectory"]) / PI_ADAPTER
+            skills, skill_conditions = selected_pi_skills(layout, value.get("skillSummaries", []), groups)
+            route.update(extension=str(adapter), skills=skills,
+                         tools=[tool for capability in value["capabilities"] for tool in PI_TOOLS[capability]])
+            conditions.extend(skill_conditions)
+            if missing := set(value.get("skillSummaries", [])) - set(skills):
+                degradations.extend(f"Unavailable native skill {identity}" for identity in sorted(missing))
+        elif strategy == "native-coding":
+            if allowed != access.PERMISSIONS:
+                raise LoungeError(3, "The native coding fallback requires this task to allow read, write, and shell")
+            degradations.append("Native configuration and model-visible resources remain Harness-owned")
+        elif strategy == "native-plan":
+            degradations.append("Antigravity plans in a sandboxed native session. Completion requiring project edits needs a separate path.")
+        else:
+            raise LoungeError(3, f"No task launch route for {harness}")
+    if any(rule["required"] and rule["state"] != "available" for rule in requirements):
+        raise LoungeError(3, "Missing required Pi Wardrobe device binding")
+    optional = [row["id"] for row in requirements if row["state"] != "available"]
+    incompatible = value["customizations"] or value.get("extensions") or value["modelPreference"]
+    if (optional or incompatible) and not allow_degraded:
+        raise LoungeError(3, "Explicitly review unavailable optional bindings, Customizations, extensions, or model preferences with --allow-degraded")
+    degradations.extend(f"Optional device binding unavailable: {identity}" for identity in optional)
+    if incompatible:
+        degradations.append("Unresolved Customizations, extensions, or model preferences remain declared only")
+    return route, conditions, requirements, degradations
+
+
+def role_prompt(value, prompt):
+    if prompt is None:
+        return None
+    role = value["role"]
+    return "\n".join([f"Selected task role: {value['name']}", *role["instructions"],
+                      f"Expected output: {role['output']}", f"Completion: {role['completion']}", "", prompt])
+
+
+def command(route, harness, prompt, *, clean_session=False):
+    from .project_launch import native_arguments
+    strategy = route["strategy"]
+    if strategy == "wardrobe":
+        return [*route["argvPrefix"], "--", *(["--print", prompt] if prompt is not None else [])]
+    executable = route["executable"]
+    if strategy == "pi-direct":
+        arguments = ["--no-extensions", "--no-skills", "--no-mcp", "--tools", ",".join(route["tools"]),
+                     "--extension", route["extension"]]
+        for path in route["skills"].values():
+            arguments.extend(["--skill", path])
+        return [executable, *arguments, *native_arguments(harness, prompt, clean_session=False)]
+    return [executable, *native_arguments(harness, prompt, clean_session=clean_session)]

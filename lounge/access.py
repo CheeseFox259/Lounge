@@ -29,6 +29,32 @@ def local_path(layout: Layout, group: str, name: str) -> str:
     return f"permissions/{key}/{group}/{identifier(name)}.json"
 
 
+def task_scope_record(value: dict) -> dict:
+    if isinstance(value, dict) and "presetRevision" in value:
+        from .contracts import sha256
+        sha256(value["presetRevision"])
+        return record(value, "task project grant role harness operations presetRevision", "task scope")
+    return record(value, "task project grant role harness operations", "task scope")
+
+
+def definition_permissions(value: dict) -> set[str]:
+    tools = set(value["capabilities"])
+    allowed = {"read"} if tools & {"code.read", "code.search"} else set()
+    if value["scope"]["write"] == "native-project-grants":
+        if "code.edit" in tools:
+            allowed.add("write")
+        if "shell" in tools:
+            allowed.add("shell")
+    return allowed
+
+
+def role_permissions(layout: Layout, role: str, revision: str | None = None) -> set[str]:
+    if role in ROLES and revision is None:
+        return ROLES[role]
+    from .presets import resolve
+    return definition_permissions(resolve(layout, role, revision).value)
+
+
 def document_at(layout: Layout, path: str) -> tuple[File | None, dict | None]:
     file = inspect_file(checked_path(layout.state, path))
     return file, json_object(file.content) if file else None
@@ -164,10 +190,18 @@ def scope(layout: Layout, task: str, project_id: str, harness: str, role: str, r
     if "location" in grant:
         conditions.append(location_condition(project, grant["location"]))
     before, _ = document_at(layout, path)
-    after = File(payload({
+    value = {
         "schemaVersion": 1, "task": task, "project": project.id, "grant": grant["id"],
         "role": role, "harness": harness, "operations": allowed,
-    }), 0o600)
+    }
+    if role not in ROLES:
+        from .presets import resolve
+        item = resolve(layout, role)
+        if role != item.value["id"]:
+            raise LoungeError(2, "Use the complete namespaced Preset identity for a custom task role")
+        value["presetRevision"] = item.revision
+        conditions.append(item.condition())
+    after = File(payload(value), 0o600)
     return operations.preview(intent, [Change("local-state", path, before, after)], dry_run=dry_run,
                               permissions=(f"Task {task} uses the {role} role",),
                               preconditions=conditions)
@@ -190,15 +224,17 @@ def permission_facts(layout: Layout, project: Project, harness: str, task: str, 
     binding = grant_binding(project, grant)
     device = operations_list(grant["operations"]) if grant else set()
     task_scope: set[str] = set()
+    preset_revision = None
     if before and recorded is not None:
-        recorded = record(recorded, "task project grant role harness operations", "task scope")
+        recorded = task_scope_record(recorded)
         if recorded["task"] != task:
             raise LoungeError(4, "Task scope does not match its stored identity")
         if grant and (recorded["project"], recorded["grant"], recorded["harness"], recorded["role"]) == (
             project.id, grant["id"], harness, role,
         ):
             task_scope = operations_list(recorded["operations"])
-    role_scope = ROLES[role]
+            preset_revision = recorded.get("presetRevision")
+    role_scope = role_permissions(layout, role, preset_revision)
     effective = device & task_scope & role_scope if binding != "drift" and Path(project.path).is_dir() else set()
     # These entries constrain managed launch requests. They provide no native enforcement observation.
     state = "advisory" if effective else "unknown"
