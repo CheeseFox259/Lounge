@@ -166,6 +166,10 @@ def build_parser():
                 parser.add_argument("--task", required=True, help="approved task scope identity")
                 if name == "use":
                     parser.add_argument("--allow-script", action="store_true", help="review an executable handoff")
+                    parser.add_argument("--input", action="append", default=[], metavar="PROJECT_PATH",
+                                        help="bind an existing project-relative input to this acquisition")
+                    parser.add_argument("--output", action="append", default=[], metavar="PROJECT_PATH",
+                                        help="bind a new project-relative output to an approved write route")
             if module == "capability" and name == "update":
                 parser.add_argument("--from", dest="definition", type=Path, required=True)
             if module == "preset" and name in ("use", "release", "restore", "default"):
@@ -213,6 +217,7 @@ def run(args, root, modules, aliases):
         result = status.status(layout, task=args.task, effective=args.effective, live=args.live)
         if args.capability:
             result.facts["capability"] = capabilities.observation(layout, args.capability, task=args.task, harness=args.harness)
+            result.unknowns += ("capability.visibility", "capability.activation", "capability.invocation")
         return result
     if args.command == "doctor":
         return status.doctor(layout)
@@ -271,8 +276,9 @@ def run(args, root, modules, aliases):
             return capabilities.add(layout, args.definition, approved=args.apply, dry_run=args.dry_run)
         if args.action in {"use", "release"}:
             return capabilities.use_or_release(layout, args.action, args.id, args.task, args.harness,
-                                               allow_script=getattr(args, "allow_script", False), approved=args.apply,
-                                               dry_run=args.dry_run)
+                                               allow_script=getattr(args, "allow_script", False),
+                                               inputs=getattr(args, "input", []), outputs=getattr(args, "output", []),
+                                               approved=args.apply, dry_run=args.dry_run)
         return capabilities.installation(layout, args.action, args.id, getattr(args, "definition", None),
                                          dry_run=args.dry_run, approved=args.apply)
     operation = " ".join(filter(None, (args.command, getattr(args, "action", None))))

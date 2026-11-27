@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+from itertools import combinations
 from pathlib import Path
 
 from . import access
 from .changes import Change, file_record
 from .contracts import identifier, record, sha256
 from .dependencies import dependency_state
-from .files import File, checked_path, digest, directory_identity, inspect_file, json_object, payload, relative
-from .layout import Layout, guard_native
+from .files import File, checked_path, digest, digest_file, directory_identity, inspect_file, json_object, payload, relative
+from .layout import Layout, guard_native, overlapping_paths
 from .projects import Project, catalog_precondition, find, home_operations, indexes
 from .result import LoungeError, Result
 from .status import HARNESSES
@@ -78,12 +79,13 @@ def definition(value: dict, *, product: bool = False) -> dict:
             harness not in HARNESSES or method not in METHODS or resource not in resources
         ):
             raise LoungeError(4, "Unknown Harness, acquisition strategy, or ResourceRef")
-        if (harness, method) in seen:
-            raise LoungeError(4, "Duplicate Capability acquisition strategy")
-        seen.add((harness, method))
         operations = strings(route["operations"], "strategy operations")
         if len(set(operations)) != len(operations) or not {"read"} <= set(operations) <= {"read", "shell", "write"}:
             raise LoungeError(4, "Invalid Capability strategy permission scope")
+        strategy_key = (harness, method, frozenset(operations))
+        if strategy_key in seen:
+            raise LoungeError(4, "Duplicate Capability acquisition strategy")
+        seen.add(strategy_key)
         args = strings(route["args"], "strategy arguments", empty=True)
         if route["command"] is None:
             if args or operations != ["read"] or method not in ("native", "on-demand-read"):
@@ -99,34 +101,37 @@ def file_condition(path: Path, file: File) -> dict:
     return {"kind": "absolute-file", "path": str(path), "expected": file_record(file)}
 
 
-def resource_file(layout: Layout, resource: dict) -> tuple[Path, File]:
+def resource_state(layout: Layout, resource: dict) -> tuple[Path, dict]:
     root, name = resource["root"], resource["path"]
     if root == "external":
         path = Path(name)
         guard_native(path.resolve())
-        if any(path == area or path.is_relative_to(area) for area in (layout.state, layout.cache, layout.data / "products")):
+        if any(overlapping_paths(path, area) for area in (layout.state, layout.cache, layout.data / "products")):
             raise LoungeError(4, f"External Capability resource overlaps managed state: {path}")
     else:
         path = checked_path(layout.product if root == "product" else layout.home, name)
-    file = inspect_file(path)
-    if file is None:
+    state = digest_file(path)
+    if state is None:
         raise LoungeError(3, f"Capability resource missing: {path}")
-    if digest(file.content) != resource["sha256"]:
+    if state["sha256"] != resource["sha256"]:
         raise LoungeError(4, f"Capability resource differs from the fixed digest: {path}")
-    return path, file
+    return path, state
 
 
 def source_conditions(layout: Layout, value: dict) -> list[dict]:
-    return [file_condition(*resource_file(layout, resource)) for resource in value["resources"].values()]
+    return [{"kind": "absolute-file", "path": str(path), "expected": state} for path, state in (
+        resource_state(layout, resource) for resource in value["resources"].values()
+    )]
 
 
 def load_definition(layout: Layout, name: str, *, validate_product: bool = False) -> tuple[Path, File, dict]:
     path = Path(name).expanduser().absolute()
-    guard_native(path.resolve())
+    product = validate_product and path.name == "capability.json" and path.parent.parent == layout.product / "capabilities"
+    if not product:
+        guard_native(path.resolve())
     file = inspect_file(path)
     if file is None:
         raise LoungeError(3, f"Capability definition missing: {path}")
-    product = validate_product and path.name == "capability.json" and path.parent.parent == layout.product / "capabilities"
     return path, file, definition(read_json(file, path), product=product)
 
 
@@ -254,13 +259,17 @@ def dependencies_for(value: dict, route: dict) -> tuple[list[dict], list[str]]:
             [name for name, state in observations.items() if state is None])
 
 
-def usable_dependencies(value: dict) -> list[dict]:
+def usable_dependencies(value: dict, harness: str | None = None) -> list[dict]:
     unavailable = set()
     for route in value["strategies"]:
+        if harness is not None and route["harness"] != harness:
+            continue
         effects, missing = dependencies_for(value, route)
         if not missing:
             return effects
         unavailable.update(missing)
+    if not unavailable:
+        raise LoungeError(3, f"No Capability acquisition route is declared for {harness}")
     raise LoungeError(3, f"Missing Capability dependencies: {', '.join(sorted(unavailable))}")
 
 
@@ -271,7 +280,7 @@ def task_context(layout: Layout, task: str, harness: str) -> tuple[Project, set[
         raise LoungeError(3, "Capability acquisition requires an approved task scope")
     scope = record(scope, "task project grant role harness operations", "task scope")
     role = scope["role"]
-    if scope["task"] != task or scope["harness"] != harness or role not in access.ROLES:
+    if scope["task"] != task or scope["harness"] != harness or not isinstance(role, str) or role not in access.ROLES:
         raise LoungeError(3, "Capability Harness or role does not match the approved task scope")
     projects = indexes(layout.home)
     project = find(projects, scope["project"])
@@ -291,11 +300,15 @@ def task_context(layout: Layout, task: str, harness: str) -> tuple[Project, set[
     return project, allowed, conditions
 
 
-def choose_route(value: dict, harness: str, allowed: set[str], allow_script: bool) -> tuple[dict, list[dict]]:
+def choose_route(value: dict, harness: str, allowed: set[str], allow_script: bool,
+                 needs_output: bool) -> tuple[dict, list[dict]]:
     candidates = sorted((route for route in value["strategies"] if route["harness"] == harness),
-                        key=lambda route: METHODS.index(route["method"]))
+                        key=lambda route: (METHODS.index(route["method"]), len(route["operations"])))
     reasons = []
     for route in candidates:
+        if ("write" in route["operations"]) != needs_output:
+            reasons.append(f"{route['method']} {'needs --output' if not needs_output else 'has no write route'}")
+            continue
         if not set(route["operations"]) <= allowed:
             reasons.append(f"{route['method']} exceeds approved task and role permissions")
             continue
@@ -311,10 +324,35 @@ def choose_route(value: dict, harness: str, allowed: set[str], allow_script: boo
     raise LoungeError(3, details)
 
 
-def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: bool) -> tuple[dict, list[dict]]:
+def document_conditions(project: Project, inputs: list[str], outputs: list[str]) -> list[dict]:
+    conditions = []
+    root = Path(project.path)
+    for name in inputs:
+        path = checked_path(root, name)
+        state = digest_file(path)
+        if state is None:
+            raise LoungeError(3, f"Capability input is missing: {name}")
+        conditions.append({"kind": "absolute-file", "path": str(path), "expected": state})
+    output_paths = [checked_path(root, name) for name in outputs]
+    if any(overlapping_paths(first, second) for first, second in combinations(output_paths, 2)):
+        raise LoungeError(4, "Capability output paths overlap")
+    for path in output_paths:
+        if path.exists():
+            raise LoungeError(4, f"Capability output already exists: {path.relative_to(root)}")
+        parent = directory_identity(path.parent)
+        if parent is None:
+            raise LoungeError(3, f"Capability output parent directory is missing: {path.parent.relative_to(root)}")
+        conditions.append({"kind": "project-directory", "owner": "project", "path": str(path.parent), "expected": parent})
+        conditions.append({"kind": "absolute-file", "path": str(path), "expected": None})
+    return conditions
+
+
+def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: bool,
+            inputs: list[str], outputs: list[str]) -> tuple[dict, list[dict]]:
     project, allowed, conditions = task_context(layout, task, harness)
-    route, dependencies = choose_route(value, harness, allowed, allow_script)
-    path, _ = resource_file(layout, value["resources"][route["resource"]])
+    route, dependencies = choose_route(value, harness, allowed, allow_script, bool(outputs))
+    path, _ = resource_state(layout, value["resources"][route["resource"]])
+    conditions.extend(document_conditions(project, inputs, outputs))
     command = route["command"]
     argv = None
     if command:
@@ -322,13 +360,15 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
         argv = [executable, *(str(path) if argument == "{resource}" else argument for argument in route["args"])]
     return ({"id": value["id"], "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
              "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
+             "inputs": inputs, "outputs": outputs,
              "scriptAuthorized": argv is not None, "nativeState": "unknown"}, [*conditions, *dependencies])
 
 
 def installation(layout: Layout, action: str, name: str, source: Path | None, *, dry_run: bool,
                  approved: str | None) -> Result:
     operations = home_operations(layout)
-    intent = {"command": f"capability {action}", "id": name, "definition": str(source.absolute()) if source else None}
+    intent = {"command": f"capability {action}", "id": name,
+              "definition": str(source.expanduser().absolute()) if source else None}
     if approved:
         return operations.apply(intent, approved)
     home_file, values = home_catalog(layout)
@@ -374,16 +414,21 @@ def installation(layout: Layout, action: str, name: str, source: Path | None, *,
 
 
 def use_or_release(layout: Layout, action: str, name: str, task: str, harness: str, *, allow_script: bool,
-                   approved: str | None, dry_run: bool) -> Result:
+                   inputs: list[str], outputs: list[str], approved: str | None, dry_run: bool) -> Result:
+    if len(set(inputs)) != len(inputs):
+        raise LoungeError(2, "Pass each project-relative Capability input only once")
     operations = home_operations(layout)
     intent = {"command": f"capability {action}", "id": name, "task": task, "harness": harness,
-              "allowScript": allow_script}
+              "allowScript": allow_script, "inputs": inputs, "outputs": outputs}
     if approved:
         result = operations.apply(intent, approved)
         if action == "use" and result.code == 0:
             plan, _ = operations.saved_plan(approved)
             operations.check_preconditions(plan["preconditions"])
             result.facts["acquisition"] = observation(layout, name, task=task, harness=harness)["acquisitionRecord"]
+        if action == "release" and result.code == 0:
+            result.facts["restoration"] = {"managedAcquisition": "released", "nativeRuntime": "unknown",
+                                           "previousContext": "preserved"}
         return result
     home_file, values = home_catalog(layout)
     _, value, conditions = select(catalog(layout, values), name)
@@ -400,7 +445,7 @@ def use_or_release(layout: Layout, action: str, name: str, task: str, harness: s
         if data["definitionDigest"] != digest(payload(value)):
             raise LoungeError(3, "Prepare this exact Capability revision with lounge capability install")
         conditions.extend(source_conditions(layout, value))
-        requested, guard = acquire(layout, value, task, harness, allow_script)
+        requested, guard = acquire(layout, value, task, harness, allow_script, inputs, outputs)
         if acquisition is not None and acquisition != requested:
             raise LoungeError(3, "Release the previous Capability acquisition before changing its route")
         acquisition = requested
@@ -424,10 +469,12 @@ def observation(layout: Layout, name: str, *, task: str | None = None, harness: 
     _, file, data = receipt(layout, value["id"])
     try:
         source_conditions(layout, value)
-        usable_dependencies(value)
+        usable_dependencies(value, harness)
         availability = "source-verified"
+        details = None
     except LoungeError as error:
         availability = "blocked" if error.code == 3 else "drift"
+        details = str(error)
     exact = data["definitionDigest"] == digest(payload(value))
     acquisition = data["acquisitions"].get(task) if task else None
     if acquisition is not None and harness is not None and acquisition["harness"] != harness:
@@ -435,5 +482,6 @@ def observation(layout: Layout, name: str, *, task: str | None = None, harness: 
     return {"id": value["id"], "registration": origin, "defaultExposure": value["defaultExposure"],
             "installation": "prepared" if exact else "drift" if file else "absent", "visibility": "unknown",
             "activation": "unknown", "invocation": "unknown", "availability": availability,
+            "availabilityDetails": details,
             "acquisition": "recorded" if acquisition else "absent" if task else "unknown",
             "acquisitionRecord": acquisition}

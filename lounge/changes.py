@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from .contracts import file_state, record, sha256
 from .dependencies import dependency_state
-from .files import (File, checked_path, digest, directory_identity, inspect_file, payload, private_directory,
+from .files import (File, checked_path, digest, digest_file, directory_identity, inspect_file, payload, private_directory,
                     read_document, write_document, write_file)
 from .result import LoungeError, Result
 
@@ -185,7 +185,11 @@ class Operations:
                 continue
             if condition["kind"] == "absolute-file":
                 target = Path(condition["path"])
-                if not target.is_absolute() or file_record(inspect_file(target)) != condition["expected"]:
+                expected = condition["expected"]
+                if not target.is_absolute() or target.resolve() != target:
+                    raise LoungeError(4, f"Change Plan precondition drift at {target}")
+                matches = not target.exists() if expected is None else digest_file(target) == expected
+                if not matches:
                     raise LoungeError(4, f"Change Plan precondition drift at {target}")
                 continue
             if condition["kind"] == "dependency":

@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -15,6 +16,7 @@ class CapabilityLifecycleTest(unittest.TestCase):
         sandbox = tempfile.TemporaryDirectory()
         self.addCleanup(sandbox.cleanup)
         self.root = Path(sandbox.name).resolve()
+        self.cli = CLI
         self.env = {
             "PATH": os.environ["PATH"], "HOME": str(self.root / "user"),
             "XDG_STATE_HOME": str(self.root / "state"), "XDG_DATA_HOME": str(self.root / "data"),
@@ -42,7 +44,7 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.definition.write_text(json.dumps({**definition, **overrides}))
 
     def lounge(self, *args, code=0):
-        result = subprocess.run([str(CLI), "--home", str(self.home), *args, "--json"], cwd=self.root,
+        result = subprocess.run([str(self.cli), "--home", str(self.home), *args, "--json"], cwd=self.root,
                                 env=self.env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, code, result.stdout + result.stderr)
         self.assertEqual(result.stderr, "")
@@ -117,3 +119,115 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.approve("capability", "remove", self.identity)
         self.assertEqual(self.lounge("capability", "search", "teamwork")["facts"]["capabilities"], [])
         self.assertTrue(self.skill.is_file())
+
+    def test_pdf_native_handoff_binds_project_file_without_shell(self):
+        project = self.task(harness="antigravity", role="reviewer")
+        sample = project / "sample.pdf"
+        sample.write_bytes(b"PDF first approved content")
+        link = project / "escape.pdf"
+        link.symlink_to(self.skill)
+        self.approve("capability", "install", "pdf-text")
+        args = ("capability", "use", "pdf-text", "--harness", "antigravity", "--task", "example-task")
+        self.lounge(*args, "--input", "../outside.pdf", code=4)
+        self.lounge(*args, "--input", str(sample), code=4)
+        self.lounge(*args, "--input", "escape.pdf", code=4)
+        self.lounge(*args, "--input", "missing.pdf", code=3)
+        args += ("--input", "sample.pdf")
+        plan = self.lounge(*args)["facts"]["plan"]
+        sample.write_bytes(b"PDF replaced after review")
+        self.lounge(*args, "--apply", plan["digest"], code=4)
+        acquisition = self.approve(*args)["acquisition"]
+        self.assertEqual(acquisition["method"], "native")
+        self.assertEqual(acquisition["inputs"], ["sample.pdf"])
+        self.assertEqual(acquisition["operations"], ["read"])
+        self.assertIsNone(acquisition["argv"])
+
+    def test_executable_handoff_requires_separate_script_opt_in_and_shell_scope(self):
+        binaries = self.root / "bin"
+        binaries.mkdir()
+        self.env["PATH"] = f"{binaries}:{self.env['PATH']}"
+        for name in ("node", "pdftotext"):
+            path = binaries / name
+            path.write_text("#!/bin/sh\nexit 42\n")
+            path.chmod(0o700)
+        self.task(operations=("read", "shell"))
+        self.approve("capability", "install", "pdf-text")
+        args = ("capability", "use", "pdf-text", "--harness", "codex", "--task", "example-task")
+        blocked = self.lounge(*args, code=3)
+        self.assertIn("--allow-script", blocked["diagnostics"][0])
+        reviewed = self.lounge(*args, "--allow-script")["facts"]
+        self.lounge(*args, "--apply", reviewed["plan"]["digest"], code=4)
+        executable = binaries / "node"
+        executable.write_text("#!/bin/sh\nexit 43\n")
+        self.lounge(*args, "--allow-script", "--apply", reviewed["plan"]["digest"], code=4)
+        self.approve("door", "scope", "example-task", "--project", "example", "--harness", "codex",
+                     "--role", "reviewer", "--operation", "read", "--operation", "shell")
+        self.lounge(*args, "--allow-script", code=3)
+        self.approve("door", "scope", "example-task", "--project", "example", "--harness", "codex",
+                     "--role", "daily-coding", "--operation", "read", "--operation", "shell")
+        acquisition = self.approve(*args, "--allow-script")["acquisition"]
+        self.assertEqual(acquisition["argv"][0], str(executable))
+        self.assertTrue(acquisition["argv"][1].endswith("/capabilities/pdf-text/extract.mjs"))
+        self.assertTrue(acquisition["scriptAuthorized"])
+        self.assertEqual(acquisition["nativeState"], "unknown")
+
+    def test_update_and_repair_use_exact_references_and_keep_external_owner(self):
+        self.approve("capability", "add", str(self.definition))
+        self.approve("capability", "install", self.identity)
+        self.skill.write_text("A fixed upstream v2")
+        self.lounge("capability", "repair", self.identity, code=4)
+        self.write_definition(revision="v2")
+        self.approve("capability", "update", self.identity, "--from", str(self.definition))
+        repaired = self.lounge("capability", "repair", self.identity)["facts"]["plan"]
+        self.assertEqual(repaired["steps"], [])
+        self.assertEqual(self.lounge("capability", "show", self.identity)["facts"]["capability"]["revision"], "v2")
+        self.assertEqual(self.skill.read_text(), "A fixed upstream v2")
+
+    def test_missing_dependencies_and_duplicate_names_block_preparation(self):
+        self.write_definition(dependencies=["command:unavailable-agent-lounge-test-1850"])
+        self.approve("capability", "add", str(self.definition))
+        blocked = self.lounge("capability", "install", self.identity, code=3)
+        self.assertIn("unavailable-agent-lounge-test-1850", blocked["diagnostics"][0])
+        self.identity = "another/Teamwork"
+        self.write_definition()
+        self.lounge("capability", "add", str(self.definition), code=4)
+
+    def test_output_requires_write_scope_an_existing_parent_and_a_new_file(self):
+        product = self.root / "isolated-product"
+        shutil.copytree(CLI.parents[1] / "lounge", product / "lounge")
+        (product / "tools").mkdir()
+        shutil.copy2(CLI.parents[1] / "tools/skill_resources.py", product / "tools")
+        self.cli = product / "bin/lounge"
+        self.cli.parent.mkdir()
+        shutil.copy2(CLI, self.cli)
+        entry = product / "capabilities/writer"
+        entry.mkdir(parents=True)
+        script = entry / "write.py"
+        script.write_text("raise SystemExit('this fixture must never execute')\n")
+        definition = json.loads(self.definition.read_text())
+        definition.update(id="agent-lounge/writer", owner="Agent Lounge", resources={
+            "script": {"root": "product", "path": "capabilities/writer/write.py",
+                       "sha256": hashlib.sha256(script.read_bytes()).hexdigest()},
+        }, strategies=[{"harness": "codex", "method": "on-demand-read", "resource": "script",
+                       "command": "python3", "args": ["{resource}"], "operations": ["read", "write", "shell"]}])
+        (entry / "capability.json").write_text(json.dumps(definition))
+        project = self.task(operations=("read", "write", "shell"))
+        self.approve("capability", "install", "writer")
+        base = ("capability", "use", "writer", "--harness", "codex", "--task", "example-task", "--allow-script")
+        self.lounge(*base, code=3)
+        self.lounge(*base, "--output", "../out.docx", code=4)
+        self.lounge(*base, "--output", "missing/out.docx", code=3)
+        output = project / "out.docx"
+        output.symlink_to(self.root / "not-created.docx")
+        self.lounge(*base, "--output", output.name, code=4)
+        output.unlink()
+        args = (*base, "--output", output.name)
+        plan = self.lounge(*args)["facts"]["plan"]
+        output.write_text("An independently created output")
+        self.lounge(*args, "--apply", plan["digest"], code=4)
+        self.lounge(*args, code=4)
+        self.assertEqual(output.read_text(), "An independently created output")
+        output.unlink()
+        acquisition = self.approve(*args)["acquisition"]
+        self.assertEqual(acquisition["outputs"], [output.name])
+        self.assertFalse(output.exists())
