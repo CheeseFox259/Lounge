@@ -11,9 +11,14 @@ import re
 import tempfile
 from urllib.parse import unquote, urlsplit
 
-from skill_resources import (
-    RESOURCE_ERRORS, SKILL, load_resource, read_json, relative_path, require, run_git_objects, unique_fields,
-)
+if __package__:
+    from .skill_resources import (
+        RESOURCE_ERRORS, SKILL, load_resource, read_json, relative_path, require, run_git_objects, unique_fields,
+    )
+else:
+    from skill_resources import (
+        RESOURCE_ERRORS, SKILL, load_resource, read_json, relative_path, require, run_git_objects, unique_fields,
+    )
 
 
 UPSTREAM_PATHS = ("skills/engineering/implement", "skills/implement")
@@ -68,9 +73,10 @@ def read_tree(repo: Path, revision: str, directory: str, *, optional: bool = Fal
     return entries
 
 
-def upstream_tree(repo: Path, revision: str) -> tuple[str | None, dict[str, SkillFile]]:
-    found = [(path, files) for path in UPSTREAM_PATHS if (files := read_tree(repo, revision, path, optional=True))]
-    require(len(found) <= 1, f"multiple upstream {SKILL} skill directories at {revision}")
+def upstream_tree(repo: Path, revision: str, name: str = SKILL) -> tuple[str | None, dict[str, SkillFile]]:
+    paths = (f"skills/engineering/{name}", f"skills/{name}")
+    found = [(path, files) for path in paths if (files := read_tree(repo, revision, path, optional=True))]
+    require(len(found) <= 1, f"multiple upstream {name} skill directories at {revision}")
     return found[0] if found else (None, {})
 
 

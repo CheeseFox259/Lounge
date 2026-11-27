@@ -57,7 +57,7 @@ export default function (pi: ExtensionAPI) {
       const readPath = process.env.LOUNGE_FIXTURE_READ;
       const pdfSelected = tools.some(({ name }) => name === "lounge_pdf_text");
       const commands: string[] = JSON.parse(process.env.LOUNGE_FIXTURE_COMMANDS ?? "[]");
-      const commandIndex = messages.filter(({ role }) => role === "toolResult").length;
+      const commandIndex = messages.filter((entry) => entry.role === "toolResult" && entry.toolName === "bash").length;
       const command = commands[commandIndex];
       if (command || (lastMessage?.role === "user" && (pdfSelected || readPath))) {
         const call = command ? {

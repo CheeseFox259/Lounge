@@ -15,11 +15,11 @@ export default function (pi: ExtensionAPI) {
     baseUrl: "http://127.0.0.1:9/",
     apiKey: "offline-fixture",
     api: "openai-completions",
-    models: [{
-      id: "offline", name: "Workbench offline probe", reasoning: false,
+    models: ["offline", "minimax-m3.1-flash-preview"].map((id) => ({
+      id, name: "Workbench offline probe", reasoning: false,
       input: ["text"], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow: 100_000, maxTokens: 4096,
-    }],
+    })),
     streamSimple(model, { messages }) {
       const stream = createAssistantMessageEventStream();
       const message: AssistantMessage = {
@@ -32,16 +32,22 @@ export default function (pi: ExtensionAPI) {
       };
       stream.push({ type: "start", partial: message });
       if (messages.at(-1)?.role === "user") {
-        const path = process.env.LOUNGE_WORKBENCH_SKILL!;
+        const paths: string[] = process.env.LOUNGE_WORKBENCH_SKILLS
+          ? JSON.parse(process.env.LOUNGE_WORKBENCH_SKILLS) : [process.env.LOUNGE_WORKBENCH_SKILL!];
         const prompt = getCurrentSystemPrompt(messages) ?? "";
         const locations = [...prompt.matchAll(/<location>([^<]*)<\/location>/g)].map((match) => match[1]);
-        const evidence = { locations, tools: pi.getActiveTools() };
+        const evidence = {
+          locations, tools: pi.getActiveTools(),
+          ...(process.env.LOUNGE_WORKBENCH_MODEL_CONTRAST ? { model: model.id, prompt } : {}),
+        };
         process.stderr.write(`LOUNGE_WORKBENCH ${JSON.stringify(evidence)}\n`);
-        const call = { type: "toolCall" as const, id: "lounge-verified-skill", name: "read", arguments: { path } };
-        message.content.push(call);
-        message.stopReason = "toolUse";
-        stream.push({ type: "toolcall_start", contentIndex: 0, partial: message });
-        stream.push({ type: "toolcall_end", contentIndex: 0, toolCall: call, partial: message });
+        for (const [index, path] of paths.entries()) {
+          const call = { type: "toolCall" as const, id: `lounge-verified-skill-${index}`, name: "read", arguments: { path } };
+          message.content.push(call);
+          message.stopReason = "toolUse";
+          stream.push({ type: "toolcall_start", contentIndex: index, partial: message });
+          stream.push({ type: "toolcall_end", contentIndex: index, toolCall: call, partial: message });
+        }
       } else {
         message.content.push({ type: "text", text: "Read the explicitly selected Workbench skill." });
         stream.push({ type: "text_start", contentIndex: 0, partial: message });

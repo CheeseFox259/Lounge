@@ -143,6 +143,10 @@ def build_parser():
             ("check", "Check a resource without changing it", "id"), ("preview", "Review an upstream candidate", "id"),
             ("verify", "Verify an exact candidate", "id"), ("install", "Install a candidate without activating it", "id"),
             ("repair", "Restore an installed resource", "id"), ("rollback", "Roll back an approved resource revision", "id"),
+            ("health", "Check an installed Workbench revision", "id"),
+            ("use", "Explicitly exercise an installed revision in a native session", "id"),
+            ("remove", "Remove an unreferenced installed revision", "id"),
+            ("contrast", "Check a fixed native model customization", "id"),
             ("support", "List the G1 Support Record targets", None),
             ("performance", "Inspect G1 baseline and performance limits", None),
             ("support-record", "Validate a Support Record", "file"),
@@ -154,7 +158,7 @@ def build_parser():
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "inventory", "check", "preview", "launch",
+    read_only = {"list", "show", "search", "validate", "review", "inventory", "check", "preview", "launch", "health",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
@@ -176,8 +180,21 @@ def build_parser():
                 parser.add_argument("--harness", choices=status.HARNESSES)
             if module == "preset" and name in ("create", "edit", "update"):
                 parser.add_argument("--from", dest="definition", type=Path)
-            if module == "maintain" and name in ("preview", "verify", "install", "rollback"):
-                parser.add_argument("--ref", help="fixed upstream or installed revision")
+            if module == "maintain" and name == "preview":
+                parser.add_argument("--ref", help="fixed upstream commit")
+                parser.add_argument("--also", action="append", default=[], metavar="ID", help="include another resource or group")
+                parser.add_argument("--upstream-repo", type=Path, help="local Matt Git object source")
+                parser.add_argument("--perfect-pi-repo", type=Path, help="local Perfect Pi Git object source")
+                parser.add_argument("--perfect-pi-ref", help="review a specific historical Perfect Pi commit")
+                parser.add_argument("--decisions", type=Path, help="JSON resource decisions")
+                parser.add_argument("--dry-run", action="store_true", help="review without storing a candidate")
+            if module == "maintain" and name in ("install", "repair"):
+                parser.add_argument("--owner", action="append", choices=("perfect-pi", "upstream"),
+                                    help="select an owner projection for this approval")
+            if module == "maintain" and name == "use":
+                parser.add_argument("--harness", required=True, choices=("pi", "kimi"))
+            if module == "maintain" and name == "contrast":
+                parser.add_argument("--perfect-pi-repo", type=Path, help="local Perfect Pi Git object source")
             if module == "maintain" and name == "inventory":
                 parser.add_argument("--live", action="store_true", help="probe CLI versions and Antigravity desktop bundle metadata")
             if module == "maintain" and name in {"support", "performance"}:
@@ -194,8 +211,11 @@ def build_parser():
                 if name == "launch":
                     parser.add_argument("--task", help="approved task scope identity")
                     parser.add_argument("--prompt", help="run one prompt through the native CLI")
-                    parser.add_argument("--clean-session", action="store_true",
-                                        help="run a Codex prompt without user configuration or session persistence")
+                    mode = parser.add_mutually_exclusive_group()
+                    mode.add_argument("--clean-session", action="store_true",
+                                      help="run a Codex prompt without user configuration or session persistence")
+                    mode.add_argument("--plan-session", action="store_true",
+                                      help="start Antigravity in sandboxed plan mode from the registered directory")
     return root, module_parsers, aliases
 
 
@@ -250,7 +270,8 @@ def run(args, root, modules, aliases):
                             approved=args.apply, dry_run=args.dry_run)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
-                                     as_json=getattr(args, "json", False), clean_session=args.clean_session)
+                                     as_json=getattr(args, "json", False), clean_session=args.clean_session,
+                                     plan_session=args.plan_session)
     if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
         path = Path(args.file).expanduser().resolve()
         document = read_document(path)
@@ -266,6 +287,9 @@ def run(args, root, modules, aliases):
         return inventory.resource_inventory(layout, live=args.live)
     if args.command == "maintain" and args.action in {"show", "check"}:
         return inventory.check_resource(layout, args.id) if args.action == "check" else inventory.show_resource(layout, args.id)
+    if args.command == "maintain":
+        from .workbench_groups import run as maintain_resources
+        return maintain_resources(layout, args)
     if args.command == "preset" and args.action in {"list", "show"}:
         return inventory.presets(layout, getattr(args, "id", None))
     if args.command == "capability":

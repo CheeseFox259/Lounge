@@ -15,11 +15,18 @@ import sys
 import tempfile
 from uuid import uuid4
 
-from skill_preview import (
-    FILE_MODES, SkillFile, candidate_digest, file_description, installation_plan,
-    resolve_bundle, safe_path, workbench_directory,
-)
-from skill_resources import RESOURCE_ERRORS, SKILL, read_json, require
+if __package__:
+    from .skill_preview import (
+        FILE_MODES, SkillFile, candidate_digest, file_description, installation_plan,
+        resolve_bundle, safe_path, workbench_directory,
+    )
+    from .skill_resources import RESOURCE_ERRORS, SKILL, read_json, require
+else:
+    from skill_preview import (
+        FILE_MODES, SkillFile, candidate_digest, file_description, installation_plan,
+        resolve_bundle, safe_path, workbench_directory,
+    )
+    from skill_resources import RESOURCE_ERRORS, SKILL, read_json, require
 
 
 TOOLS = Path(__file__).resolve().parent

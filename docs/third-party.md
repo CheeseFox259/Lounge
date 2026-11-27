@@ -7,6 +7,7 @@
 | Perfect Pi | 派生来源引用 `skills/resources/implement.json` | 修订、派生基线和摘要收录在同一引用文件。 |
 | Pi、Pi Wardrobe、Codex、Claude Code、Kimi Code、Antigravity 和 Char | 原生运行时或外部集成引用 | 通过各自管理器取得，适用各自的授权条款。 |
 | Node.js、Poppler 的 `pdftotext` | PDF 能力可选运行时 | 通过各自管理器取得，适用各自的授权条款。 |
-| openpyxl | XLSX 能力的外部 Python 依赖，实测 3.1.5 | MIT，由设备维护者提供。[上游发布](https://pypi.org/project/openpyxl/3.1.5/) |
+| `python-docx` | DOCX 能力可选运行时，由使用者的 Python 环境提供 | MIT。[上游许可证](https://github.com/python-openxml/python-docx/blob/master/LICENSE) |
+| `openpyxl` | XLSX 能力的外部 Python 依赖，实测 3.1.5 | MIT，由设备维护者提供。[上游发布](https://pypi.org/project/openpyxl/3.1.5/) |
 
 Product Manifest 逐项记录包内文件的许可证标签和 SHA-256。Agent Lounge 自有内容当前以 `LicenseRef-Agent-Lounge-Unspecified` 标注，正式发行前需确认授权。

@@ -37,7 +37,8 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
 - `lounge project grant demo --harness kimi --operation read --operation write --operation shell` 单独审批本机设备范围。用 `lounge door scope task-1 --project demo --harness kimi --role daily-coding --operation read --operation write --operation shell` 单独审批本次任务。两个命令均需按各自的摘要应用。
 - `lounge door launch kimi --project demo --task task-1 --preset daily-coding` 从已登记的项目根打开原生会话。管理入口核对项目、设备、任务和角色的权限交集。当前项目启动适配接受 `read`、`write`、`shell` 均获准的任务。默认以交互方式使用原生 CLI。指定 `--prompt` 可运行一轮非交互任务，搭配 `--json` 返回原生进程输出。该模式会把明确登记的指导入口加到请求中。
-- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。Antigravity 需要已验证的原生 Project 绑定。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- `lounge door launch antigravity --project demo --task task-1 --preset daily-coding --plan-session` 从登记目录打开 Antigravity CLI 的原生 sandboxed plan 模式。回执记录 `plan-session`，原生权限强制力为 unknown。需要编辑、使用 Shell 或继续既有原生 Project 的任务须另选入口并检查其原生权限。
 - Codex 的单轮 `--prompt` 可以显式加 `--clean-session`，跳过 Codex 用户配置并关闭会话持久化，仍使用原生认证和 `workspace-write` 沙箱。回执的 `configuration` 字段记录选用的模式。后续需要继续原生会话时，使用默认启动方式。
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
@@ -47,9 +48,33 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
+## 多资源 Workbench
+
+`lounge maintain inventory` 列出资源与兼容组 ID。`maintain preview` 可审阅一个资源或整个组，用 `--also ID` 加入其它资源或组。传入本地 Matt Git 对象库和完整目标提交。Perfect Pi 对象库默认是 `~/perfect-pi`，可用 `--perfect-pi-repo` 指定。缺少 Git 对象时输出 `INVESTIGATION_FAILED`，对象内容相同则输出 `NO_CHANGES`。需要复查历史上的 Perfect Pi 派生版本时，显式指定 `--perfect-pi-ref COMMIT`。
+
+```sh
+lounge maintain preview perfect-pi/implementation-workflow \
+  --also matt/implementation-workflow --upstream-repo /path/to/matt-skills.git \
+  --ref COMMIT --decisions decisions.json --json
+```
+
+预览给出每项旧基线、本地内容、新上游、受影响和计划采用的 Preset、冲突以及固定文件摘要。`--decisions` 使用资源 ID 作为键。条目可为 `"adopt"`、`"keep-local"`、`"defer"` 或 `"retire"`。`"adapt"` 按算法自动合并不冲突的文件，显式适配则提供 `{"decision":"adapt","files":{"SKILL.md":"完整文本"}}`。`files` 值为 `null` 时从候选移除该文件。`defer` 保留本地文件与旧修订的基线，`keep-local` 则明确选用本地实现。冲突或缺少组合依赖时，修订决定并重新生成候选。
+
+使用 `maintain verify CANDIDATE` 审阅验证命令的原生可执行文件绑定和权限，然后以该命令返回的摘要运行 `--apply DIGEST`。Workbench 在独立临时环境中启动 Pi 和 Kimi Code 受控任务，按候选范围选择 Harness。在每种 Harness 的同一个任务中读取全部有效技能与技能依赖。手动调用的技能也会读取并校验，但模型列表仍遵循其 frontmatter。运行库声明需有受支持的固定安装路径，技能附带脚本只列入计划。
+
+使用 `maintain install CANDIDATE --owner perfect-pi --owner upstream` 预览多所有者写入，也可只选一个所有者。再次按命令返回的摘要应用。Workbench 将文件作为非活动投影各自保存在私有 Local State，记录已安装、失败与未执行项目。部分成功时，检查各项诊断后重试同一审批，或用 `maintain repair REVISION --owner OWNER` 从已批准的固定内容恢复。安装项、Workbench 默认与 Harness 默认独立。
+
+`maintain use REVISION --harness pi` 或 `--harness kimi` 审阅并启动一次受控原生任务。获得检查回执和会话引用后可继续使用其它修订。用 `maintain health REVISION` 复验整组。用 `maintain rollback REVISION` 审阅将健康修订设置为 Workbench 默认的计划，之后可以用 `maintain use default --harness pi`。`maintain remove REVISION` 仅能移除无默认或会话引用的本地修订。
+
+`maintain contrast perfect-pi/model-habits` 审阅并按摘要执行固定 Perfect Pi 扩展的 Pi 模型对照。受控模型提供方保持本机认证与真实提供方独立。它比较同一原生任务实际发送给匹配模型和对照模型的提示。Workbench 的验收只覆盖受控原生任务。用旧版 `tools/workbench-skill.sh use --model PROVIDER/MODEL` 可显式打开单资源 Pi 交互会话。
+
+验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
+
 ## 按需 Capability
 
 `lounge capability search pdf` 和 `lounge capability show pdf-text` 查看目录、来源、资源摘要、适用 Harness 和取得方式。低频能力延迟到显式查找或取得时读取。
+
+DOCX 的读取、生成和编辑使用同一取得流程，具体参数见 [DOCX 读写](../capabilities/docx/README.md)。
 
 1. 用 `lounge capability install pdf-text` 预览，再用 `--apply DIGEST` 在 Local State 准备固定版本。相关依赖继续由其原安装工具维护。
 2. 用 `lounge capability use pdf-text --harness antigravity --task task-1 --input reports/sample.pdf` 预览并应用取得计划。任务须已有匹配的目录和操作授权。每个 `--input` 应为项目内的相对路径，文件字节和权限模式进入审批。可执行交接还要求任务有 `shell` 权限，并显式传入 `--allow-script`。写入策略须有 `write` 权限，并为每个输出传入 `--output`，绑定项目内现有目录中的新文件路径。
