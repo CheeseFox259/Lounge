@@ -9,6 +9,8 @@ from .layout import Layout
 from . import access, inventory, knowledge, product, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
+from .g1_performance import launch_performance
+from .g1_support import support_targets
 from .result import LoungeError, Result
 
 
@@ -138,6 +140,8 @@ def build_parser():
             ("check", "Check a resource without changing it", "id"), ("preview", "Review an upstream candidate", "id"),
             ("verify", "Verify an exact candidate", "id"), ("install", "Install a candidate without activating it", "id"),
             ("repair", "Restore an installed resource", "id"), ("rollback", "Roll back an approved resource revision", "id"),
+            ("support", "List the G1 Support Record targets", None),
+            ("performance", "Inspect G1 baseline and performance limits", None),
             ("support-record", "Validate a Support Record", "file"),
             ("performance-record", "Validate a performance record", "file"),
         ],
@@ -148,7 +152,7 @@ def build_parser():
         ],
     }
     read_only = {"list", "show", "search", "validate", "review", "inventory", "check", "preview", "launch",
-                 "support-record", "performance-record"}
+                 "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
         for name, parser in operations(subcommands, [
@@ -161,7 +165,10 @@ def build_parser():
             if module == "maintain" and name in ("preview", "verify", "install", "rollback"):
                 parser.add_argument("--ref", help="fixed upstream or installed revision")
             if module == "maintain" and name == "inventory":
-                parser.add_argument("--live", action="store_true", help="probe the five Harness CLI versions")
+                parser.add_argument("--live", action="store_true", help="probe CLI versions and Antigravity desktop bundle metadata")
+            if module == "maintain" and name in {"support", "performance"}:
+                parser.add_argument("--harness", choices=status.HARNESSES)
+                parser.add_argument("--frontend", choices=("cli", "desktop"))
             if module == "door":
                 parser.add_argument("--project", required=name == "scope", help="registered project identity")
                 if name == "scope":
@@ -225,6 +232,10 @@ def run(args, root, modules, aliases):
             raise LoungeError(3, f"Evidence record missing: {path}")
         validator = support_record if args.action == "support-record" else performance_record
         return Result({"record": validator(document)})
+    if args.command == "maintain" and args.action == "performance":
+        return launch_performance(args.harness, args.frontend)
+    if args.command == "maintain" and args.action == "support":
+        return support_targets(args.harness, args.frontend)
     if args.command == "maintain" and args.action == "inventory":
         return inventory.resource_inventory(layout, live=args.live)
     if args.command == "maintain" and args.action in {"show", "check"}:

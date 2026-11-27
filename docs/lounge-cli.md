@@ -39,7 +39,10 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project permissions demo --harness codex --task task-1 --role reviewer` 显示项目、设备、任务和角色四层交集。当前受管目录申请和角色说明记为 advisory。原生强制力仍需目标 Adapter 提供证据。
 - 旧 Home 的 `repos/workspaces.txt` 与各 Harness 原生授权仍由原入口使用。移除或移动登记前，先撤销仍引用该项目的旧授权，避免留下失去指针的访问配置。
 - `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
-- `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组和 CLI 版本。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
+- `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组、CLI 版本和 Antigravity Desktop bundle 元数据。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
+
+- `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
+- `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
 ## 共同对象
 
