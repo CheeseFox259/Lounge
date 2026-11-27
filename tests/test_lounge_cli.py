@@ -303,6 +303,42 @@ class LoungeCliTest(unittest.TestCase):
         self.assertEqual(self.json_command("bookshelf", "show", "docs/guide.md")["facts"]["content"],
                          "Updated in this Home")
 
+    def test_bookshelf_reviewed_changes_update_the_one_shared_file(self):
+        draft = self.root / "draft.md"
+        draft.write_text("# First shared note\n")
+        note = self.home / "knowledge" / "team" / "guide.md"
+        add = ("bookshelf", "add", "team/guide.md", "--from", str(draft))
+        plan = self.json_command(*add)["facts"]["plan"]
+        self.assertEqual([step["path"] for step in plan["steps"]], ["knowledge/team/guide.md"])
+        self.assertFalse(note.exists())
+        self.json_command(*add, "--apply", plan["digest"])
+        self.assertEqual(self.json_command("bookshelf", "list")["facts"]["notes"], ["team/guide.md"])
+
+        update = ("bookshelf", "update", "team/guide.md", "--from", str(draft))
+        draft.write_text("# Revised shared note\n")
+        plan = self.json_command(*update)["facts"]["plan"]
+        draft.write_text("Changed after review\n")
+        self.json_command(*update, "--apply", plan["digest"], code=4)
+        self.assertEqual(note.read_text(), "# First shared note\n")
+        plan = self.json_command(*update)["facts"]["plan"]
+        self.json_command(*update, "--apply", plan["digest"])
+        content = self.json_command("bookshelf", "show", "team/guide.md")["facts"]["content"]
+        self.assertEqual(content, draft.read_text())
+
+        remove = ("bookshelf", "remove", "team/guide.md")
+        plan = self.json_command(*remove)["facts"]["plan"]
+        (self.home / "AGENTS.md").write_text(
+            "# Agent Lounge\n\n## Shared Knowledge\n\n- [Guide](knowledge/team/guide.md)\n"
+        )
+        self.json_command(*remove, "--apply", plan["digest"], code=4)
+        self.assertTrue(note.is_file())
+        self.json_command(*remove, code=3)
+        (self.home / "AGENTS.md").unlink()
+        plan = self.json_command(*remove)["facts"]["plan"]
+        self.json_command(*remove, "--apply", plan["digest"])
+        self.assertEqual(self.json_command("bookshelf", "list")["facts"]["notes"], [])
+        self.assertEqual(draft.read_text(), content)
+
     def test_resource_inventory_links_pinned_skills_and_the_pdf_adapter(self):
         facts = self.json_command("maintain", "inventory")["facts"]
         by_name = {resource["id"]: resource for resource in facts["resources"]}

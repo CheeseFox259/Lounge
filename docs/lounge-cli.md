@@ -45,6 +45,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
 - `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
+- 用 `lounge bookshelf add team/guide.md --from DRAFT.md` 或 `lounge bookshelf update team/guide.md --from DRAFT.md` 审阅一份共享 Markdown 草稿，再用同一命令和 `--apply DIGEST` 更新 `knowledge/` 中的权威文件。所有 Harness 从同一份文件读取。用 `lounge bookshelf remove team/guide.md` 审阅和批准移除。如果 `AGENTS.md` 仍指向这份文件，先移除该导航链接。`bookshelf show` 也可读取 `AGENTS.md` 的共享知识链接。
 - `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组、CLI 版本和 Antigravity Desktop bundle 元数据。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
 
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
