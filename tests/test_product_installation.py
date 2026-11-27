@@ -76,7 +76,8 @@ class ProductInstallationTest(unittest.TestCase):
             {item.relative_to(extracted).as_posix() for item in extracted.rglob("*") if item.is_file()},
             listed | {"product-manifest.json"},
         )
-        self.assertTrue({"bin/lounge", "docs/install.md", "docs/third-party.md"} <= listed)
+        self.assertTrue({"bin/lounge", "docs/install.md", "docs/third-party.md", "docs/quickstart.md",
+                         "docs/support-matrix.md", "docs/changelog.md"} <= listed)
         self.assertTrue({"capabilities/docx/README.md", "capabilities/docx/capability.json",
                          "capabilities/docx/document.py"} <= listed)
         performance = self.run_command(
