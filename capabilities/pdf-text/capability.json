@@ -11,7 +11,7 @@
     "guide": {
       "root": "product",
       "path": "capabilities/pdf-text/README.md",
-      "sha256": "25f00e53c36c6c536d3296a14d5740580f4991d2883bc70496d7569d0939e2df"
+      "sha256": "4b5de5a9b3becac4bd0c2d22d9e92aceb192f695064e4133f39062e41180a13f"
     },
     "extractor": {
       "root": "product",
