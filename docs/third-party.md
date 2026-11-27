@@ -3,7 +3,7 @@
 | 组件 | 随包内容 | 许可证和来源 |
 | --- | --- | --- |
 | Antigravity 插件描述 | `harnesses/antigravity/plugin.json` | MIT。版权与许可原文见 `harnesses/antigravity/LICENSE`。 |
-| Matt Pocock Skills | 固定来源和摘要引用 `skills/upstream/matt.lock.json` | 上游仓库 `mattpocock/skills`，以锁文件所列修订为准。技能实现由原发布方分发。 |
+| Matt Pocock Skills | Daily Coding 的 `implement`、`tdd`、`code-review` 和 `diagnosing-bugs`，来源摘要见 `skills/upstream/matt.lock.json` | 上游仓库 `mattpocock/skills`，MIT 版权和许可原文见 `skills/upstream/matt/LICENSE`。 |
 | Perfect Pi | 派生来源引用 `skills/resources/implement.json` | 修订、派生基线和摘要收录在同一引用文件。 |
 | Pi、Pi Wardrobe、Codex、Claude Code、Kimi Code、Antigravity 和 Char | 原生运行时或外部集成引用 | 通过各自管理器取得，适用各自的授权条款。 |
 | Node.js、Poppler 的 `pdftotext` | PDF 能力可选运行时 | 通过各自管理器取得，适用各自的授权条款。 |

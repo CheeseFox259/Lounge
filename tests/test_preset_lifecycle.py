@@ -75,3 +75,42 @@ class PresetLifecycleTest(unittest.TestCase):
                                        home=recipient)["facts"].get("installation"))
         self.assertIsNone(self.command("preset", "default", "--harness", "pi",
                                        home=recipient)["facts"]["default"])
+
+    def test_task_selection_and_restore_pin_the_previous_revision(self):
+        executable = self.root / "codex"
+        executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+        executable.chmod(0o700)
+        self.env["PATH"] = f"{self.root}:{self.env['PATH']}"
+        repo = self.root / "demo"
+        repo.mkdir()
+        self.apply("project", "add", "demo", "--path", str(repo), "--category", "examples", "--lifecycle", "active")
+        permissions = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        self.apply("project", "grant", "demo", "--harness", "codex", *permissions)
+        self.apply("door", "scope", "task-1", "--project", "demo", "--harness", "codex", "--role", "daily-coding",
+                   *permissions)
+        self.apply("preset", "install", "daily-coding", "--harness", "codex")
+        use = ("preset", "use", "daily-coding", "--harness", "codex", "--task", "task-1")
+        self.command(*use, code=3)
+        preview = self.command(*use, "--allow-fallback")["facts"]["plan"]
+        self.assertIsNone(self.command("status", "--task", "task-1", "--effective")["facts"]["taskRecord"])
+        selected = self.command(*use, "--allow-fallback", "--apply", preview["digest"])["facts"]["environment"]
+        self.assertEqual(selected["evidence"]["native"], [])
+        self.assertEqual(selected["capabilities"], [])
+        self.assertEqual(selected["recovery"]["strategy"], "task-environment")
+        launch = self.command("door", "launch", "codex", "--project", "demo", "--task", "task-1",
+                              "--preset", "daily-coding", "--prompt", "Implement the scoped task.")["facts"]
+        self.assertIn("Selected task role: Daily Coding", launch["nativeLaunch"]["stdout"])
+        self.assertEqual(launch["nativeLaunch"]["configuration"], "native-coding")
+        selected = launch["environment"]
+        self.assertEqual(self.command("status", "--task", "task-1", "--effective")["facts"]["effectiveEnvironment"], selected)
+        self.assertIsNone(self.command("preset", "default", "--harness", "codex")["facts"]["default"])
+        self.apply("preset", "release", "task-1")
+        released = self.command("status", "--task", "task-1")["facts"]["taskRecord"]
+        self.assertEqual(released["recovery"]["state"], "released")
+        restored = self.apply("preset", "restore", "task-1")["environment"]
+        self.assertEqual(restored["preset"], selected["preset"])
+        self.assertEqual(restored["recovery"]["state"], "selected")
+        candidate = self.apply("preset", "create", "personal/next-daily", "--from", "current", "--task", "task-1")
+        self.assertEqual(candidate["operation"]["state"], "completed")
+        draft = self.command("preset", "draft", "personal/next-daily")["facts"]["draft"]
+        self.assertEqual(draft["derivedFrom"]["digest"], selected["preset"]["revision"])

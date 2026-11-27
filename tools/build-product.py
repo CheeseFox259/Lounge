@@ -19,9 +19,13 @@ from lounge.contracts import PRODUCT_GENERATORS, THIRD_PARTY_NOTICES, manifest
 from lounge.files import File, digest, inspect_file, payload, write_file
 from lounge.layout import DEVELOPMENT_VERSION
 from lounge.result import LoungeError
+from tools.presets import DAILY_SKILLS
 
 
-EXPLICIT_FILES = {
+DAILY_SKILL_FILES = {"skills/upstream/matt/LICENSE"} | {
+    f"skills/upstream/matt/{name}/{path}" for name, paths in DAILY_SKILLS.items() for path in paths
+}
+EXPLICIT_FILES = DAILY_SKILL_FILES | {
     "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
     "templates/knowledge/README.md", "templates/repos/README.md",
     "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
@@ -36,6 +40,7 @@ EXPLICIT_FILES = {
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {
+    **dict.fromkeys(DAILY_SKILL_FILES, "MIT"),
     "harnesses/antigravity/LICENSE": "MIT",
     "harnesses/antigravity/plugin.json": "MIT",
 }
