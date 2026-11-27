@@ -18,10 +18,15 @@ def dependency_state(dependency: str) -> dict | None:
         raise ValueError(f"Unsupported dependency {dependency!r}")
     if location is None:
         return None
-    path = Path(location).resolve()
+    launcher = Path(location).absolute()
     try:
+        path = launcher.resolve(strict=True)
         observed = path.stat()
-    except FileNotFoundError:
+    except (FileNotFoundError, RuntimeError):
         return None
-    return {"location": str(path), "device": observed.st_dev, "inode": observed.st_ino,
-            "mode": observed.st_mode, "size": observed.st_size, "changedAtNs": observed.st_ctime_ns}
+    state = {"location": str(path), "device": observed.st_dev, "inode": observed.st_ino,
+             "mode": observed.st_mode, "size": observed.st_size, "changedAtNs": observed.st_ctime_ns}
+    if kind == "command" and launcher != path:
+        state["location"] = str(launcher)
+        state["resolvedLocation"] = str(path)
+    return state

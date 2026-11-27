@@ -76,6 +76,8 @@ class ProductInstallationTest(unittest.TestCase):
             listed | {"product-manifest.json"},
         )
         self.assertTrue({"bin/lounge", "docs/install.md", "docs/third-party.md"} <= listed)
+        self.assertTrue({"capabilities/docx/README.md", "capabilities/docx/capability.json",
+                         "capabilities/docx/document.py"} <= listed)
         performance = self.run_command(
             str(extracted / "bin/lounge"), "--home", str(self.home),
             "maintain", "performance", "--harness", "pi", "--json",

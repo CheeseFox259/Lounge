@@ -56,11 +56,15 @@ export default function (pi: ExtensionAPI) {
       stream.push({ type: "start", partial: message });
       const readPath = process.env.LOUNGE_FIXTURE_READ;
       const pdfSelected = tools.some(({ name }) => name === "lounge_pdf_text");
-      if (lastMessage?.role === "user" && (pdfSelected || readPath)) {
+      const commands: string[] = JSON.parse(process.env.LOUNGE_FIXTURE_COMMANDS ?? "[]");
+      const completed = messages.filter((entry) => entry.role === "toolResult" && entry.toolName === "bash").length;
+      const command = commands[completed];
+      if (command || (lastMessage?.role === "user" && (pdfSelected || readPath))) {
         const call = {
-          type: "toolCall" as const, id: pdfSelected ? "lounge-fixture-pdf" : "lounge-fixture-read",
-          name: pdfSelected ? "lounge_pdf_text" : "read",
-          arguments: { path: pdfSelected ? process.env.LOUNGE_FIXTURE_PDF ?? "sample.pdf" : readPath },
+          type: "toolCall" as const,
+          id: command ? `lounge-fixture-bash-${completed}` : pdfSelected ? "lounge-fixture-pdf" : "lounge-fixture-read",
+          name: command ? "bash" : pdfSelected ? "lounge_pdf_text" : "read",
+          arguments: command ? { command } : { path: pdfSelected ? process.env.LOUNGE_FIXTURE_PDF ?? "sample.pdf" : readPath },
         };
         message.content.push(call);
         message.stopReason = "toolUse";
