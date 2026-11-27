@@ -73,7 +73,8 @@ def git_resource(repo: Path, kind: str, source: str) -> bytes:
     return result.stdout
 
 
-def load_resource(root: Path, lock: dict) -> tuple[dict, list]:
+def load_resource(root: Path, lock: dict, *, verify_workspace_link: bool = True,
+                  perfect_pi_repo: Path | None = None, customizations: Path | None = None) -> tuple[dict, list]:
     entry = relative_path(root, f"skills/resources/{SKILL}.json")
     catalog = read_json(entry)
     require(set(catalog) == {"baseline", "perfectPi", "customizations"},
@@ -88,17 +89,19 @@ def load_resource(root: Path, lock: dict) -> tuple[dict, list]:
     require(folder_hash(source) == digest, "upstream skill hash differs from the pinned resource baseline")
     link = relative_path(root, f".agents/skills/{SKILL}")
     target = Path(f"../../skills/upstream/matt/{SKILL}")
-    require(link.is_symlink() and link.readlink() == target and link.resolve() == source,
-            f"workspace copy cannot be rebuilt from its relative link to {target}")
+    if verify_workspace_link:
+        require(link.is_symlink() and link.readlink() == target and link.resolve() == source,
+                f"workspace copy cannot be rebuilt from its relative link to {target}")
 
     pi = catalog["perfectPi"]
     require(set(pi) == {"revision", "base", "path", "sha256"}, "invalid Perfect Pi source fields")
     require(all(re.fullmatch(r"[0-9a-f]{40}", pi[field]) for field in ("revision", "base")),
             "invalid Perfect Pi baseline or revision")
     home = Path.home().resolve()
-    authority = relative_path(home, "perfect-pi")
-    require(authority.resolve() == authority and (authority / ".git").exists(),
-            "Perfect Pi copy cannot be rebuilt without its local Git repository at ~/perfect-pi")
+    authority = (perfect_pi_repo.expanduser().resolve() if perfect_pi_repo is not None
+                 else relative_path(home, "perfect-pi"))
+    require(authority.resolve() == authority and authority.is_dir(),
+            f"Perfect Pi copy cannot be rebuilt without its local Git repository at {authority}")
     path = relative_path(authority, pi["path"]).relative_to(authority)
     require(path == Path(f"skills/{SKILL}/SKILL.md"), "invalid Perfect Pi skill source path")
     revision = pi["revision"]
@@ -115,13 +118,22 @@ def load_resource(root: Path, lock: dict) -> tuple[dict, list]:
 
     sources = {
         "upstream": {"owner": UPSTREAM, "revision": pin, "sha256": digest,
-                     "source": str(source.relative_to(root)), "rebuild": str(link.relative_to(root))},
+                     "source": str(source.relative_to(root)),
+                     "rebuild": str((link if verify_workspace_link else source).relative_to(root))},
         "perfect-pi": {"owner": "Perfect Pi", "revision": revision, "sha256": pi["sha256"],
-                       "upstreamRevision": pi["base"], "source": f"~/perfect-pi/{path}",
+                       "upstreamRevision": pi["base"],
+                       "source": f"~/perfect-pi/{path}" if perfect_pi_repo is None else str(authority / path),
                        "rebuild": "Perfect Pi's managed SKILL.md at the pinned Git revision"},
     }
-    identities = set(sources)
-    customizations = catalog["customizations"]
+    changes = validate_customizations(catalog["customizations"], sources, pin)
+    if customizations is not None:
+        local = validate_customizations(read_json(customizations), sources, pin, reserved=(item["id"] for item in changes))
+        changes = [*changes, *({**item, "source": str(customizations)} for item in local)]
+    return sources, changes
+
+
+def validate_customizations(customizations: list, implementations: dict, pin: str, *, reserved=()) -> list:
+    identities = set(implementations).union(reserved)
     require(isinstance(customizations, list), "customizations must be an array")
     for change in customizations:
         fields = {"id", "scope", "baseline", "changes"}
@@ -144,10 +156,10 @@ def load_resource(root: Path, lock: dict) -> tuple[dict, list]:
         if "restrictWrites" in change:
             write_roots(change["restrictWrites"], identity)
         if "implementation" in changes:
-            require(changes["implementation"] in sources, f"unknown implementation in {identity}")
+            require(changes["implementation"] in implementations, f"unknown implementation in {identity}")
             require("project" not in scope and "task" not in scope,
                     f"project and task customizations cannot replace a skill implementation: {identity}")
-    return sources, customizations
+    return customizations
 
 
 def observed_copy(relative: str, digest: str | None = None) -> dict:
@@ -238,6 +250,24 @@ def compose(customizations: list, context: dict, native_roots: list[str] | None)
     }
 
 
+def inspect_resource(root: Path, *, harness: str, model_preference: str | None, project: str | None,
+                     task: str | None, native_report: Path | None, verify_workspace_link: bool = True,
+                     perfect_pi_repo: Path | None = None, customizations: Path | None = None) -> dict:
+    lock = read_json(relative_path(root, "skills/upstream/matt.lock.json"))
+    sources, changes = load_resource(root, lock, verify_workspace_link=verify_workspace_link,
+                                     perfect_pi_repo=perfect_pi_repo, customizations=customizations)
+    native = read_native_report(native_report)
+    resolved = compose(changes, {"harness": harness, "model": native["model"], "project": project, "task": task},
+                       native["writableRoots"])
+    for entry, change in zip(resolved["customizations"], changes):
+        entry["source"] = change.get("source", f"skills/resources/{SKILL}.json")
+    copies = ([observed_copy(PI_COPY, sources["perfect-pi"]["sha256"])] if harness == "pi"
+              else [observed_copy(path) for path in CODEX_COPIES])
+    return {"skill": SKILL, "harness": harness, "project": project, "task": task,
+            "modelPreference": model_preference, "sources": sources, "observedCopies": copies,
+            "resolved": resolved, "native": native}
+
+
 def inspect(root: Path, args: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Inspect one Lounge skill without changing native state.")
     parser.add_argument("--inspect-skill", choices=[SKILL], required=True)
@@ -248,27 +278,10 @@ def inspect(root: Path, args: list[str]) -> int:
     parser.add_argument("--native-report", type=Path)
     context = parser.parse_args(args)
     try:
-        lock = read_json(relative_path(root, "skills/upstream/matt.lock.json"))
-        sources, customizations = load_resource(root, lock)
-        native = read_native_report(context.native_report)
-        resolved = compose(customizations, {"harness": context.harness, "model": native["model"],
-                                             "project": context.project, "task": context.task},
-                           native["writableRoots"])
+        report = inspect_resource(root, harness=context.harness, model_preference=context.model_preference,
+                                  project=context.project, task=context.task, native_report=context.native_report)
     except RESOURCE_ERRORS as error:
         print(f"FAIL: {SKILL}: {error}", file=sys.stderr)
         return 1
-    copies = ([observed_copy(PI_COPY, sources["perfect-pi"]["sha256"])] if context.harness == "pi"
-              else [observed_copy(path) for path in CODEX_COPIES])
-    report = {
-        "skill": SKILL,
-        "harness": context.harness,
-        "project": context.project,
-        "task": context.task,
-        "modelPreference": context.model_preference,
-        "sources": sources,
-        "observedCopies": copies,
-        "resolved": resolved,
-        "native": native,
-    }
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 1 if resolved["conflicts"] else 0
+    return 1 if report["resolved"]["conflicts"] else 0

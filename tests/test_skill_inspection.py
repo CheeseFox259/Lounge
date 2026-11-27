@@ -121,6 +121,42 @@ class SkillInspectionTest(unittest.TestCase):
         codex = self.receipt("codex", "--native-report", str(report))
         self.assertEqual(codex["resolved"]["changes"], {"verify": "test", "response": "concise"})
 
+    def test_product_cli_explains_six_scopes_without_a_workspace_symlink(self):
+        self.link.unlink()
+        shutil.copytree(LOUNGE / "lounge", self.root / "lounge")
+        (self.root / "bin").mkdir()
+        launcher = shutil.copy2(LOUNGE / "bin/lounge", self.root / "bin/lounge")
+        changes = self.write_json("customizations.json", [
+            {"id": identity, "scope": scope, "baseline": self.upstream, "changes": {identity: "on"}}
+            for identity, scope in (
+                ("shared", {}), ("codex-workflow", {"harness": "codex"}),
+                ("model", {"model": "observed"}), ("pi-model", {"harness": "pi", "model": "observed"}),
+                ("codex-model", {"harness": "codex", "model": "observed"}),
+                ("project", {"project": "demo"}), ("task", {"task": "issue-42"}),
+            )
+        ])
+        native = self.write_json("native.json", {"model": "observed", "writableRoots": []})
+        scopes = {"shared", "harness", "model", "harness × model", "project", "task"}
+        for harness, expected in (("pi", "perfect-pi"), ("codex", "upstream")):
+            with self.subTest(harness=harness):
+                command = [launcher, "maintain", "inspect", "matt/implement", "--harness", harness,
+                           "--project", "demo", "--task", "issue-42", "--model-preference", "observed",
+                           "--customizations", str(changes), "--json"]
+                reported = subprocess.run([*command, "--native-report", str(native)], env=self.env,
+                                          capture_output=True, text=True, check=True)
+                facts = json.loads(reported.stdout)["facts"]["inspection"]
+                self.assertEqual(facts["native"]["source"], "caller-supplied-native-report")
+                self.assertEqual(facts["resolved"]["implementations"], [expected])
+                applicable = [rule for rule in facts["resolved"]["customizations"] if rule["status"] == "applicable"]
+                self.assertEqual({rule["scope"] for rule in applicable}, scopes)
+                self.assertIn(str(changes.resolve()), {rule["source"] for rule in applicable})
+                unknown = subprocess.run(command, env=self.env, capture_output=True, text=True, check=True)
+                report = json.loads(unknown.stdout)
+                self.assertIn("native.model", report["unknowns"])
+                excluded = {rule["scope"] for rule in report["facts"]["inspection"]["resolved"]["customizations"]
+                            if "model" in rule["mismatchedOrUnknown"]}
+                self.assertEqual(excluded, {"model", "harness × model"})
+
 
     def test_conflicting_keys_list_evidence_and_do_not_select_an_implementation(self):
         self.add_change("shared-workflow", {}, {"implementation": "upstream", "verify": "test"})

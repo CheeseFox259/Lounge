@@ -3,7 +3,7 @@ from __future__ import annotations
 import platform
 from pathlib import Path
 
-from tools.skill_resources import folder_hash
+from tools import skill_resources
 
 from .contracts import sha256
 from .files import checked_path, digest, inspect_file, read_document
@@ -85,6 +85,27 @@ def customization_inventory(layout: Layout) -> list[dict]:
     return rows
 
 
+def inspect_resource(layout: Layout, args) -> Result:
+    if args.id not in {skill_resources.SKILL, f"matt/{skill_resources.SKILL}"}:
+        raise LoungeError(3, f"No scoped Customization catalog for {args.id}")
+    try:
+        report = skill_resources.inspect_resource(
+            layout.product, harness=args.harness, model_preference=args.model_preference,
+            project=args.project, task=args.task,
+            native_report=args.native_report.expanduser().resolve() if args.native_report else None,
+            verify_workspace_link=layout.source, perfect_pi_repo=args.perfect_pi_repo,
+            customizations=args.customizations.expanduser().resolve() if args.customizations else None,
+        )
+    except skill_resources.RESOURCE_ERRORS as error:
+        raise LoungeError(4, f"Cannot inspect the pinned Customization catalog: {error}") from error
+    conflicts = report["resolved"]["conflicts"]
+    native = report["native"]
+    unknowns = tuple(f"native.{field}" for field in ("model", "writableRoots", "visibility", "activation")
+                     if native[field] in (None, "unknown"))
+    return Result({"inspection": report}, unknowns, code=4 if conflicts else 0,
+                  diagnostics=("Resolve conflicting Customization keys before selecting an implementation",) if conflicts else ())
+
+
 def preset_definitions(layout: Layout) -> list[dict]:
     root = checked_path(layout.product, "presets")
     definitions = []
@@ -152,7 +173,7 @@ def check_resource(layout: Layout, identity: str) -> Result:
     if resource["verification"] == "file-digest":
         return Result({"resource": resource, "localVerification": "observed-digest"}, ("effectiveVisibility",))
     if resource["verification"] == "pinned-inventory" and location is not None:
-        actual = folder_hash(Path(location).parent)
+        actual = skill_resources.folder_hash(Path(location).parent)
         if actual != resource["treeDigest"]:
             return Result({"resource": resource, "localVerification": "drift", "treeDigest": actual},
                           diagnostics=("Resource files differ from the approved upstream pin.",), code=4)

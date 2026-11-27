@@ -112,6 +112,10 @@ lounge maintain preview perfect-pi/implementation-workflow \
 
 `maintain contrast perfect-pi/model-habits` 审阅并按摘要执行固定 Perfect Pi 扩展的 Pi 模型对照。受控模型提供方保持本机认证与真实提供方独立。它比较同一原生任务实际发送给匹配模型和对照模型的提示。Workbench 的验收只覆盖受控原生任务。用旧版 `tools/workbench-skill.sh use --model PROVIDER/MODEL` 可显式打开单资源 Pi 交互会话。
 
+`lounge maintain inspect matt/implement --harness pi --json` 检查 `implement` 的固定官方上游和 Perfect Pi 派生，并解释适用的 Customization。也可选择 `--harness codex`。需要本机 Perfect Pi Git 对象库，默认读取 `~/perfect-pi`，也可通过 `--perfect-pi-repo PATH` 指定路径。命令从本地固定提交读取内容，不启动原生 Harness。
+
+用 `--project ID` 和 `--task ID` 指定上下文。`--native-report FILE` 接受含 `model` 和 `writableRoots` 的 JSON，记录调用方观测到的模型和可写目录。只传 `--model-preference` 时模型身份仍未知，模型定制不会匹配。`--customizations FILE` 可载入额外规则，文件为 JSON 数组，每项含 `id`、`scope`、匹配固定上游提交的 `baseline` 和 `changes`。`scope` 支持空对象、单独的 `harness`、`model`、`project` 或 `task`，以及 `harness` 与 `model` 的组合。同一变更键上的不兼容值会列出各自来源并暂停实现选择。可选的 `restrictWrites` 只与已报告的原生可写路径取交集。
+
 验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
 
 ## 选择与维护 Preset

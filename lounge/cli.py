@@ -144,6 +144,7 @@ def build_parser():
         ],
         "maintain": [
             ("inventory", "Inventory managed resources", None), ("show", "Inspect a resource", "id"),
+            ("inspect", "Explain scoped Customizations for a resource", "id"),
             ("check", "Check a resource without changing it", "id"), ("preview", "Review an upstream candidate", "id"),
             ("verify", "Verify an exact candidate", "id"), ("install", "Install a candidate without activating it", "id"),
             ("repair", "Restore an installed resource", "id"), ("rollback", "Roll back an approved resource revision", "id"),
@@ -164,7 +165,7 @@ def build_parser():
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health", "desktop",
+    read_only = {"list", "show", "inspect", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health", "desktop",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
@@ -221,6 +222,14 @@ def build_parser():
             if module == "maintain" and name == "use":
                 parser.add_argument("--harness", required=True, choices=("pi", "kimi"))
             if module == "maintain" and name == "contrast":
+                parser.add_argument("--perfect-pi-repo", type=Path, help="local Perfect Pi Git object source")
+            if module == "maintain" and name == "inspect":
+                parser.add_argument("--harness", required=True, choices=("pi", "codex"))
+                parser.add_argument("--project", help="project selector")
+                parser.add_argument("--task", help="task selector")
+                parser.add_argument("--model-preference", help="display the preference separately from the reported native model")
+                parser.add_argument("--native-report", type=Path, help="JSON with observed model and writable roots")
+                parser.add_argument("--customizations", type=Path, help="JSON array of additional scoped changes")
                 parser.add_argument("--perfect-pi-repo", type=Path, help="local Perfect Pi Git object source")
             if module == "maintain" and name == "inventory":
                 parser.add_argument("--live", action="store_true", help="probe CLI versions and Antigravity desktop bundle metadata")
@@ -348,6 +357,8 @@ def run(args, root, modules, aliases):
         return support_targets(args.harness, args.frontend)
     if args.command == "maintain" and args.action == "inventory":
         return inventory.resource_inventory(layout, live=args.live)
+    if args.command == "maintain" and args.action == "inspect":
+        return inventory.inspect_resource(layout, args)
     if args.command == "maintain" and args.action in {"show", "check"}:
         return inventory.check_resource(layout, args.id) if args.action == "check" else inventory.show_resource(layout, args.id)
     if args.command == "maintain":
