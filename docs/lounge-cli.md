@@ -46,6 +46,28 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
 - `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
+## 多资源 Workbench
+
+`lounge maintain inventory` 列出资源与兼容组 ID。`maintain preview` 可审阅一个资源或整个组，用 `--also ID` 加入其它资源或组。传入本地 Matt Git 对象库和完整目标提交。Perfect Pi 对象库默认是 `~/perfect-pi`，可用 `--perfect-pi-repo` 指定。缺少 Git 对象时输出 `INVESTIGATION_FAILED`，对象内容相同则输出 `NO_CHANGES`。需要复查历史上的 Perfect Pi 派生版本时，显式指定 `--perfect-pi-ref COMMIT`。
+
+```sh
+lounge maintain preview perfect-pi/implementation-workflow \
+  --also matt/implementation-workflow --upstream-repo /path/to/matt-skills.git \
+  --ref COMMIT --decisions decisions.json --json
+```
+
+预览给出每项旧基线、本地内容、新上游、受影响和计划采用的 Preset、冲突以及固定文件摘要。`--decisions` 使用资源 ID 作为键。条目可为 `"adopt"`、`"keep-local"`、`"defer"` 或 `"retire"`。`"adapt"` 按算法自动合并不冲突的文件，显式适配则提供 `{"decision":"adapt","files":{"SKILL.md":"完整文本"}}`。`files` 值为 `null` 时从候选移除该文件。`defer` 保留本地文件与旧修订的基线，`keep-local` 则明确选用本地实现。冲突或缺少组合依赖时，修订决定并重新生成候选。
+
+使用 `maintain verify CANDIDATE` 审阅验证命令的原生可执行文件绑定和权限，然后以该命令返回的摘要运行 `--apply DIGEST`。Workbench 在独立临时环境中启动 Pi 和 Kimi Code 受控任务，按候选范围选择 Harness。在每种 Harness 的同一个任务中读取全部有效技能与技能依赖。手动调用的技能也会读取并校验，但模型列表仍遵循其 frontmatter。运行库声明需有受支持的固定安装路径，技能附带脚本只列入计划。
+
+使用 `maintain install CANDIDATE --owner perfect-pi --owner upstream` 预览多所有者写入，也可只选一个所有者。再次按命令返回的摘要应用。Workbench 将文件作为非活动投影各自保存在私有 Local State，记录已安装、失败与未执行项目。部分成功时，检查各项诊断后重试同一审批，或用 `maintain repair REVISION --owner OWNER` 从已批准的固定内容恢复。安装项、Workbench 默认与 Harness 默认独立。
+
+`maintain use REVISION --harness pi` 或 `--harness kimi` 审阅并启动一次受控原生任务。获得检查回执和会话引用后可继续使用其它修订。用 `maintain health REVISION` 复验整组。用 `maintain rollback REVISION` 审阅将健康修订设置为 Workbench 默认的计划，之后可以用 `maintain use default --harness pi`。`maintain remove REVISION` 仅能移除无默认或会话引用的本地修订。
+
+`maintain contrast perfect-pi/model-habits` 审阅并按摘要执行固定 Perfect Pi 扩展的 Pi 模型对照。受控模型提供方保持本机认证与真实提供方独立。它比较同一原生任务实际发送给匹配模型和对照模型的提示。Workbench 的验收只覆盖受控原生任务。用旧版 `tools/workbench-skill.sh use --model PROVIDER/MODEL` 可显式打开单资源 Pi 交互会话。
+
+验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
+
 ## 共同对象
 
 JSON 对象使用 `schemaVersion: 1`。带 SHA-256 的公开标识使用完整小写十六进制。文档摘要以 UTF-8 编码、按键排序的紧凑 JSON 计算。文件摘要以原始字节计算，文件状态同时带权限模式。

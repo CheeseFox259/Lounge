@@ -30,6 +30,8 @@ EXPLICIT_FILES = {
     "harnesses/antigravity/plugin.json", "harnesses/antigravity/LICENSE",
     "presets/minimal-coding.json", "presets/reviewer.json",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
+    "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",
+    "docs/v1.0-workbench-evidence.md",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {
