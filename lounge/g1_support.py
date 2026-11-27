@@ -66,6 +66,8 @@ def support_targets(harness=None, frontend=None):
         tasks = DESKTOP_WORK if interface == "desktop" else CLI_WORK
         if name == "pi":
             tasks = {**tasks, **PI_WORK}
+        if name == "codex":
+            tasks = {**tasks, "preset/backend": PI_WORK["preset/backend"]}
         for operation, task in tasks.items():
             evidence = list(MECHANICAL.get((name, interface, operation), ()))
             limits = [task, "Real task, exact model and runtime enforcement await release verification."]

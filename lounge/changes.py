@@ -203,7 +203,10 @@ class Operations:
                 observed = file_record(inspect_file(target))
             elif condition["kind"] == "markdown-index":
                 omitted = set(condition["omit"])
-                observed = {entry.name: file_record(inspect_file(entry)) for entry in target.glob("*.md")
+                pattern = condition.get("pattern", "*.md")
+                if pattern not in {"*.md", "*.json"}:
+                    raise LoungeError(4, "Unrecognized Change Plan index pattern")
+                observed = {entry.name: file_record(inspect_file(entry)) for entry in target.glob(pattern)
                             if entry.name not in omitted}
             else:
                 raise LoungeError(4, "Unrecognized Change Plan precondition")

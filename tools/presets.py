@@ -29,8 +29,14 @@ FIELDS = {
 PRESET_ID = re.compile(r"[a-z][a-z0-9-]*/[a-z][a-z0-9-]*")
 VERSION = re.compile(r"\d+\.\d+\.\d+")
 OPTIONAL_FIELDS = {"derivedFrom", "skillSummaries", "extensions", "toolboxCapabilities", "compatibilityGroups", "adapters"}
-ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding"}, "claude": {"native-coding"},
+ADAPTERS = {"pi": {"wardrobe"}, "codex": {"native-coding", "native-project-sandbox"}, "claude": {"native-coding"},
             "kimi": {"native-coding"}, "antigravity": {"native-plan"}}
+DAILY_SKILLS = {
+    "implement": ("SKILL.md",),
+    "tdd": ("SKILL.md", "tests.md", "mocking.md"),
+    "code-review": ("SKILL.md",),
+    "diagnosing-bugs": ("SKILL.md", "scripts/hitl-loop.template.sh"),
+}
 
 
 def document_digest(value: dict) -> str:
@@ -60,7 +66,9 @@ def definition(value: dict) -> dict:
             "invalid skill summary allowlist")
     for field in ("extensions", "toolboxCapabilities", "compatibilityGroups"):
         values = value.get(field, [])
-        require(ordered_names(values) and all(PRESET_ID.fullmatch(item) for item in values), f"invalid {field} list")
+        require(ordered_names(values) and all(PRESET_ID.fullmatch(item) or
+                    (field == "compatibilityGroups" and re.fullmatch(r"[0-9a-f]{64}", item)) for item in values),
+                f"invalid {field} list")
     adapters = value.get("adapters", {})
     require(isinstance(adapters, dict) and adapters.keys() <= ADAPTERS.keys()
             and all(isinstance(strategy, str) and strategy in ADAPTERS[harness]
@@ -147,7 +155,8 @@ def pi_review(value: dict) -> tuple[dict, bytes]:
     minimal = "agent-lounge/minimal-coding" in (value["id"], value.get("derivedFrom", {}).get("id"))
     skill_summaries = value.get("skillSummaries", [] if minimal else None)
     mapping = {capability: PI_TOOLS[capability] for capability in capabilities}
-    environment = {"preset": preset, "revisionPolicy": "exact", "skillSummaries": skill_summaries, "capabilities": mapping,
+    environment = {"preset": preset, "definitionDigest": document_digest(value),
+                   "revisionPolicy": "exact", "skillSummaries": skill_summaries, "capabilities": mapping,
                    "customizations": value["customizations"], "scope": value["scope"],
                    "deviceRequirements": value["deviceRequirements"]}
     template = (ROOT / "harnesses/pi" / PI_ADAPTER).read_text(encoding="utf-8")
@@ -155,14 +164,15 @@ def pi_review(value: dict) -> tuple[dict, bytes]:
     require(count == 1, "Pi tool scope template must have one environment definition")
     adapter_bytes = source.encode()
     adapter = {"path": PI_ADAPTER, "sha256": hashlib.sha256(adapter_bytes).hexdigest()}
+    skill_assets = {name: hashlib.sha256(source).hexdigest() for name, source in pi_skill_assets(value).items()}
     return {
         "preset": preset,
-        "digest": document_digest({"definition": value, "adapter": adapter}),
+        "digest": document_digest({"definition": value, "adapter": adapter, "skillAssets": skill_assets}),
         "adapter": adapter, "scope": value["scope"], "mode": "exact",
         "addedCapabilities": sorted(set(capabilities) - set(original)),
         "removedCapabilities": sorted(set(original) - set(capabilities)),
         "tools": [tool for tools in mapping.values() for tool in tools],
-        "skillSummaries": skill_summaries,
+        "skillSummaries": skill_summaries, "skillAssets": skill_assets,
         "customizations": value["customizations"], "modelPreference": value["modelPreference"],
         "deviceRequirements": value["deviceRequirements"], "compatibility": value["compatibility"],
         "verification": ["Review the native import plan", "Start a clean Pi session and verify actual active tools"],
@@ -174,17 +184,34 @@ def review(value: dict) -> dict:
     return pi_review(value)[0]
 
 
+def pi_skill_assets(value: dict) -> dict[str, bytes]:
+    names = [name for name in value.get("skillSummaries", []) if name in DAILY_SKILLS]
+    root = ROOT / "skills/upstream/matt"
+    files = {f"skills/{name}/{path}": (root / name / path).read_bytes()
+             for name in names for path in DAILY_SKILLS[name]}
+    if files:
+        files["THIRD_PARTY_LICENSE.txt"] = (root / "LICENSE").read_bytes()
+    return files
+
+
 def pi_package(value: dict) -> tuple[dict, dict]:
     report, adapter_bytes = pi_review(value)
     require(report["tools"], "select at least one Capability before preparing a Pi Preset")
     require(not value["customizations"], "explicit Customization resolution is required before Pi import")
     role = value["role"]
+    skills = pi_skill_assets(value)
+    require(all(hashlib.sha256(content).hexdigest() == report["skillAssets"].get(path)
+                for path, content in skills.items()) and skills.keys() == report["skillAssets"].keys(),
+            "Native skill assets changed during review")
     preset = {key: value[key] for key in ("schemaVersion", "id", "name", "version", "compatibility")}
     preset.update(packages={"self": {"source": "."}}, resources=[
         {"package": "self", "kind": "extensions", "include": [PI_ADAPTER]},
     ], persona={"append": [
         *role["instructions"], f"Required input: {', '.join(role['inputs'])}.", role["output"], role["completion"],
     ]})
+    selected_skills = [name for name in skills if name.endswith("/SKILL.md")]
+    if selected_skills:
+        preset["resources"].append({"package": "self", "kind": "skills", "include": selected_skills})
     manifest = {
         "name": value["id"].replace("/", "-"), "version": value["version"], "private": True, "type": "module",
         "pi": {"extensions": [PI_ADAPTER]},
@@ -194,7 +221,7 @@ def pi_package(value: dict) -> tuple[dict, dict]:
                        for item in value["deviceRequirements"] if item.get("kind") == "command"]
     if native_bindings:
         manifest["wardrobe"]["deviceBindings"] = native_bindings
-    package = {"profile.json": value, "preset.json": preset, "package.json": manifest, PI_ADAPTER: adapter_bytes}
+    package = {"profile.json": value, "preset.json": preset, "package.json": manifest, PI_ADAPTER: adapter_bytes, **skills}
     return report, package
 
 
@@ -212,10 +239,12 @@ def prepare_pi(value: dict, destination: Path, approved: str, *, allow_degraded:
         stage = Path(temporary) / "package"
         stage.mkdir()
         for name, content in package.items():
+            target = stage / name
+            target.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(content, bytes):
-                (stage / name).write_bytes(content)
+                target.write_bytes(content)
             else:
-                write_json(stage / name, content)
+                write_json(target, content)
         stage.rename(destination)
     return {"status": "PREPARED", "packageDirectory": str(destination), "digest": report["digest"],
             "nativeStart": "blocked" if any(item["required"] and item["state"] != "available" for item in bindings)

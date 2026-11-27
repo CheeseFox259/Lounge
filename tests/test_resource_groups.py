@@ -145,3 +145,35 @@ class ResourceGroupsTest(unittest.TestCase):
     def apply(self, action, identity, *args):
         plan = self.lounge(action, identity, *args)["facts"]["plan"]
         return self.lounge(action, identity, *args, "--apply", plan["digest"])["facts"]
+
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi 2.7.2")
+    def test_preset_receipt_consumes_verified_group_and_protects_it_from_removal(self):
+        identity = self.preview(self.target)["facts"]["candidate"]["candidateDigest"]
+        self.apply("verify", identity)
+        installed = self.apply("install", identity, "--owner", "upstream")
+        project = self.root / "project"
+        project.mkdir()
+
+        def apply(*args):
+            def run(arguments):
+                result = subprocess.run([str(self.product / "bin/lounge"), "--source", *arguments, "--json"],
+                                        env=self.env, cwd=self.root, capture_output=True, text=True, timeout=30)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                return json.loads(result.stdout)["facts"]
+            return run((*args, "--apply", run(args)["plan"]["digest"]))
+
+        operations = ("--operation", "read", "--operation", "write", "--operation", "shell")
+        apply("project", "add", "example", "--path", str(project))
+        apply("project", "grant", "example", "--harness", "kimi", *operations)
+        apply("door", "scope", "daily", "--project", "example", "--harness", "kimi", "--role", "daily-coding", *operations)
+        apply("preset", "install", "daily-coding", "--harness", "kimi")
+        selected = apply("preset", "use", "daily-coding", "--harness", "kimi", "--task", "daily",
+                         "--allow-fallback", "--group", identity)["environment"]
+        group = next(row for row in selected["resources"] if row["kind"] == "compatibility-group")
+        self.assertEqual(group["revision"], identity)
+        self.assertEqual(group["state"], "verified-prepared")
+        self.assertEqual(group["nativeState"], "unknown")
+        self.assertEqual(set(group["skills"]), set(SKILLS))
+        self.assertEqual(Path(group["skills"]["tdd"]).parent.parent,
+                         Path(installed["revisionDirectory"]) / "installed/upstream")
+        self.assertIn("task Environment Receipt daily", self.lounge("remove", identity, code=3)["diagnostics"][0])

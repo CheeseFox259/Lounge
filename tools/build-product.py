@@ -19,9 +19,13 @@ from lounge.contracts import PRODUCT_GENERATORS, THIRD_PARTY_NOTICES, manifest
 from lounge.files import File, digest, inspect_file, payload, write_file
 from lounge.layout import DEVELOPMENT_VERSION
 from lounge.result import LoungeError
+from tools.presets import DAILY_SKILLS
 
 
-EXPLICIT_FILES = {
+DAILY_SKILL_FILES = {"skills/upstream/matt/LICENSE"} | {
+    f"skills/upstream/matt/{name}/{path}" for name, paths in DAILY_SKILLS.items() for path in paths
+}
+EXPLICIT_FILES = DAILY_SKILL_FILES | {
     "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
     "capabilities/xlsx/README.md", "capabilities/xlsx/capability.json", "capabilities/xlsx/read.py",
     "templates/knowledge/README.md", "templates/repos/README.md",
@@ -31,6 +35,7 @@ EXPLICIT_FILES = {
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",
     "harnesses/antigravity/plugin.json", "harnesses/antigravity/LICENSE",
     "presets/minimal-coding.json", "presets/daily-coding.json", "presets/reviewer.json",
+    "presets/backend.json", "docs/preset-backend.md",
     "tools/presets.py", "tools/preset_bindings.py", "tools/preset_share.py", "tools/preset-recovery.mjs",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
     "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",
@@ -38,6 +43,7 @@ EXPLICIT_FILES = {
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {
+    **dict.fromkeys(DAILY_SKILL_FILES, "MIT"),
     "harnesses/antigravity/LICENSE": "MIT",
     "harnesses/antigravity/plugin.json": "MIT",
 }

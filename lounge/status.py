@@ -4,8 +4,8 @@ import shutil
 import subprocess
 
 from .changes import Operations
-from .contracts import HARNESSES, environment_receipt, identifier, manifest
-from .files import digest, read_document
+from .contracts import HARNESSES, manifest
+from .files import read_document
 from .layout import DEVELOPMENT_VERSION, PRODUCT, Layout
 from .product import MANIFEST, installation_health, receipt
 from .result import LoungeError, Result
@@ -56,15 +56,12 @@ def status(layout: Layout, *, task: str | None = None, effective: bool = False, 
     }
     unknowns = []
     if task:
-        identifier(task)
-        data = read_document(layout.state / "tasks" / digest(str(layout.home).encode()) / f"{task}.json")
+        from .preset_sessions import read_receipt
+        _, _, recorded = read_receipt(layout, task, optional=True)
         facts["requestedTask"] = task
-        if data is None:
+        if recorded is None:
             unknowns.append("taskRecord")
         else:
-            recorded = environment_receipt(data)
-            if recorded["taskId"] != task:
-                raise LoungeError(4, "Requested task does not match its recorded identity")
             facts["taskRecord"] = recorded
     if effective:
         facts["effectiveEnvironment"] = facts["taskRecord"]
