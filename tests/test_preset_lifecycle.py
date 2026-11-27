@@ -244,7 +244,7 @@ class PresetLifecycleTest(unittest.TestCase):
         self.apply("preset", "release", "daily")
         self.command("preset", "restore", "daily", code=4)
 
-    def test_interactive_native_coding_carries_the_role_and_registered_guidance(self):
+    def test_interactive_native_coding_passes_the_role_and_registered_guidance_at_startup(self):
         project = self.root / "demo"
         project.mkdir()
         guide = project / "guidance.md"
