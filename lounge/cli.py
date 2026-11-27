@@ -117,7 +117,7 @@ def build_parser():
             parser.add_argument("--operation", action="append", choices=sorted(access.PERMISSIONS))
         if name == "permissions":
             parser.add_argument("--task", required=True)
-            parser.add_argument("--role", choices=access.ROLES, required=True)
+            parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
 
     specs = {
         "bookshelf": [("list", "Find shared knowledge", None), ("show", "Read shared knowledge", "id")],
@@ -194,6 +194,13 @@ def build_parser():
                 if name == "create":
                     parser.add_argument("--name", help="the new Preset display name")
                     parser.add_argument("--task", help="existing task for --from current")
+                if name == "use":
+                    parser.add_argument("--task", required=True, help="select a Preset for an approved task scope")
+                    parser.add_argument("--allow-fallback", action="store_true", help="review a native alternative")
+                    parser.add_argument("--allow-degraded", action="store_true", help="accept unavailable optional resources")
+                    parser.add_argument("--capability", action="append", default=[], help="include a task's Toolbox acquisition")
+                    parser.add_argument("--group", action="append", default=[], help="include an installed Workbench revision digest")
+                    parser.add_argument("--native-revision", help="select an exact verified Pi Wardrobe revision")
                 if name == "export":
                     parser.add_argument("--output", type=Path, required=True)
                     parser.add_argument("--catalog", type=Path, help="public resource catalog for referenced Customizations")
@@ -221,7 +228,7 @@ def build_parser():
                 parser.add_argument("--project", required=name in {"scope", "review"}, help="registered project identity")
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
-                    parser.add_argument("--role", choices=access.ROLES, required=True)
+                    parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
                     parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
                 elif name != "review":
                     parser.add_argument("--preset", help="selected Preset identity")

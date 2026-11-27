@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 
@@ -9,6 +10,14 @@ const scope = 'Recovery covers the recorded Preset environment. Project code, kn
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 const isFile = path => typeof path === 'string' && statSync(path, { throwIfNoEntry: false })?.isFile();
 const isDirectory = path => typeof path === 'string' && statSync(path, { throwIfNoEntry: false })?.isDirectory();
+
+function observedFile(path) {
+  const real = realpathSync(path);
+  const content = readFileSync(real);
+  const metadata = statSync(real);
+  if (!metadata.isFile()) throw new Error('Expected a verified native revision file.');
+  return { path: real, state: { sha256: createHash('sha256').update(content).digest('hex'), mode: metadata.mode & 0o7777 } };
+}
 
 async function wardrobe(options) {
   const location = options['wardrobe-dir'] || process.env.LOUNGE_WARDROBE_DIR;
@@ -200,12 +209,60 @@ function assertPiArguments(args) {
   }
 }
 
+function inspectProfile(native, store, selector, options) {
+  if (!sessionIdPattern.test(selector) || !referencePattern.test(options.preset || '')
+      || !/^[a-f0-9]{64}$/.test(options['adapter-digest'] || '')) {
+    throw new Error('Use an exact Wardrobe revision, Preset identity and adapter digest.');
+  }
+  const config = store.read();
+  const profile = Object.hasOwn(config.profiles, selector) ? config.profiles[selector] : null;
+  if (!profile || profile.id !== selector || profile.revision !== selector) {
+    throw new Error('Install and verify the exact approved revision in Pi Wardrobe first.');
+  }
+  const plans = new native.PlanStore(store.nativeDir);
+  const plan = plans.read(selector);
+  if (plan.planId !== selector || plan.identity.id !== options.preset || plan.approved?.digest !== plan.digest
+      || !native.digestMatches(plan)) {
+    throw new Error('The Wardrobe revision does not match the approved Preset identity.');
+  }
+  const executable = process.env.WARDROBE_PI_CLI;
+  const runtime = { pi: native.currentPiVersion(), node: process.version, platform: process.platform, arch: process.arch };
+  const cache = native.readJson(profile.cache);
+  if (!runtime.pi || cache?.pi !== runtime.pi || cache.node !== runtime.node || cache.platform !== runtime.platform) {
+    throw new Error('Verify this Wardrobe revision with the current Pi and Node versions.');
+  }
+  native.checkNativeProfile(store, profile);
+  const adapters = profile.resources.filter(resource => basename(resource.path) === 'preset-tool-scope.ts');
+  if (adapters.length !== 1 || observedFile(adapters[0].path).state.sha256 !== options['adapter-digest']) {
+    throw new Error('The installed Pi extension differs from the reviewed shared Preset.');
+  }
+  const settings = join(profile.agentDir, 'settings.json');
+  const tools = read(settings).defaultTools;
+  if (!isDeepStrictEqual(tools, plan.agent?.settings?.defaultTools)) {
+    throw new Error('Restore the approved native tool selection before launching.');
+  }
+  const deviceRequirements = native.deviceBindingStatus(store, profile).map(({ item, error }) => ({
+    id: item.id, required: item.required, state: error ? 'missing' : 'available',
+  }));
+  if (deviceRequirements.some(({ required, state }) => required && state !== 'available')) {
+    throw new Error(`Bind the required device commands in Pi Wardrobe before starting ${selector}.`);
+  }
+  const sources = [store.path, join(plans.root, `${selector}.json`), profile.cache, settings, executable,
+    ...profile.resources.map(resource => resource.path)];
+  const bindings = join(store.root, 'bindings.json');
+  if (isFile(bindings)) sources.push(bindings);
+  const preconditions = [...new Set(sources)].map(observedFile);
+  return { profile, report: { status: 'READY', revision: selector, digest: plan.digest, runtime, tools,
+    deviceRequirements, preconditions } };
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const separator = args.indexOf('--');
   const piArgs = separator < 0 ? [] : args.splice(separator).slice(1);
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
-    ['agent-dir', 'wardrobe-dir', 'pi', 'harness', 'task', 'preset', 'revision'].map(name => [name, { type: 'string' }]),
+    ['agent-dir', 'wardrobe-dir', 'pi', 'harness', 'task', 'preset', 'revision', 'adapter-digest']
+      .map(name => [name, { type: 'string' }]),
   ) });
   const [command, selector, ...extra] = positionals;
   if (command === 'record-task' && !selector && !piArgs.length) {
@@ -216,12 +273,18 @@ async function main() {
     console.log(JSON.stringify(taskEnvironment({ harness, taskId: task, presetId: preset, revision }), null, 2));
     return;
   }
-  if (!['inspect-pi', 'resume-pi', 'fork-pi'].includes(command) || !selector || extra.length) {
+  if (!['inspect-pi', 'resume-pi', 'fork-pi', 'inspect-profile-pi', 'run-profile-pi'].includes(command) || !selector || extra.length) {
     throw new Error('Usage: preset-recovery.mjs inspect-pi | resume-pi | fork-pi SESSION [options] [-- PI_ARGS], or record-task.');
   }
   assertPiArguments(piArgs);
   const native = await wardrobe(values);
   const store = new native.NativeStore(native.agentDir);
+  if (command === 'inspect-profile-pi' || command === 'run-profile-pi') {
+    const { report, profile } = inspectProfile(native, store, selector, values);
+    if (command === 'inspect-profile-pi') console.log(JSON.stringify(report));
+    else native.executeProfile(await native.profileInvocation(store, profile, { args: piArgs }));
+    return;
+  }
   const session = findSession(native, store, selector);
   const config = store.read();
   const profile = session.binding && Object.hasOwn(config.profiles, session.binding.profile)

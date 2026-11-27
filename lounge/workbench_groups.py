@@ -348,16 +348,23 @@ def repair_group(revision, identity, args):
                   next_actions=("Resolve the owner diagnostic and retry the exact Repair.",) if failed else ())
 
 
-def references(directory, identity):
+def references(directory, identity, *, layout=None):
     found = ["Workbench default"] if current_default(directory) == identity else []
     sessions = checked_path(directory, "sessions")
     for path in sorted(sessions.glob("*.json")):
         if read_record(sessions, path.name).get("revision") == identity:
             found.append(f"session {path.stem}")
+    if layout is not None:
+        tasks = checked_path(layout.state, f"tasks/{digest(str(layout.home).encode())}")
+        for path in sorted(tasks.glob("*.json")):
+            value = read_record(tasks, path.name)
+            if any(item.get("kind") == "compatibility-group" and item.get("revision") == identity
+                   for item in value["resources"]):
+                found.append(f"task Environment Receipt {path.stem}")
     return found
 
 
-def revision_operation(directory, revision, identity, args):
+def revision_operation(directory, revision, identity, args, *, layout=None):
     manifest, files, receipt = installed_state(revision, identity)
     action = args.action
     selected = current_default(directory)
@@ -365,7 +372,7 @@ def revision_operation(directory, revision, identity, args):
         return Result({"status": "HEALTHY", "revision": identity,
                        "nativeChecks": full_native_health(revision, manifest, files, receipt)})
     if action == "remove":
-        if found := references(directory, identity):
+        if found := references(directory, identity, layout=layout):
             raise LoungeError(3, f"Revision is referenced by {', '.join(found)}")
         plan = operation_plan(action, identity, revision, {"defaultRevision": selected})
         if result := approve(args, plan):
@@ -461,6 +468,6 @@ def run(layout, args):
                 return install_group(directory, candidate, revision, identity, args)
             if args.action == "repair":
                 return repair_group(revision, identity, args)
-            return revision_operation(directory, revision, identity, args)
+            return revision_operation(directory, revision, identity, args, layout=layout)
     except RESOURCE_ERRORS as error:
         raise LoungeError(4, str(error)) from error

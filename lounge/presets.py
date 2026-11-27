@@ -463,4 +463,5 @@ def run(layout: Layout, args) -> Result:
         return import_inactive(layout, args)
     if action == "default":
         return default(layout, args)
-    raise LoungeError(3, f"preset {action} has no managed task route yet")
+    from .preset_sessions import session_operation
+    return session_operation(layout, args)
