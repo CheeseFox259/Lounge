@@ -1,0 +1,11 @@
+# 第三方来源与许可证
+
+| 组件 | 随包内容 | 许可证和来源 |
+| --- | --- | --- |
+| Antigravity 插件描述 | `harnesses/antigravity/plugin.json` | MIT。版权与许可原文见 `harnesses/antigravity/LICENSE`。 |
+| Matt Pocock Skills | 固定来源和摘要引用 `skills/upstream/matt.lock.json` | 上游仓库 `mattpocock/skills`，以锁文件所列修订为准。技能实现由原发布方分发。 |
+| Perfect Pi | 派生来源引用 `skills/resources/implement.json` | 修订、派生基线和摘要收录在同一引用文件。 |
+| Pi、Pi Wardrobe、Codex、Claude Code、Kimi Code、Antigravity 和 Char | 原生运行时或外部集成引用 | 通过各自管理器取得，适用各自的授权条款。 |
+| Node.js、Poppler 的 `pdftotext` | PDF 能力可选运行时 | 通过各自管理器取得，适用各自的授权条款。 |
+
+Product Manifest 逐项记录包内文件的许可证标签和 SHA-256。Agent Lounge 自有内容当前以 `LicenseRef-Agent-Lounge-Unspecified` 标注，正式发行前需确认授权。

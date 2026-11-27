@@ -1,11 +1,25 @@
 from __future__ import annotations
 
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+from unicodedata import normalize
 
 from .files import relative
 from .result import LoungeError
+
+
+HARNESSES = {"pi": "pi", "codex": "codex", "claude": "claude", "kimi": "kimi", "antigravity": "agy"}
+HOME_TEMPLATES = {"AGENTS.md": None, "knowledge/README.md": None, "repos/README.md": None, "CLAUDE.md": "claude"}
+THIRD_PARTY_NOTICES = "docs/third-party.md"
+PRODUCT_GENERATORS = {
+    "launcher": {"owner": "launcher", "path": "lounge"},
+    "adapters": {
+        harness: {"owner": "launcher", "path": f"lounge-{harness}", "executable": executable}
+        for harness, executable in HARNESSES.items()
+    },
+    "homeTemplates": HOME_TEMPLATES,
+}
 
 
 def record(value: object, fields: str, label: str, *, code: int = 4) -> dict:
@@ -29,9 +43,9 @@ def identifier(value: str, *, code: int = 2) -> str:
 
 
 def manifest(value: dict) -> dict:
-    value = record(
-        value, "version sourceCommit platforms python files entrypoint verification migrationVersion", "Product Manifest",
-    )
+    fields = "version sourceCommit platforms python files entrypoint verification migrationVersion"
+    has_generation = isinstance(value, dict) and "generators" in value
+    value = record(value, fields + (" generators thirdPartyNotices" if has_generation else ""), "Product Manifest")
     if not isinstance(value["version"], str) or not re.fullmatch(
         r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", value["version"],
     ):
@@ -39,11 +53,18 @@ def manifest(value: dict) -> dict:
     commit = value["sourceCommit"]
     if commit is not None and (not isinstance(commit, str) or not re.fullmatch("[a-f0-9]{40}", commit)):
         raise LoungeError(4, "Invalid Product source commit")
+    if commit is None and not value["version"].endswith("-dev"):
+        raise LoungeError(4, "A fixed Product version requires a source commit")
+    if has_generation and (value["generators"] != PRODUCT_GENERATORS or value["thirdPartyNotices"] != THIRD_PARTY_NOTICES):
+        raise LoungeError(4, "Invalid Product generators or third-party notices")
     if (value["platforms"] != ["darwin"] or value["python"] != ">=3.11"
-            or value["migrationVersion"] != 1 or value["entrypoint"] != "bin/lounge"
+            or type(value["migrationVersion"]) is not int or value["migrationVersion"] != 1
+            or value["entrypoint"] != "bin/lounge"
             or value["verification"] != ["doctor", "version"] or not isinstance(value["files"], list)):
         raise LoungeError(4, "Unsupported Product runtime, entrypoint, or verification")
     seen = set()
+    file_keys = {"product-manifest.json"}
+    parent_keys = set()
     for entry in value["files"]:
         if not isinstance(entry, dict) or set(entry) != {"path", "kind", "sha256", "mode", "license"}:
             raise LoungeError(4, "Invalid Product file")
@@ -52,17 +73,27 @@ def manifest(value: dict) -> dict:
         path = relative(entry["path"])
         if any(part.startswith(".") for part in Path(path).parts):
             raise LoungeError(4, f"Private path is not a Product file: {path}")
-        if path in seen or path == "product-manifest.json":
+        path_key = normalize("NFC", path).casefold()
+        if path_key in file_keys:
             raise LoungeError(4, f"Duplicate Product file {path}")
+        file_keys.add(path_key)
+        parent_keys.update(parent.as_posix() for parent in PurePosixPath(path_key).parents)
         seen.add(path)
-        if (entry["kind"] not in ("product", "home-template") or entry["mode"] not in (0o644, 0o755)
+        if (entry["kind"] not in ("product", "home-template")
+                or type(entry["mode"]) is not int or entry["mode"] not in (0o644, 0o755)
                 or not isinstance(entry["license"], str) or not entry["license"]):
             raise LoungeError(4, f"Invalid ownership, file mode, or license for {path}")
         if (entry["kind"] == "home-template") != path.startswith("templates/"):
             raise LoungeError(4, f"Incorrect template ownership for {path}")
+        if entry["kind"] == "home-template" and path.removeprefix("templates/") not in HOME_TEMPLATES:
+            raise LoungeError(4, f"Unknown Home template {path}")
         if path == value["entrypoint"] and entry["mode"] != 0o755:
             raise LoungeError(4, "Product entrypoint must be executable")
         sha256(entry["sha256"])
+    if file_keys & parent_keys:
+        raise LoungeError(4, "Product file conflicts with a directory")
+    if has_generation and THIRD_PARTY_NOTICES not in seen:
+        raise LoungeError(4, "Product Manifest is missing its third-party notices")
     if "bin/lounge" not in seen or "lounge/cli.py" not in seen:
         raise LoungeError(4, "Product Manifest is missing its entrypoint or CLI implementation")
     return value
@@ -84,6 +115,19 @@ def install_receipt(value: dict) -> dict:
         relative(path)
         file_state(state)
     file_state(value["launcherState"])
+    for harness, adapter in value["adapters"].items():
+        if (harness not in HARNESSES or not isinstance(adapter, dict)
+                or set(adapter) != {"state", "executable", "launcher", "launcherState"}):
+            raise LoungeError(4, "Invalid installed Harness adapter")
+        if adapter["state"] == "installed":
+            for field in ("executable", "launcher"):
+                if not isinstance(adapter[field], str) or not Path(adapter[field]).is_absolute():
+                    raise LoungeError(4, f"Invalid Harness adapter {field}")
+            file_state(adapter["launcherState"])
+        elif adapter["state"] != "missing" or any(
+            adapter[field] is not None for field in ("executable", "launcher", "launcherState")
+        ):
+            raise LoungeError(4, "Invalid missing Harness adapter")
     return value
 
 
