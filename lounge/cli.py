@@ -125,6 +125,7 @@ def build_parser():
             ("search", "Find optional capabilities", "query"), ("show", "Inspect a capability", "id"),
             ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
             ("install", "Prepare a capability", "id"), ("use", "Acquire a capability", "id"),
+            ("invoke", "Run an approved DOCX handoff", "id"),
             ("release", "Release a capability", "id"), ("update", "Update a capability from a fixed source", "id"),
             ("repair", "Prepare a previously verified capability revision again", "id"),
             ("remove", "Remove a capability registration", "id"),
@@ -164,16 +165,20 @@ def build_parser():
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health", "desktop",
+    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "invoke", "health", "desktop",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
         for name, parser in operations(subcommands, [
             (name, description, identity, name not in read_only) for name, description, identity in entries
         ], flags):
-            if module == "capability" and name in ("use", "release"):
+            if module == "capability" and name in ("use", "release", "invoke"):
                 parser.add_argument("--harness", choices=status.HARNESSES, required=True)
                 parser.add_argument("--task", required=True, help="approved task scope identity")
+                if name == "invoke":
+                    parser.add_argument("--operation", choices=("read", "write"), required=True)
+                    parser.add_argument("--approval", required=True, help="exact approved handoff from capability use")
+                    parser.add_argument("--text", action="append", default=[], help="paragraph text for an approved write")
                 if name == "use":
                     parser.add_argument("--allow-script", action="store_true", help="review an executable handoff")
                     parser.add_argument("--input", action="append", default=[], metavar="PROJECT_PATH",
@@ -363,6 +368,8 @@ def run(args, root, modules, aliases):
             return capabilities.validate(layout, args.definition)
         if args.action == "add":
             return capabilities.add(layout, args.definition, approved=args.apply, dry_run=args.dry_run)
+        if args.action == "invoke":
+            return capabilities.invoke_docx(layout, args.id, args.task, args.harness, args.operation, args.approval, args.text)
         if args.action in {"use", "release"}:
             return capabilities.use_or_release(layout, args.action, args.id, args.task, args.harness,
                                                allow_script=getattr(args, "allow_script", False),

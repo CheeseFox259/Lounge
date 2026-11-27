@@ -13,29 +13,28 @@ lounge capability use docx --harness codex --task report --allow-script --input 
 lounge capability use docx --harness codex --task report-edit --allow-script --input report.docx --output report-revised.docx
 ```
 
-每次先审阅计划，再对同一条命令附加 `--apply DIGEST`。在返回的 `projectPath` 启动相应的原生会话。原生终端工具运行交接中的 `argv`，再附上本次 `inputs` 和 `outputs` 中的相对路径。下例用 `ADAPTER` 和 `python3` 代表交接选择的绝对路径。读取和编辑使用各自批准的交接。
+每次先审阅计划，再对同一条命令附加 `--apply DIGEST`。在返回的 `projectPath` 启动相应的原生会话，由终端工具执行交接中的完整 `argv`。交接绑定该次批准的操作和路径。读取直接执行 `argv`，写入在返回的 `argv` 后追加一个或多个 `--text`。路径已在取得计划中确定。读取和编辑使用各自批准的交接。以下用变量表示从两次交接复制的命令数组。
 
 ```sh
-python3 -I -B "$ADAPTER" --input report.docx
-python3 -I -B "$ADAPTER" --input report.docx --output report-revised.docx --text '已核对预算。'
-python3 -I -B "$ADAPTER" --output draft.docx --text '第一段。' --text '第二段。'
+"${READ_ARGV[@]}"
+"${WRITE_ARGV[@]}" --text '已核对预算。'
 ```
 
-生成新文档时在计划中只给 `--output`。输出文件必须是项目目录中尚不存在的 `.docx`，父目录须存在。适配器拒绝绝对路径、越界路径和符号链接，不会覆盖已有文件，包括原始文档。原生授权仍由各 CLI 管理。只批准包含已审阅路径和文本的命令。
+生成新文档时在计划中只给 `--output`。输出文件必须是项目目录中尚不存在的 `.docx`，父目录须存在。Lounge 调用前复查设备授权、任务范围、输入摘要、输出父目录和适配器依赖。适配器拒绝绝对路径、越界路径和符号链接，并以独占方式创建输出。原生 Shell 权限由各 CLI 管理。通过 `document.py --help` 可查看独立适配器的直接用法。
 
 | Harness | 原生取得方式 |
 | --- | --- |
-| Pi | 在项目会话使用现有 `bash` 工具执行固定适配器。 |
+| Pi | 在项目会话使用现有 `bash` 工具执行受管交接。 |
 | Codex | 在项目会话使用现有 Shell，需写入时使用 `workspace-write`。 |
 | Claude Code | 通过现有 `Bash` 执行，逐次审阅命令授权。单次非交互会话可用 `--restricted --permission-mode dontAsk --tools Bash` 并用 `--allowedTools` 授权本次固定命令。 |
 | Kimi Code | 通过现有 `Bash` 执行，`cwd` 使用交接中的 `projectPath`。 |
-| Antigravity CLI | 在项目目录运行 `agy --sandbox --mode accept-edits`，通过现有 `run_command` 执行适配器。单次非交互会话的 `--settings` 可对适配器授予 `read_file(绝对路径)`，并用 `command(regex:^…$)` 匹配每条已批准的完整命令。正则部分须转义命令中的元字符。 |
+| Antigravity CLI | 在项目目录运行 `agy --sandbox --mode accept-edits`，通过现有 `run_command` 执行受管交接。单次非交互会话的 `--settings` 可用 `command(regex:^…$)` 匹配每条已批准的完整命令。正则部分须转义命令中的元字符。 |
 
 结束后审阅并应用 `lounge capability release docx --harness HARNESS --task TASK`，关闭专用会话并返回普通 Coding 会话。已结束会话中的工具调用和历史由 Harness 保留。
 
 ## 原生验证
 
-2026-11-27 从固定开发归档 `44942726955be1ea702514549b364751ef29fa81` 隔离安装。五个 CLI 各自取得只读及编辑交接，读取同一正文校验文本，向新文件追加已批准的段落。每项均从原生工具事件核对文本和文件名，并用 ZIP 校验及 macOS `textutil` 重开检查正文。原文件摘要一致，两个交接记录均已释放。开发归档 SHA-256 为 `346243beddd18b61671d0b76a27f32952e161477a44246e7005432a72924ea0a`。
+2026-11-27 从固定开发归档 `44942726955be1ea702514549b364751ef29fa81` 隔离安装，验证了直接调用 DOCX 适配器的旧版交接。五个 CLI 读取同一正文校验文本，向新文件追加已批准的段落。每项均从原生工具事件核对文本和文件名，并用 ZIP 校验及 macOS `textutil` 重开检查正文。原文件摘要一致，两个交接记录均已释放。开发归档 SHA-256 为 `346243beddd18b61671d0b76a27f32952e161477a44246e7005432a72924ea0a`。
 
 | Harness | 模型 | 原生工具和验证方式 |
 | --- | --- | --- |

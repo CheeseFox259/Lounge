@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -171,6 +172,60 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.assertTrue(acquisition["argv"][1].endswith("/capabilities/pdf-text/extract.mjs"))
         self.assertTrue(acquisition["scriptAuthorized"])
         self.assertEqual(acquisition["nativeState"], "unknown")
+
+    def test_managed_docx_invocation_binds_operation_paths_and_current_approval(self):
+        try:
+            from docx import Document
+        except ImportError:
+            self.skipTest("requires python-docx")
+        if not shutil.which("python3") or subprocess.run(
+            ["python3", "-I", "-B", "-c", "from docx.document import Document; assert Document.iter_inner_content"],
+            capture_output=True,
+        ).returncode:
+            self.skipTest(f"requires python-docx in the selected python3 (tests use {sys.executable})")
+        project = self.task(operations=("read", "write", "shell"))
+        original = project / "report.docx"
+        unrelated = project / "unapproved.docx"
+        document = Document()
+        document.add_paragraph("Approved body")
+        document.save(original)
+        original_bytes = original.read_bytes()
+        Document().save(unrelated)
+        self.approve("capability", "install", "docx")
+        use = ("capability", "use", "docx", "--harness", "codex", "--task", "example-task", "--allow-script")
+        self.lounge(*use, code=2)
+        self.lounge(*use, "--input", original.name, "--input", unrelated.name, code=2)
+        read = self.approve(*use, "--input", original.name)["acquisition"]["argv"]
+        self.assertIn("invoke", read)
+
+        def invoke(argv, *args, code=0):
+            result = subprocess.run([*argv, *args], cwd=project, env=self.env, text=True,
+                                    capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+            return json.loads(result.stdout)
+
+        self.assertEqual(invoke(read)["facts"]["document"]["blocks"], [{"paragraph": "Approved body"}])
+        invoke(read, "--input", unrelated.name, code=2)
+        invoke(read, "--output", "unapproved-output.docx", "--text", "Unsafe write", code=2)
+        invoke(read, "--operation", "write", "--text", "Unsafe write", code=3)
+        original.write_bytes(unrelated.read_bytes())
+        invoke(read, code=4)
+        original.write_bytes(original_bytes)
+        release = ("capability", "release", "docx", "--harness", "codex", "--task", "example-task")
+        self.approve(*release)
+        invoke(read, code=3)
+        write = self.approve(*use, "--input", original.name, "--output", "approved.docx")["acquisition"]["argv"]
+        self.assertNotEqual(read, write)
+        invoke(write, "--output", "unapproved-output.docx", "--text", "Unsafe write", code=2)
+        self.assertEqual(invoke(write, "--text", "Approved addition")["facts"]["document"], {"output": "approved.docx"})
+        edited = Document(project / "approved.docx")
+        self.assertEqual([paragraph.text for paragraph in edited.paragraphs], ["Approved body", "Approved addition"])
+        self.assertEqual(original.read_bytes(), original_bytes)
+        self.assertFalse((project / "unapproved-output.docx").exists())
+        (project / "approved.docx").unlink()
+        self.approve("project", "revoke", "example", "--harness", "codex")
+        invoke(write, "--text", "Unsafe write", code=3)
+        self.assertFalse((project / "approved.docx").exists())
 
     def test_update_and_repair_use_exact_references_and_keep_external_owner(self):
         self.approve("capability", "add", str(self.definition))

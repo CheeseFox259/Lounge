@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from itertools import combinations
 from pathlib import Path
+import subprocess
 
 from . import access
 from .changes import Change, file_record
@@ -18,6 +19,7 @@ REGISTRY = ".agent-lounge/capabilities.json"
 DEFINITION_FIELDS = ("id title description owner source revision defaultExposure resources dependencies "
                      "inputs outputs strategies")
 METHODS = ("native", "on-demand-read", "dynamic", "temporary-preset", "new-session", "independent-session")
+DOCX = "agent-lounge/docx"
 
 
 def capability_id(value: str) -> str:
@@ -351,17 +353,93 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
             inputs: list[str], outputs: list[str]) -> tuple[dict, list[dict]]:
     project, allowed, conditions = task_context(layout, task, harness)
     route, dependencies = choose_route(value, harness, allowed, allow_script, bool(outputs))
-    path, _ = resource_state(layout, value["resources"][route["resource"]])
-    conditions.extend(document_conditions(project, inputs, outputs))
+    path, source_state = resource_state(layout, value["resources"][route["resource"]])
+    identity = value["id"]
+    if identity == DOCX and (not (inputs or outputs) or len(inputs) > 1 or len(outputs) > 1
+                            or any(Path(name).suffix.lower() != ".docx" for name in [*inputs, *outputs])):
+        raise LoungeError(2, "DOCX requires at most one .docx input and one .docx output, and at least one path")
+    documents = document_conditions(project, inputs, outputs)
     command = route["command"]
     argv = None
     if command:
         executable = next(item["expected"]["location"] for item in dependencies if item["name"] == f"command:{command}")
         argv = [executable, *(str(path) if argument == "{resource}" else argument for argument in route["args"])]
-    return ({"id": value["id"], "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
-             "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
-             "inputs": inputs, "outputs": outputs,
-             "scriptAuthorized": argv is not None, "nativeState": "unknown"}, [*conditions, *dependencies])
+    acquisition = {"id": identity, "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
+                   "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
+                   "inputs": inputs, "outputs": outputs, "scriptAuthorized": argv is not None, "nativeState": "unknown"}
+    if identity == DOCX:
+        scope_path = access.local_path(layout, "tasks", task)
+        scope_conditions = [condition for condition in conditions if condition["kind"] == "project-directory"
+                            or condition.get("path") == scope_path]
+        operation = "write" if outputs else "read"
+        approval = digest(payload({"definition": value, "resource": source_state, "scope": scope_conditions,
+                                   "documents": documents, "dependencies": dependencies}))
+        acquisition.update(adapterArgv=argv, invocationGuard=approval,
+                           argv=[str(checked_path(layout.product, "bin/lounge")), "--home", str(layout.home), "--json",
+                                 *(["--source"] if layout.source else []), "capability", "invoke", identity,
+                                 "--task", task, "--harness", harness, "--operation", operation, "--approval", approval])
+    return acquisition, [*conditions, *documents, *dependencies]
+
+
+def invoke_docx(layout: Layout, name: str, task: str, harness: str, operation: str,
+                approval: str, paragraphs: list[str]) -> Result:
+    if name not in (DOCX, "docx"):
+        raise LoungeError(2, "Managed invocation is available for the DOCX Capability")
+    identifier(task)
+    sha256(approval, code=2)
+    operations = home_operations(layout)
+    if not operations.directory.is_dir():
+        raise LoungeError(3, "Acquire DOCX for this task before invoking it")
+    with operations.locked({operations.scope}, read_only=True):
+        pending = operations.interrupted()
+        if pending and pending["state"] not in {"completed", "rolled-back"}:
+            raise LoungeError(3, "Recover unfinished Home changes before invoking DOCX")
+        _, value, sources = select(catalog(layout, {}), DOCX)
+        _, _, data = receipt(layout, DOCX)
+        current = data["acquisitions"].get(task)
+        if (data["definitionDigest"] != digest(payload(value)) or current is None or current["harness"] != harness
+                or not current.get("invocationGuard")):
+            raise LoungeError(3, "Acquire DOCX for this task and Harness before invoking it")
+        if operation != ("write" if current["outputs"] else "read"):
+            raise LoungeError(3, f"The approved DOCX handoff does not grant the {operation} operation")
+        if approval != current["invocationGuard"]:
+            raise LoungeError(4, "This DOCX handoff is no longer current. Use the exact argv from the current acquisition.")
+        if bool(paragraphs) != (operation == "write"):
+            raise LoungeError(2, "DOCX writes require --text. DOCX reads take no paragraph text.")
+        inputs, outputs = current["inputs"], current["outputs"]
+        approved, conditions = acquire(layout, value, task, harness, current["scriptAuthorized"], inputs, outputs)
+        if approved != current:
+            raise LoungeError(4, "The approved DOCX files, task, or dependencies changed. Review a new handoff.")
+        operations.check_preconditions([*sources, *source_conditions(layout, value), *conditions])
+        root = Path(approved["projectPath"])
+        expected = {condition["path"]: condition["expected"] for condition in conditions
+                    if condition["kind"] in {"absolute-file", "project-directory"}}
+        context = {"root": expected[str(root)]}
+        arguments = list(approved["adapterArgv"])
+        if inputs:
+            context["input"] = expected[str(root / inputs[0])]
+            arguments.append(f"--input={inputs[0]}")
+        if outputs:
+            context["outputParent"] = expected[str((root / outputs[0]).parent)]
+            arguments.append(f"--output={outputs[0]}")
+        arguments.extend(f"--text={text}" for text in paragraphs)
+        arguments.append(f"--managed-context={payload(context).decode()}")
+        process = subprocess.Popen(arguments, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE)
+    with process:
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired as error:
+            process.kill()
+            process.communicate()
+            raise LoungeError(3, "DOCX adapter exceeded its time limit") from error
+    if process.returncode:
+        code = process.returncode if process.returncode in {2, 3, 4} else 1
+        raise LoungeError(code, stderr.decode(errors="replace").strip() or "DOCX adapter failed")
+    try:
+        return Result({"document": json_object(stdout)})
+    except (ValueError, UnicodeError) as error:
+        raise LoungeError(1, "DOCX adapter did not return a document result") from error
 
 
 def installation(layout: Layout, action: str, name: str, source: Path | None, *, dry_run: bool,

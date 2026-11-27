@@ -2,15 +2,17 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager, ExitStack
+from hashlib import sha256
+from io import BytesIO
 import json
 import os
 from secrets import token_hex
-from stat import S_ISREG
+from stat import S_IMODE, S_ISREG
 from zipfile import BadZipFile, ZipFile
 
 
 @contextmanager
-def document_path(name: str):
+def document_path(name: str, *, root=None, parent=None):
     parts = name.split("/")
     if (not name.lower().endswith(".docx") or not all(part and part not in (".", "..") for part in parts)
             or any(char in name for char in ("\\", "\x00", "\r", "\n"))):
@@ -20,28 +22,49 @@ def document_path(name: str):
     with ExitStack() as directories:
         directory = os.open(".", flags)
         directories.callback(os.close, directory)
+        check_directory(directory, root)
         for part in parts[:-1]:
             directory = os.open(part, flags, dir_fd=directory)
             directories.callback(os.close, directory)
+        check_directory(directory, parent)
         yield directory, parts[-1]
 
 
-def read_document(name, factory):
-    with document_path(name) as (directory, filename):
+def check_directory(descriptor, expected):
+    if expected is None:
+        return
+    info = os.fstat(descriptor)
+    if expected != {"device": info.st_dev, "inode": info.st_ino}:
+        raise ValueError("Approved DOCX directory changed")
+
+
+def open_document(source, factory):
+    with ZipFile(source) as package:
+        damaged = package.testzip()
+        if damaged is not None:
+            raise BadZipFile(f"Invalid checksum for DOCX member {damaged!r}")
+    source.seek(0)
+    return factory(source)
+
+
+def read_document(name, factory, *, root=None, expected=None):
+    with document_path(name, root=root) as (directory, filename):
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(filename, flags, dir_fd=directory), "rb") as source:
-            if not S_ISREG(os.fstat(source.fileno()).st_mode):
+            mode = os.fstat(source.fileno()).st_mode
+            if not S_ISREG(mode):
                 raise ValueError(f"DOCX input must be a regular file: {name!r}")
-            with ZipFile(source) as package:
-                damaged = package.testzip()
-                if damaged is not None:
-                    raise BadZipFile(f"Invalid checksum for DOCX member {damaged!r}")
-            source.seek(0)
-            return factory(source)
+            if expected is None:
+                return open_document(source, factory)
+            content = source.read()
+            if expected != {"sha256": sha256(content).hexdigest(), "mode": S_IMODE(mode)}:
+                raise ValueError(f"Approved DOCX input changed: {name!r}")
+            with BytesIO(content) as snapshot:
+                return open_document(snapshot, factory)
 
 
-def save_new_document(name, document):
-    with document_path(name) as (directory, filename):
+def save_new_document(name, document, *, root=None, parent=None):
+    with document_path(name, root=root, parent=parent) as (directory, filename):
         temporary = f".lounge-docx-{token_hex(16)}.tmp"
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
         try:
@@ -62,11 +85,13 @@ def main() -> int:
     parser.add_argument("--input", help="project-relative path to an existing DOCX")
     parser.add_argument("--output", help="project-relative path to a new DOCX in an existing directory")
     parser.add_argument("--text", action="append", default=[], help="one paragraph to add, repeatable")
+    parser.add_argument("--managed-context", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if not args.input and not args.output:
         parser.error("provide --input to read or --output to generate a document")
     if bool(args.output) != bool(args.text):
         parser.error("--output requires --text, and --text requires --output")
+    context = json.loads(args.managed_context) if args.managed_context else {}
 
     try:
         from docx import Document
@@ -81,11 +106,12 @@ def main() -> int:
         parser.exit(3, "DOCX needs python-docx >= 1.1 in the selected Python environment.\n")
 
     try:
-        document = read_document(args.input, Document) if args.input else Document()
+        document = (read_document(args.input, Document, root=context.get("root"), expected=context.get("input"))
+                    if args.input else Document())
         if args.output:
             for text in args.text:
                 document.add_paragraph(text)
-            save_new_document(args.output, document)
+            save_new_document(args.output, document, root=context.get("root"), parent=context.get("outputParent"))
             result = {"output": args.output}
         else:
             blocks = []
