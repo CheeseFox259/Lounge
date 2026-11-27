@@ -180,6 +180,8 @@ def build_parser():
                 if name == "launch":
                     parser.add_argument("--task", help="approved task scope identity")
                     parser.add_argument("--prompt", help="run one prompt through the native CLI")
+                    parser.add_argument("--clean-session", action="store_true",
+                                        help="run a Codex prompt without user configuration or session persistence")
     return root, module_parsers, aliases
 
 
@@ -230,7 +232,7 @@ def run(args, root, modules, aliases):
                             approved=args.apply, dry_run=args.dry_run)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
-                                     as_json=getattr(args, "json", False))
+                                     as_json=getattr(args, "json", False), clean_session=args.clean_session)
     if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
         path = Path(args.file).expanduser().resolve()
         document = read_document(path)
