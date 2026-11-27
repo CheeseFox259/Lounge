@@ -169,8 +169,7 @@ def selection(layout, item, harness, prepared, allowed, *, native_revision, allo
             if native_edit:
                 if allowed != access.PERMISSIONS:
                     raise LoungeError(3, "The Antigravity edit route requires approved read, write, and shell")
-                route.update(strategy="antigravity-edit", arguments=["--sandbox", "--mode", "accept-edits",
-                             "--new-project", "--disable-slash-commands", "--output-format", "stream-json"])
+                route.update(strategy="antigravity-edit", arguments=["--sandbox", "--mode", "accept-edits", "--new-project"])
                 degradations.append("Antigravity owns the new native project, permissions, and model-visible resources")
             else:
                 degradations.append("Antigravity plans in a sandboxed native session. Completion requiring project edits needs a separate path.")
@@ -246,8 +245,9 @@ def command(route, harness, prompt, *, clean_session=False, native_session=None,
         return [executable, *route["arguments"], "--", prompt]
     if strategy == "antigravity-edit":
         if prompt is None:
-            raise LoungeError(3, "The Antigravity edit route requires a task --prompt")
-        return [executable, *route["arguments"], f"--print={prompt}"]
+            return [executable, *route["arguments"]]
+        return [executable, *route["arguments"], "--disable-slash-commands", "--output-format", "stream-json",
+                f"--print={prompt}"]
     if strategy == "pi-direct":
         arguments = ["--no-extensions", "--no-skills", "--no-mcp", "--tools", ",".join(route["tools"]),
                      "--extension", route["extension"]]

@@ -223,6 +223,11 @@ class PresetLifecycleTest(unittest.TestCase):
         self.assertEqual(native["configuration"], "antigravity-edit")
         self.assertIn("--sandbox\n--mode\naccept-edits\n--new-project\n", native["stdout"])
         self.assertEqual(native["nativeResult"], {"status": "SUCCESS", "responseAvailable": True})
+        interactive = subprocess.run([str(CLI), "--home", str(self.home), *launch[:-2]],
+                                     cwd=self.root, env=self.env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(interactive.returncode, 0, interactive.stderr)
+        self.assertEqual(interactive.stdout.splitlines()[:4], ["--sandbox", "--mode", "accept-edits", "--new-project"])
+        self.assertNotIn("--output-format", interactive.stdout)
         self.apply("preset", "release", "daily")
         restored = self.apply("preset", "restore", "daily")["environment"]
         self.assertEqual(restored["recovery"]["selection"], selected["recovery"]["selection"])

@@ -40,6 +40,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
 - `lounge door launch antigravity --project demo --task task-1 --preset daily-coding --plan-session` 从登记目录打开 Antigravity CLI 的原生 sandboxed plan 模式。回执记录 `plan-session`，原生权限强制力为 unknown。需要编辑、使用 Shell 或继续既有原生 Project 的任务须另选入口并检查其原生权限。
 - 需要在 Antigravity CLI 编辑时，为该任务分别批准 `read`、`write` 和 `shell`，准备 `daily-coding`，再预览并应用 `lounge preset use daily-coding --harness antigravity --task task-1 --allow-fallback --native-edit`。`lounge door launch antigravity --project demo --task task-1 --preset daily-coding --prompt '本次变更'` 从登记目录启动新的原生 Project，使用 `accept-edits` 和原生终端沙箱。Lounge 记录受管授权和原生结果。Antigravity 管理原生项目、模型和权限。恢复会选择原先的固定环境，后续启动会创建新 Project。需要原生历史时，回到对应的 Antigravity 会话。
+- 省略 Antigravity 编辑入口的 `--prompt` 可进入原生交互界面，并在 Antigravity 中逐项处理权限提示。`--prompt` 模式无法交互批准额外命令，遇到拒绝时先核对工作树，确认哪些步骤已完成，再从原生交互界面继续需要额外权限的检查。
 - Codex 的单轮 `--prompt` 可以显式加 `--clean-session`，跳过 Codex 用户配置并关闭会话持久化，仍使用原生认证和 `workspace-write` 沙箱。回执的 `configuration` 字段记录选用的模式。后续需要继续原生会话时，使用默认启动方式。
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
@@ -128,7 +129,7 @@ lounge preset release daily
 lounge preset restore daily
 ```
 
-Codex、Claude Code 和 Kimi Code 的编码替代路径要求任务同时批准读、写和 Shell。Antigravity 使用原生 `--sandbox --mode plan`，受管选择仅允许读。选择备用路径需要 `--allow-fallback`。回执将原生进程退出、资源准备和实际模型可见性独立记录。原生模型、工具权限和上下文无法确认时标为 `unknown`。`door launch` 将角色契约和已批准的资源交接加入 `--prompt`；在其他 Harness 打开交互会话后，可用 `preset show` 查看角色契约。内置 Reviewer 使用独立只读 `lounge door review`。
+Codex、Claude Code 和 Kimi Code 的编码替代路径要求任务同时批准读、写和 Shell。Antigravity 使用原生 `--sandbox --mode plan` 进行只读规划，另行批准 `--native-edit` 后可进行编辑。选择备用路径需要 `--allow-fallback`。回执将原生进程退出、资源准备和实际模型可见性独立记录。原生模型、工具权限和上下文无法确认时标为 `unknown`。`door launch` 将角色契约和已批准的资源交接加入 `--prompt`。在交互会话中，可用 `preset show` 查看角色契约。内置 Reviewer 使用独立只读 `lounge door review`。
 
 带 `--prompt` 的 Antigravity 受管规划会记录原生结果状态。原生结果报告失败或返回空计划时，Door 以失败退出，并保留原生进程退出码供诊断。
 
