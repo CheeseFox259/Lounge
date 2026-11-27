@@ -69,6 +69,27 @@ lounge door review claude --project demo --task review-1 --base HEAD \
 - 输出按严重度排列，并给出文件、版本侧、行号、原文证据、影响、未运行检查及不确定项。`lounge status --task review-1 --effective` 读取环境回执。回执保留 Preset 修订、固定基线和范围摘要。审查正文与源文件内容只出现在本次运行中。
 - 自定义只读 Preset 使用 `--preset namespace/name --revision DIGEST`。先保存修订并对实际运行的 Harness 执行 `preset install`，再用完整 identity 审批任务角色。该路由允许 `code.read` 和 `code.search`，不加载额外资源，不委派。`preset release review-1` 释放任务环境，`preset restore review-1` 核对原修订、项目和授权。应用恢复后，再提供文件范围和本次授权启动新的独立审查。
 
+## Desktop 与 Handoff
+
+为 Antigravity 审批项目设备授权和 `daily-coding` 任务范围后，运行 `lounge door desktop TASK` 查看项目根目录、获准操作和固定 Daily Coding 定义。按输出在 Antigravity Desktop 打开原生 Project，创建命名会话，并在 Desktop 核对模型和权限预设。此路径通过原生 Project 和显式角色指引选择环境。使用原生会话查看 Diff 和浏览器。Reviewer 使用独立的 CLI 只读路径。
+
+需要读取 PDF 时，按 [按需 Capability](#按需-capability) 准备并审批 `lounge capability use pdf-text --harness antigravity --task TASK --input PROJECT_PATH`。运行 `lounge door desktop TASK --capability pdf-text` 核对当前授权和精确输入，再在同一 Desktop 会话中用原生文件读取。结束时按计划释放该 Capability。`lounge status --task TASK --effective` 查看已登记的环境回执。桌面模型、工具使用和原生会话由 Desktop 单独核对。
+
+继续使用桌面时，从原生 Project 重新打开原会话。CLI 的受管环境可用 `lounge door restore TASK` 预览固定修订和当前依赖，再加入 `--apply PLAN_DIGEST` 应用。恢复结果记录受管环境选择。跨前端续作使用下面的 Handoff。
+
+需要跨 Harness 继续时，手动整理必要上下文为 JSON。`goal` 和 `nextStep` 是短文本。`decisions`、`checks` 和 `openQuestions` 是短文本数组，可以留空。
+
+```json
+{"schemaVersion":1,"goal":"检查状态页","decisions":[],"checks":[],"openQuestions":[],"nextStep":"运行项目检查"}
+```
+
+```sh
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex
+lounge door handoff TASK --from summary.json --from-frontend desktop --to codex --apply PLAN_DIGEST
+```
+
+如果来源是 CLI，省略 `--from-frontend desktop`。发给 Antigravity Desktop 时使用 `--to antigravity --to-frontend desktop`。预览显示源项目、Git 根、worktree、可用的环境引用及待接收方确认的条件。按摘要应用会把交接保存到私有 Local State。将其中必要内容交给接收会话前，检查摘要可分享，并为接收任务重新确认目录、权限、模型和 Preset。原生会话继续留在原 Project 中。交接材料不自动发送，也不读取聊天历史或认证。
+
 ## 多资源 Workbench
 
 `lounge maintain inventory` 列出资源与兼容组 ID。`maintain preview` 可审阅一个资源或整个组，用 `--also ID` 加入其它资源或组。传入本地 Matt Git 对象库和完整目标提交。Perfect Pi 对象库默认是 `~/perfect-pi`，可用 `--perfect-pi-repo` 指定。缺少 Git 对象时输出 `INVESTIGATION_FAILED`，对象内容相同则输出 `NO_CHANGES`。需要复查历史上的 Perfect Pi 派生版本时，显式指定 `--perfect-pi-ref COMMIT`。
