@@ -1,5 +1,6 @@
-import { readFileSync, realpathSync, statSync, writeSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { accessSync, closeSync, constants, openSync, readFileSync, readSync, realpathSync, statSync, writeSync } from 'node:fs';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual, parseArgs } from 'node:util';
 
@@ -9,6 +10,41 @@ const scope = 'Recovery covers the recorded Preset environment. Project code, kn
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 const isFile = path => typeof path === 'string' && statSync(path, { throwIfNoEntry: false })?.isFile();
 const isDirectory = path => typeof path === 'string' && statSync(path, { throwIfNoEntry: false })?.isDirectory();
+
+function observedFile(path) {
+  const real = realpathSync(path);
+  const content = readFileSync(real);
+  const metadata = statSync(real);
+  if (!metadata.isFile()) throw new Error('Expected a verified native revision file.');
+  return { path: real, state: { sha256: createHash('sha256').update(content).digest('hex'), mode: metadata.mode & 0o7777 } };
+}
+
+function sessionHeader(file) {
+  const fd = openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(8192);
+    const length = readSync(fd, buffer, 0, buffer.length, 0);
+    const line = buffer.subarray(0, length).toString('utf8').split('\n', 1)[0];
+    const header = JSON.parse(line);
+    return header.type === 'session' && sessionIdPattern.test(header.id || '') ? header : null;
+  } catch { return null; }
+  finally { closeSync(fd); }
+}
+
+// Wardrobe's first native release exposes the binding registry and validator.
+// Inspection remains read-only and accepts its command binding subset.
+function commandBindingStatus(bindings, store, profile) {
+  const values = bindings.deviceValues(store, profile);
+  return bindings.validateBindings(profile.deviceBindings).map(item => {
+    if (item.kind !== 'command') return { item, error: 'Binding kind requires a newer Wardrobe build.' };
+    try {
+      const real = realpathSync(values[item.id]);
+      if (!isFile(real)) return { item, error: 'Expected a file.' };
+      accessSync(real, constants.X_OK);
+      return { item, real };
+    } catch { return { item, error: 'Command unavailable.' }; }
+  });
+}
 
 async function wardrobe(options) {
   const location = options['wardrobe-dir'] || process.env.LOUNGE_WARDROBE_DIR;
@@ -24,12 +60,21 @@ async function wardrobe(options) {
     load('native-store'), load('native-history'), load('native-runtime'), load('native-ownership'),
     load('native-bindings'), load('approval'), load('staging'), load('plan'), load('launch'), load('native-bootstrap'),
   ]);
-  if (typeof bootstrap.checkNativeProfile !== 'function' || typeof bootstrap.profileInvocation !== 'function'
-      || typeof bootstrap.executeProfile !== 'function') {
+  if (typeof bootstrap.profileInvocation !== 'function' || typeof bootstrap.executeProfile !== 'function') {
     throw new Error('This Wardrobe build lacks the native recovery interface. Use record-task to preserve the task environment.');
   }
   return { ...store, ...history, ...runtime, ...ownership, ...bindings, ...approval, ...staging, ...plans,
-    ...activation, ...bootstrap, agentDir: resolve(agentDir), version: manifest.version };
+    ...activation, ...bootstrap, agentDir: resolve(agentDir), version: manifest.version,
+    checkNativeProfile: bootstrap.checkNativeProfile || ((state, profile) => {
+      runtime.checkPreparedProfile(profile);
+      ownership.checkNativeOwnership(state, profile);
+    }),
+    nativeSessionHeader: history.nativeSessionHeader || sessionHeader,
+    deviceBindingStatus: bindings.deviceBindingStatus || ((state, profile) => commandBindingStatus(bindings, state, profile)),
+    bindingsSupportAllKinds: typeof bindings.deviceBindingStatus === 'function',
+    presetKey: store.presetKey || (profile => profile.presetKey ?? (profile.id === 'pi' ? 'builtin/pi' : profile.id)),
+    displayName: store.displayName || ((_, profile) => profile.name),
+  };
 }
 
 function taskEnvironment({ harness, taskId, presetId, revision, sessionId, diagnostic }) {
@@ -136,6 +181,10 @@ function inspectExact(native, store, config, session, profile) {
   if (!cache || !pi || cache.pi !== pi || cache.node !== process.version || cache.platform !== process.platform) {
     return blocked('The Pi or Node runtime differs from the verified revision.', verify);
   }
+  if (report.deviceRequirements.some(item => item.status !== 'available') && !native.bindingsSupportAllKinds) {
+    const unsupported = native.validateBindings(profile.deviceBindings).some(item => item.kind !== 'command');
+    if (unsupported) return blocked('This Wardrobe build cannot verify every Device Binding kind.', bind);
+  }
   try {
     native.checkPreparedProfile(profile);
     native.checkNativeOwnership(store, profile);
@@ -200,12 +249,88 @@ function assertPiArguments(args) {
   }
 }
 
+function inspectProfile(native, store, selector, options) {
+  if (!sessionIdPattern.test(selector) || !referencePattern.test(options.preset || '')
+      || !/^[a-f0-9]{64}$/.test(options['adapter-digest'] || '')) {
+    throw new Error('Use an exact Wardrobe revision, Preset identity and adapter digest.');
+  }
+  const config = store.read();
+  const profile = Object.hasOwn(config.profiles, selector) ? config.profiles[selector] : null;
+  if (!profile || profile.id !== selector || profile.revision !== selector) {
+    throw new Error('Install and verify the exact approved revision in Pi Wardrobe first.');
+  }
+  const plans = new native.PlanStore(store.nativeDir);
+  const plan = plans.read(selector);
+  if (plan.planId !== selector || plan.identity.id !== options.preset || plan.approved?.digest !== plan.digest
+      || !native.digestMatches(plan)) {
+    throw new Error('The Wardrobe revision does not match the approved Preset identity.');
+  }
+  const executable = process.env.WARDROBE_PI_CLI;
+  const runtime = { pi: native.currentPiVersion(), node: process.version, platform: process.platform, arch: process.arch };
+  const cache = native.readJson(profile.cache);
+  if (!runtime.pi || cache?.pi !== runtime.pi || cache.node !== runtime.node || cache.platform !== runtime.platform) {
+    throw new Error('Verify this Wardrobe revision with the current Pi and Node versions.');
+  }
+  native.checkNativeProfile(store, profile);
+  const adapters = profile.resources.filter(resource => basename(resource.path) === 'preset-tool-scope.ts');
+  if (adapters.length !== 1 || observedFile(adapters[0].path).state.sha256 !== options['adapter-digest']) {
+    throw new Error('The installed Pi extension differs from the reviewed shared Preset.');
+  }
+  const expectedSkills = JSON.parse(options['skill-digests'] || '{}');
+  const skills = Object.fromEntries(profile.selectedSkills.map(path => [basename(dirname(path)), observedFile(path).state.sha256]));
+  if (profile.resources.length !== profile.selectedSkills.length + 1
+      || profile.selectedSkills.length !== Object.keys(skills).length || !isDeepStrictEqual(skills, expectedSkills)) {
+    throw new Error('The native resource selection differs from the reviewed shared Preset.');
+  }
+  const settings = join(profile.agentDir, 'settings.json');
+  const tools = read(settings).defaultTools;
+  if (!isDeepStrictEqual(tools, plan.agent?.settings?.defaultTools)) {
+    throw new Error('Restore the approved native tool selection before launching.');
+  }
+  const bindingStatus = native.deviceBindingStatus(store, profile);
+  if (bindingStatus.some(({ item }) => item.kind !== 'command')) {
+    throw new Error('Only command Device Bindings are supported for a shared Preset.');
+  }
+  const deviceRequirements = bindingStatus.map(({ item, error }) => ({
+    id: item.id, required: item.required, kind: item.kind, state: error ? 'missing' : 'available',
+  }));
+  if (deviceRequirements.some(({ required, state }) => required && state !== 'available')) {
+    throw new Error(`Bind the required device commands in Pi Wardrobe before starting ${selector}.`);
+  }
+  const sources = [store.path, join(plans.root, `${selector}.json`), profile.cache, settings, executable,
+    ...profile.resources.map(resource => resource.path), ...bindingStatus.filter(entry => !entry.error).map(entry => entry.real)];
+  const bindings = join(store.root, 'bindings.json');
+  if (isFile(bindings)) sources.push(bindings);
+  const preconditions = [...new Set(sources)].map(observedFile);
+  return { profile, report: { status: 'READY', revision: selector, digest: plan.digest, runtime, tools,
+    deviceRequirements, preconditions } };
+}
+
+async function runProfile(native, store, profile, options, args) {
+  if (options['session-observer-fd'] === undefined) {
+    native.executeProfile(await native.profileInvocation(store, profile, { args }));
+    return;
+  }
+  const fd = Number(options['session-observer-fd']);
+  if (!Number.isSafeInteger(fd) || fd < 3) throw new Error('Invalid session observation descriptor.');
+  const cwd = process.cwd();
+  const { SessionManager } = await import(pathToFileURL(join(dirname(native.currentPiCli()), 'core/session-manager.js')));
+  const directory = native.nativeSessionDir(store.nativeDir, cwd);
+  const file = SessionManager.create(cwd, directory).getSessionFile();
+  const invocation = await native.profileInvocation(store, profile, { args: ['--session-dir', directory, '--session', file, ...args] });
+  writeSync(fd, JSON.stringify({ file }) + '\n');
+  closeSync(fd);
+  native.executeProfile(invocation);
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const separator = args.indexOf('--');
   const piArgs = separator < 0 ? [] : args.splice(separator).slice(1);
   const { values, positionals } = parseArgs({ args, allowPositionals: true, options: Object.fromEntries(
-    ['agent-dir', 'wardrobe-dir', 'pi', 'harness', 'task', 'preset', 'revision'].map(name => [name, { type: 'string' }]),
+    ['agent-dir', 'wardrobe-dir', 'pi', 'harness', 'task', 'preset', 'revision', 'adapter-digest',
+      'skill-digests', 'plan-digest', 'session-observer-fd']
+      .map(name => [name, { type: 'string' }]),
   ) });
   const [command, selector, ...extra] = positionals;
   if (command === 'record-task' && !selector && !piArgs.length) {
@@ -216,17 +341,27 @@ async function main() {
     console.log(JSON.stringify(taskEnvironment({ harness, taskId: task, presetId: preset, revision }), null, 2));
     return;
   }
-  if (!['inspect-pi', 'resume-pi', 'fork-pi'].includes(command) || !selector || extra.length) {
+  if (!['inspect-pi', 'resume-pi', 'fork-pi', 'inspect-profile-pi', 'run-profile-pi'].includes(command) || !selector || extra.length) {
     throw new Error('Usage: preset-recovery.mjs inspect-pi | resume-pi | fork-pi SESSION [options] [-- PI_ARGS], or record-task.');
   }
   assertPiArguments(piArgs);
   const native = await wardrobe(values);
   const store = new native.NativeStore(native.agentDir);
+  if (command === 'inspect-profile-pi' || command === 'run-profile-pi') {
+    const { report, profile } = inspectProfile(native, store, selector, values);
+    if (values['plan-digest'] && values['plan-digest'] !== report.digest) throw new Error('The approved native plan changed.');
+    if (command === 'inspect-profile-pi') console.log(JSON.stringify(report));
+    else await runProfile(native, store, profile, values, piArgs);
+    return;
+  }
   const session = findSession(native, store, selector);
   const config = store.read();
   const profile = session.binding && Object.hasOwn(config.profiles, session.binding.profile)
     ? config.profiles[session.binding.profile] : null;
   const report = inspectExact(native, store, config, session, profile);
+  if (values['plan-digest'] && report.status === 'READY' && values['plan-digest'] !== report.digest) {
+    throw new Error('The approved recovery plan changed.');
+  }
   if (command === 'inspect-pi') {
     console.log(JSON.stringify(report, null, 2));
     return report.status === 'READY' ? 0 : 1;

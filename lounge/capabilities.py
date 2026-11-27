@@ -278,9 +278,9 @@ def task_context(layout: Layout, task: str, harness: str) -> tuple[Project, set[
     scope_file, scope = access.document_at(layout, scope_path)
     if scope is None:
         raise LoungeError(3, "Capability acquisition requires an approved task scope")
-    scope = record(scope, "task project grant role harness operations", "task scope")
+    scope = access.task_scope_record(scope)
     role = scope["role"]
-    if scope["task"] != task or scope["harness"] != harness or not isinstance(role, str) or role not in access.ROLES:
+    if scope["task"] != task or scope["harness"] != harness or not isinstance(role, str):
         raise LoungeError(3, "Capability Harness or role does not match the approved task scope")
     projects = indexes(layout.home)
     project = find(projects, scope["project"])

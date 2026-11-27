@@ -6,6 +6,7 @@ import { isAbsolute, delimiter, join } from "node:path";
 
 interface PresetEnvironment {
   preset: { id: string; name: string; version: string; purpose: string };
+  definitionDigest: string;
   revisionPolicy: "exact";
   skillSummaries: string[] | null;
   capabilities: Record<string, string[]>;
@@ -34,6 +35,7 @@ function bindingVariable(id: string): string {
 export default function presetToolScope(pi: ExtensionAPI) {
   const definition: PresetEnvironment = /* Preset environment */ {
     preset: { id: "", name: "", version: "", purpose: "" },
+    definitionDigest: "",
     revisionPolicy: "exact", skillSummaries: null,
     capabilities: {}, customizations: [], deviceRequirements: [], scope: { write: "", delegation: "" },
   };
