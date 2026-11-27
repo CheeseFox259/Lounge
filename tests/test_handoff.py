@@ -68,3 +68,15 @@ class HandoffTest(unittest.TestCase):
         self.lounge(*self.command, "--apply", preview["digest"], code=4)
         self.notes.write_text(json.dumps({**self.summary, "sessionHistory": ["unrelated conversation"]}))
         self.lounge(*self.command, code=4)
+
+    def test_desktop_entry_checks_current_scope_and_keeps_native_state_unverified(self):
+        before = list(sorted((self.root / "state").rglob("*.json")))
+        entry = self.lounge("door", "desktop", "source-task")["desktopEntry"]
+        self.assertEqual(entry["project"]["path"], str(self.project))
+        self.assertEqual(entry["permissions"], {"operations": ["read"], "nativeEnforcement": "unknown"})
+        self.assertEqual(entry["environment"]["strategy"], "manual-native-project")
+        self.assertEqual(entry["environment"]["model"], "unknown")
+        self.assertIn("Daily Coding", entry["environment"]["instructions"])
+        self.assertEqual(before, list(sorted((self.root / "state").rglob("*.json"))))
+        self.apply("project", "revoke", "sample", "--harness", "antigravity")
+        self.lounge("door", "desktop", "source-task", code=3)

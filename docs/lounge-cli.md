@@ -50,7 +50,11 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 
 ## Desktop 与 Handoff
 
-在 Antigravity Desktop 里通过原生 Project 创建命名任务。核对 Project 根目录，使用原生会话查看 Diff、浏览器及权限。`lounge status --task TASK --effective` 显示已登记的环境及证据来源。若回执来自 CLI，其环境引用可作为预期配置，Desktop 中的模型、权限和资源使用由原生任务单独核对。
+为 Antigravity 审批项目设备授权和 `daily-coding` 任务范围后，运行 `lounge door desktop TASK` 查看项目根目录、获准操作和固定 Daily Coding 定义。按输出在 Antigravity Desktop 打开原生 Project，创建命名会话，并在 Desktop 核对模型和权限预设。此路径通过原生 Project 和显式角色指引选择环境。使用原生会话查看 Diff 和浏览器。Reviewer 使用独立的 CLI 只读路径。
+
+需要读取 PDF 时，按 [按需 Capability](#按需-capability) 准备并审批 `lounge capability use pdf-text --harness antigravity --task TASK --input PROJECT_PATH`。运行 `lounge door desktop TASK --capability pdf-text` 核对当前授权和精确输入，再在同一 Desktop 会话中用原生文件读取。结束时按计划释放该 Capability。`lounge status --task TASK --effective` 查看已登记的环境回执。桌面模型、工具使用和原生会话由 Desktop 单独核对。
+
+继续使用桌面时，从原生 Project 重新打开原会话。CLI 的受管环境可用 `lounge door restore TASK` 预览固定修订和当前依赖，再加入 `--apply PLAN_DIGEST` 应用。恢复结果记录受管环境选择。跨前端续作使用下面的 Handoff。
 
 需要跨 Harness 继续时，手动整理必要上下文为 JSON。`goal` 和 `nextStep` 是短文本。`decisions`、`checks` 和 `openQuestions` 是短文本数组，可以留空。
 

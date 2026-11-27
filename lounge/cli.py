@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, handoff, inventory, knowledge, presets, product, project_launch, projects, recovery, status
+from . import access, capabilities, handoff, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -159,10 +159,11 @@ def build_parser():
         "door": [
             ("scope", "Preview an approved task scope", "task"),
             ("launch", "Open a native task", "harness"), ("restore", "Restore a task", "task"),
+            ("desktop", "Check the scope and resources for a native Desktop task", "task"),
             ("handoff", "Prepare an explicit handoff", "task"),
         ],
     }
-    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health",
+    read_only = {"list", "show", "search", "validate", "review", "draft", "inventory", "check", "preview", "launch", "health", "desktop",
                  "support", "performance", "support-record", "performance-record"}
     for module, entries in specs.items():
         subcommands = module_parsers[module].add_subparsers(dest="action", metavar="ACTION")
@@ -228,7 +229,11 @@ def build_parser():
                 parser.add_argument("--from-frontend", choices=("cli", "desktop"), default="cli")
                 parser.add_argument("--to", choices=status.HARNESSES, required=True, help="receiving Harness")
                 parser.add_argument("--to-frontend", choices=("cli", "desktop"), default="cli")
-            if module == "door" and name != "handoff":
+            if module == "door" and name == "restore":
+                parser.add_argument("--harness", choices=status.HARNESSES, help="confirm the recorded Harness")
+            if module == "door" and name == "desktop":
+                parser.add_argument("--capability", action="append", default=[], help="check an explicitly acquired Capability")
+            if module == "door" and name in {"scope", "launch"}:
                 parser.add_argument("--project", required=name == "scope", help="registered project identity")
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
@@ -299,6 +304,10 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "handoff":
         return handoff.plan(layout, args.task, args.notes, args.from_frontend, args.to, args.to_frontend,
                             dry_run=args.dry_run, approved=args.apply)
+    if args.command == "door" and args.action == "restore":
+        return preset_sessions.task_selection(layout, args)
+    if args.command == "door" and args.action == "desktop":
+        return handoff.desktop_entry(layout, args.task, args.capability)
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,

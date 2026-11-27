@@ -196,7 +196,7 @@ def task_selection(layout, args) -> Result:
                "harness": args.harness, "fallback": getattr(args, "allow_fallback", False),
                "degraded": getattr(args, "allow_degraded", False), "capabilities": getattr(args, "capability", []),
                "groups": getattr(args, "group", []), "nativeRevision": getattr(args, "native_revision", None)}
-    intent = {"command": f"preset {action}", "task": task, **request}
+    intent = {"command": f"{args.command} {action}", "task": task, **request}
     operations = home_operations(layout)
     if args.apply:
         plan, stored = operations.read_plan(sha256(args.apply, code=2), intent)

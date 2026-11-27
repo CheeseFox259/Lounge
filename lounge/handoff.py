@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import access, capabilities, preset_sessions, presets, projects
+from . import access, capabilities, preset_native, preset_sessions, presets, projects
 from .changes import Change
 from .contracts import HARNESSES, identifier, record
 from .files import File, checked_path, digest, inspect_file, payload
@@ -11,6 +11,53 @@ from .result import LoungeError, Result
 
 
 SUMMARY_FIELDS = "goal decisions checks openQuestions nextStep"
+
+
+def desktop_entry(layout: Layout, task: str, requested_capabilities: list[str]) -> Result:
+    identifier(task)
+    harness = "antigravity"
+    operations = projects.home_operations(layout)
+    if not operations.directory.is_dir():
+        raise LoungeError(3, "Approve the project grant and Desktop task scope first")
+    with operations.locked({operations.scope}):
+        pending = operations.interrupted()
+        if pending and pending["state"] not in {"completed", "rolled-back"}:
+            raise LoungeError(3, "Recover the outstanding project operation before entering Desktop")
+        _, scope = access.document_at(layout, access.local_path(layout, "tasks", task))
+        if scope is None:
+            raise LoungeError(3, "Desktop entry requires an approved task scope")
+        scope = access.task_scope_record(scope)
+        if scope["harness"] != harness:
+            raise LoungeError(3, "Desktop entry requires an Antigravity task scope")
+        if scope["role"] not in {"daily-coding", "agent-lounge/daily-coding"}:
+            raise LoungeError(3, "Use the verified CLI alternative for this role. Desktop entry supports Daily Coding.")
+        _, _, receipt = preset_sessions.read_receipt(layout, task, optional=True)
+        if receipt is not None:
+            receipt = preset_sessions.selected_for_launch(layout, task, harness, scope["project"], scope["role"])
+            reference = receipt["preset"]
+            item = presets.resolve(layout, reference["id"], reference["revision"])
+        else:
+            item = presets.resolve(layout, scope["role"], scope.get("presetRevision"))
+        _, project, allowed, conditions = preset_sessions.task_scope(layout, task, harness, item)
+        routes, route_conditions = preset_sessions.selected_capabilities(
+            layout, requested_capabilities, task, harness, project, allowed,
+        )
+        operations.check_preconditions([*conditions, item.condition(), *route_conditions])
+        location = projects.describe(project)
+    source = source_environment(receipt, "desktop", harness, scope["role"])
+    entry = {
+        "taskId": task, "harness": harness, "frontend": "desktop", "project": location,
+        "permissions": {"operations": sorted(allowed), "nativeEnforcement": "unknown"},
+        "environment": {"strategy": "manual-native-project", "preset": item.reference(), "model": "unknown",
+                        "instructions": preset_native.role_prompt(item.value, "Open the approved task in this project."),
+                        "resources": {"capabilities": routes, "nativeVisibility": "unknown"},
+                        "references": source["environmentReferences"],
+                        "referencesRecordedFor": source["referencesRecordedFor"]},
+        "recovery": {"nativeSession": "unknown", "strategy": "original-native-project-or-explicit-handoff"},
+    }
+    return Result({"desktopEntry": entry}, ("nativeModel", "nativePermissions", "nativeResourceVisibility", "nativeSession"),
+                  next_actions=("Open the displayed root in Antigravity Desktop and create or resume the named conversation.",
+                                "Check the native permission preset before using any approved project operation."))
 
 
 def summary_data(path: Path) -> tuple[dict, dict]:
