@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, inventory, knowledge, product, project_launch, projects, recovery, status
+from . import access, capabilities, inventory, knowledge, product, project_launch, projects, recovery, status
 from .contracts import performance_record, support_record
 from .files import read_document
 from .result import LoungeError, Result
@@ -70,6 +70,8 @@ def build_parser():
     commands.add_parser("version", parents=[flags], help="show the product version")
     state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
     state.add_argument("--task", metavar="ID", help="look up one task record")
+    state.add_argument("--capability", metavar="ID", help="inspect one optional Capability")
+    state.add_argument("--harness", choices=status.HARNESSES, help="filter a Capability acquisition")
     state.add_argument("--effective", action="store_true", help="show effective environment evidence")
     state.add_argument("--live", action="store_true", help="explicitly probe installed Harness versions")
     commands.add_parser("doctor", parents=[flags], help="diagnose local installation and incomplete changes")
@@ -122,6 +124,7 @@ def build_parser():
             ("add", "Register a capability definition", "definition"), ("validate", "Validate a definition", "definition"),
             ("install", "Prepare a capability", "id"), ("use", "Acquire a capability", "id"),
             ("release", "Release a capability", "id"), ("update", "Update a capability from a fixed source", "id"),
+            ("repair", "Prepare a previously verified capability revision again", "id"),
             ("remove", "Remove a capability registration", "id"),
         ],
         "preset": [
@@ -154,7 +157,14 @@ def build_parser():
         for name, parser in operations(subcommands, [
             (name, description, identity, name not in read_only) for name, description, identity in entries
         ], flags):
-            if module in ("capability", "preset") and name in ("use", "release", "restore", "default"):
+            if module == "capability" and name in ("use", "release"):
+                parser.add_argument("--harness", choices=status.HARNESSES, required=True)
+                parser.add_argument("--task", required=True, help="approved task scope identity")
+                if name == "use":
+                    parser.add_argument("--allow-script", action="store_true", help="review an executable handoff")
+            if module == "capability" and name == "update":
+                parser.add_argument("--from", dest="definition", type=Path, required=True)
+            if module == "preset" and name in ("use", "release", "restore", "default"):
                 parser.add_argument("--harness", choices=status.HARNESSES)
             if module == "preset" and name in ("create", "edit", "update"):
                 parser.add_argument("--from", dest="definition", type=Path)
@@ -193,7 +203,10 @@ def run(args, root, modules, aliases):
         return status.version()
     layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
     if args.command == "status":
-        return status.status(layout, task=args.task, effective=args.effective, live=args.live)
+        result = status.status(layout, task=args.task, effective=args.effective, live=args.live)
+        if args.capability:
+            result.facts["capability"] = capabilities.observation(layout, args.capability, task=args.task, harness=args.harness)
+        return result
     if args.command == "doctor":
         return status.doctor(layout)
     if args.command == "install":
@@ -237,9 +250,20 @@ def run(args, root, modules, aliases):
         return inventory.check_resource(layout, args.id) if args.action == "check" else inventory.show_resource(layout, args.id)
     if args.command == "preset" and args.action in {"list", "show"}:
         return inventory.presets(layout, getattr(args, "id", None))
-    if args.command == "capability" and args.action in {"search", "show"}:
-        show = args.action == "show"
-        return inventory.capabilities(layout, args.id if show else args.query, show=show)
+    if args.command == "capability":
+        if args.action in {"search", "show"}:
+            show = args.action == "show"
+            return capabilities.discover(layout, args.id if show else args.query, show=show)
+        if args.action == "validate":
+            return capabilities.validate(layout, args.definition)
+        if args.action == "add":
+            return capabilities.add(layout, args.definition, approved=args.apply, dry_run=args.dry_run)
+        if args.action in {"use", "release"}:
+            return capabilities.use_or_release(layout, args.action, args.id, args.task, args.harness,
+                                               allow_script=getattr(args, "allow_script", False), approved=args.apply,
+                                               dry_run=args.dry_run)
+        return capabilities.installation(layout, args.action, args.id, getattr(args, "definition", None),
+                                         dry_run=args.dry_run, approved=args.apply)
     operation = " ".join(filter(None, (args.command, getattr(args, "action", None))))
     raise LoungeError(3, f"{operation} is pending its implementation work package")
 

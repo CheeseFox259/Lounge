@@ -19,7 +19,7 @@ from lounge.result import LoungeError
 
 EXPLICIT_FILES = {
     "bin/lounge", "templates/AGENTS.md", "templates/knowledge/README.md",
-    "capabilities/pdf-text/README.md", "capabilities/pdf-text/extract.mjs",
+    "capabilities/pdf-text/README.md", "capabilities/pdf-text/capability.json", "capabilities/pdf-text/extract.mjs",
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",
     "harnesses/antigravity/plugin.json", "presets/minimal-coding.json", "presets/reviewer.json",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",

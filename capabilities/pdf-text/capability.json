@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "id": "agent-lounge/pdf-text",
+  "title": "PDF text extraction",
+  "description": "Read the text layer of a local project PDF.",
+  "owner": "Agent Lounge",
+  "source": "Agent Lounge Product",
+  "revision": "1",
+  "defaultExposure": "hidden",
+  "resources": {
+    "guide": {
+      "root": "product",
+      "path": "capabilities/pdf-text/README.md",
+      "sha256": "1b4b12409701f25abb912990fe5ad1851bad124f37f51e2e52b4db00f4b743ef"
+    },
+    "extractor": {
+      "root": "product",
+      "path": "capabilities/pdf-text/extract.mjs",
+      "sha256": "00a1f4f3fd839d32d7982362534f385f91575da70201b65efd6de495ffb611c4"
+    },
+    "pi-extension": {
+      "root": "product",
+      "path": "harnesses/pi/pdf-text.ts",
+      "sha256": "9a3160a0ed3c893146e9955d09e5e91f24c13d367350bc584e07f24dfd5dccfc"
+    }
+  },
+  "dependencies": ["command:node", "command:pdftotext"],
+  "inputs": ["A project-relative PDF with a text layer"],
+  "outputs": ["UTF-8 text in native tool output or stdout"],
+  "strategies": [
+    {
+      "harness": "pi",
+      "method": "new-session",
+      "resource": "pi-extension",
+      "command": "pi",
+      "args": ["--no-extensions", "--no-mcp", "--tools", "read,lounge_pdf_text", "--extension", "{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "codex",
+      "method": "on-demand-read",
+      "resource": "extractor",
+      "command": "node",
+      "args": ["{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "claude",
+      "method": "on-demand-read",
+      "resource": "extractor",
+      "command": "node",
+      "args": ["{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "kimi",
+      "method": "on-demand-read",
+      "resource": "extractor",
+      "command": "node",
+      "args": ["{resource}"],
+      "operations": ["read", "shell"]
+    },
+    {
+      "harness": "antigravity",
+      "method": "native",
+      "resource": "guide",
+      "command": null,
+      "args": [],
+      "operations": ["read"]
+    }
+  ]
+}
