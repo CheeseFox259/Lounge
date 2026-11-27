@@ -37,7 +37,8 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project add demo --path /path/to/project --category applications --guidance AGENTS.md` 先审阅登记计划，再按摘要写入 Home 分类索引。项目文件由自己的仓库拥有。
 - `lounge project grant demo --harness kimi --operation read --operation write --operation shell` 单独审批本机设备范围。用 `lounge door scope task-1 --project demo --harness kimi --role daily-coding --operation read --operation write --operation shell` 单独审批本次任务。两个命令均需按各自的摘要应用。
 - `lounge door launch kimi --project demo --task task-1 --preset daily-coding` 从已登记的项目根打开原生会话。管理入口核对项目、设备、任务和角色的权限交集。当前项目启动适配接受 `read`、`write`、`shell` 均获准的任务。默认以交互方式使用原生 CLI。指定 `--prompt` 可运行一轮非交互任务，搭配 `--json` 返回原生进程输出。该模式会把明确登记的指导入口加到请求中。
-- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。Antigravity 需要已验证的原生 Project 绑定。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- 项目启动可调用 Pi、Codex、Claude Code 和 Kimi Code 的 CLI。`--preset` 在项目启动中匹配已批准范围里的角色。`lounge project permissions demo --harness kimi --task task-1 --role daily-coding` 显示四层交集。受管目录申请和角色范围属于 advisory，原生权限强制力由单独的运行时证据确认。
+- `lounge door launch antigravity --project demo --task task-1 --preset daily-coding --plan-session` 从登记目录打开 Antigravity CLI 的原生 sandboxed plan 模式。回执记录 `plan-session`，原生权限强制力为 unknown。需要编辑、使用 Shell 或继续既有原生 Project 的任务须另选入口并检查其原生权限。
 - Codex 的单轮 `--prompt` 可以显式加 `--clean-session`，跳过 Codex 用户配置并关闭会话持久化，仍使用原生认证和 `workspace-write` 沙箱。回执的 `configuration` 字段记录选用的模式。后续需要继续原生会话时，使用默认启动方式。
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。

@@ -127,6 +127,30 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.assertTrue(clean["stdout"].endswith(self.guide.read_text()))
         self.assertEqual(clean["configuration"], "clean-session")
 
+    def test_antigravity_plan_session_uses_the_registered_root_after_approval(self):
+        agy = self.probe.with_name("agy")
+        agy.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\ncat AGENTS.md\n')
+        agy.chmod(0o755)
+        launch = tuple("antigravity" if arg == "kimi" else arg for arg in self.launch)
+        self.apply(self.add)
+        self.command(*launch, "--plan-session", code=3)
+        self.apply(tuple("antigravity" if arg == "kimi" else arg for arg in self.grant))
+        self.command(*launch, "--plan-session", code=3)
+        self.apply(tuple("antigravity" if arg == "kimi" else arg for arg in self.scope))
+        self.command(*launch, code=3)
+        result = self.command(*launch, "--plan-session")
+        native = result["facts"]["nativeLaunch"]
+        self.assertEqual(native["configuration"], "plan-session")
+        self.assertEqual(native["permissionEnforcement"], "unknown")
+        lines = native["stdout"].splitlines()
+        self.assertEqual(lines[:4], [str(self.project), "--sandbox", "--mode", "plan"])
+        self.assertEqual(lines[4], f"--print=Read the project guidance at {self.guide}.")
+        self.assertIn(str(self.guide), native["stdout"])
+        self.assertNotIn("--project", native["stdout"])
+        self.apply(("project", "revoke", "demo", "--harness", "antigravity"))
+        self.command(*launch, "--plan-session", code=3)
+        self.command(*self.launch, "--plan-session", code=2)
+
     def test_revocation_is_serialized_against_new_launches_and_leaves_an_active_process_running(self):
         self.probe.write_text('#!/bin/sh\ntouch started\nwhile [ ! -f release ]; do sleep 0.05; done\nprintf "finished"\n')
         self.apply(self.add)
