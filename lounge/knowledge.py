@@ -1,13 +1,34 @@
 from __future__ import annotations
 
 from pathlib import Path
+from posixpath import normpath
 import re
+from urllib.parse import unquote
 
 from .changes import Change, file_record
 from .files import File, checked_path, inspect_file, relative
-from .layout import Layout, overlapping_paths
+from .layout import Layout, guard_native, overlapping_paths
 from .projects import home_operations
 from .result import LoungeError, Result
+
+
+MARKDOWN_DESTINATION = re.compile(
+    r"(?:\]\([ \t]*|^[ \t]{0,3}\[[^\]\n]+\]:[ \t]*)"
+    r"(?:<(?P<angled>[^<>\n]+)>|(?P<plain>(?:\\[^\n]|\([^()\s]*\)|[^()\s<>])+))",
+    re.MULTILINE,
+)
+
+
+def local_note_links(markdown: str) -> set[str]:
+    paths = set()
+    for link in MARKDOWN_DESTINATION.finditer(markdown):
+        destination = link["angled"] or link["plain"]
+        destination = re.sub(r"\\([^\w\s])", r"\1", destination)
+        path = normpath(unquote(re.split(r"[?#]", destination, maxsplit=1)[0]))
+        if (path.endswith(".md") and ":" not in path and "\0" not in path
+                and all(part and not part.startswith(".") for part in path.split("/"))):
+            paths.add(path)
+    return paths
 
 
 def guidance_references(guidance: File | None) -> set[str]:
@@ -15,10 +36,7 @@ def guidance_references(guidance: File | None) -> set[str]:
         return set()
     match = re.search(r"^## Shared Knowledge\s*\n(.*?)(?=^#{1,2} |\Z)", guidance.content.decode(),
                       re.MULTILINE | re.DOTALL)
-    if match is None:
-        return set()
-    return {target for target in re.findall(r"\]\(([^()]+\.md)\)", match[1])
-            if all(part and not part.startswith(".") for part in target.split("/")) and ":" not in target}
+    return local_note_links(match[1]) if match else set()
 
 
 def list_notes(layout: Layout) -> Result:
@@ -48,6 +66,8 @@ def edit_note(layout: Layout, action: str, name: str, source: Path | None, *, ap
         raise LoungeError(2, "Use a Markdown path relative to Home's knowledge directory")
     target_name = f"knowledge/{relative(name)}"
     source = source.expanduser().resolve() if source is not None else None
+    if source is not None:
+        guard_native(source)
     intent = {"command": f"bookshelf {action}", "note": name, "source": str(source) if source else None}
     operations = home_operations(layout)
     if approved:
@@ -58,8 +78,10 @@ def edit_note(layout: Layout, action: str, name: str, source: Path | None, *, ap
     references = guidance_references(guidance)
     if name in references:
         raise LoungeError(3, f"This Bookshelf name is linked from AGENTS.md: {name}")
-    if action == "remove" and any(overlapping_paths(target, layout.home / link) for link in references):
-        raise LoungeError(3, f"Remove the shared knowledge link in AGENTS.md before removing {name}")
+    if action == "remove" and guidance is not None:
+        links = local_note_links(guidance.content.decode())
+        if any(overlapping_paths(target, layout.home / link) for link in links):
+            raise LoungeError(3, f"Remove the shared knowledge link in AGENTS.md before removing {name}")
     before = inspect_file(target)
     if action == "add" and before is not None:
         raise LoungeError(4, f"Shared knowledge note already exists: {name}")

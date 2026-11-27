@@ -332,12 +332,27 @@ class LoungeCliTest(unittest.TestCase):
         )
         self.json_command(*remove, "--apply", plan["digest"], code=4)
         self.assertTrue(note.is_file())
-        self.json_command(*remove, code=3)
+        for link in ("[Guide](knowledge/team/guide.md)", "[Guide](./knowledge/team/guide.md#heading)",
+                     "[Guide](<./knowledge/team/guide.md#heading> \"Guide\")",
+                     "[Guide][team]\n\n[team]: knowledge/team/%67uide.md#heading"):
+            with self.subTest(link=link):
+                (self.home / "AGENTS.md").write_text(f"# Agent Lounge\n\n## Resources\n\n{link}\n")
+                self.json_command(*remove, code=3)
         (self.home / "AGENTS.md").unlink()
         plan = self.json_command(*remove)["facts"]["plan"]
         self.json_command(*remove, "--apply", plan["digest"])
         self.assertEqual(self.json_command("bookshelf", "list")["facts"]["notes"], [])
         self.assertEqual(draft.read_text(), content)
+
+    def test_bookshelf_rejects_native_state_as_draft(self):
+        native = self.root / "user/.codex/auth.json"
+        native.parent.mkdir(parents=True)
+        native.write_text("Private native fixture\n")
+        draft = self.root / "draft.md"
+        draft.symlink_to(native)
+        denied = self.json_command("bookshelf", "add", "private.md", "--from", str(draft), code=3)
+        self.assertIn("Native State", denied["diagnostics"][0])
+        self.assertFalse((self.root / "state").exists())
 
     def test_resource_inventory_links_pinned_skills_and_the_pdf_adapter(self):
         facts = self.json_command("maintain", "inventory")["facts"]
