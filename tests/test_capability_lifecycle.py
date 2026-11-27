@@ -173,6 +173,42 @@ class CapabilityLifecycleTest(unittest.TestCase):
         self.assertTrue(acquisition["scriptAuthorized"])
         self.assertEqual(acquisition["nativeState"], "unknown")
 
+    def test_external_script_handoff_pins_the_script_and_requires_shell_and_explicit_opt_in(self):
+        marker = self.root / "external-script-started"
+        self.skill.write_text('printf "%s\\n" "$1"\n')
+        route = {"harness": "codex", "method": "on-demand-read", "resource": "skill", "command": "sh",
+                 "args": ["{resource}", str(marker)], "operations": ["read", "shell"]}
+        self.write_definition(strategies=[{**route, "args": ["-c", "{resource}"]}])
+        self.lounge("capability", "validate", str(self.definition), code=4)
+        self.write_definition(strategies=[{**route, "operations": ["read", "shell", "write"]}])
+        self.lounge("capability", "validate", str(self.definition), code=4)
+        self.write_definition(strategies=[route])
+        self.lounge("capability", "validate", str(self.definition))
+        self.approve("capability", "add", str(self.definition))
+        self.approve("capability", "install", self.identity)
+        project = self.task()
+        use = ("capability", "use", self.identity, "--task", "example-task", "--harness", "codex")
+        self.lounge(*use, "--allow-script", code=3)
+        self.approve("project", "grant", "example", "--harness", "codex", "--operation", "read", "--operation", "shell")
+        self.approve("door", "scope", "example-task", "--project", "example", "--harness", "codex",
+                     "--role", "daily-coding", "--operation", "read", "--operation", "shell")
+        self.lounge(*use, code=3)
+        self.lounge(*use, "--allow-script", "--output", "unapproved.out", code=3)
+        plan = self.lounge(*use, "--allow-script")["facts"]["plan"]
+        original = self.skill.read_bytes()
+        self.skill.write_text(f'touch "{marker}"\n')
+        self.lounge(*use, "--allow-script", "--apply", plan["digest"], code=4)
+        self.assertFalse(marker.exists())
+        self.skill.write_bytes(original)
+        acquired = self.approve(*use, "--allow-script")["acquisition"]
+        self.assertEqual(acquired["executionPolicy"], "manual-external")
+        self.assertEqual(acquired["argv"][1:], [str(self.skill), str(marker)])
+        manual = subprocess.run(acquired["argv"], cwd=project, env=self.env, capture_output=True, text=True, timeout=5)
+        self.assertEqual((manual.returncode, manual.stdout.strip()), (0, str(marker)))
+        self.approve("capability", "release", self.identity, "--task", "example-task", "--harness", "codex")
+        self.assertFalse(marker.exists())
+        self.assertEqual(list(project.iterdir()), [])
+
     def test_managed_docx_invocation_binds_operation_paths_and_current_approval(self):
         try:
             from docx import Document

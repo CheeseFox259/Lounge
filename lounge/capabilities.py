@@ -95,8 +95,10 @@ def definition(value: dict, *, product: bool = False) -> dict:
                 raise LoungeError(4, "A command-free Capability strategy must use native tools or on-demand reading")
         else:
             identifier(route["command"], code=4)
-            if not product or "shell" not in operations or args.count("{resource}") != 1:
-                raise LoungeError(4, "Executable strategies need a fixed Product ResourceRef and shell permission")
+            if "shell" not in operations or args.count("{resource}") != 1:
+                raise LoungeError(4, "Executable strategies need a fixed ResourceRef and shell permission")
+            if not product and (args[0] != "{resource}" or "write" in operations):
+                raise LoungeError(4, "An external script handoff requires the fixed script as its first argument and a read-only file scope")
     return value
 
 
@@ -370,6 +372,8 @@ def acquire(layout: Layout, value: dict, task: str, harness: str, allow_script: 
     acquisition = {"id": identity, "task": task, "harness": harness, "project": project.id, "projectPath": project.path,
                    "method": route["method"], "resource": str(path), "argv": argv, "operations": route["operations"],
                    "inputs": inputs, "outputs": outputs, "scriptAuthorized": argv is not None, "nativeState": "unknown"}
+    if command and not identity.startswith("agent-lounge/"):
+        acquisition["executionPolicy"] = "manual-external"
     if identity in (DOCX, XLSX):
         scope_path = access.local_path(layout, "tasks", task)
         scope_conditions = [condition for condition in conditions if condition["kind"] == "project-directory"

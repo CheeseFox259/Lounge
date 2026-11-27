@@ -202,6 +202,8 @@ def role_prompt(value, prompt, environment=None):
             if entry["kind"] == "compatibility-group":
                 additions.append(f"Reviewed Workbench group skill documents: {json.dumps(entry['skills'], sort_keys=True)}")
         for entry in environment["capabilities"]:
+            if entry.get("executionPolicy") == "manual-external":
+                continue
             fields = ("id", "method", "resource", "argv", "inputs", "outputs", "operations")
             additions.append("Approved Toolbox handoff: " + json.dumps({field: entry[field] for field in fields}))
             if entry.get("invocationGuard") and entry["id"] == "agent-lounge/docx":

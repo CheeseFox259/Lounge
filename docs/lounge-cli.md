@@ -166,6 +166,8 @@ DOCX 的读取、生成和编辑使用同一取得流程，具体参数见 [DOCX
 
 用 `lounge capability validate DEFINITION` 校验自定义定义，再用 `lounge capability add DEFINITION` 审阅和登记。定义使用 JSON `schemaVersion: 1`。身份为 `namespace/name`，名称在目录中唯一，`agent-lounge/` 由 Product 所有。自定义 `resources` 条目包含 `root`、`path`、`sha256`。`home` 根使用 Home 相对路径，`external` 根使用固定的绝对路径。选择 `native` 或 `on-demand-read`、`command: null`、`args: []` 和 `operations: ["read"]`，即可给相应 Harness 交接独立维护的指令文档。完整字段可参考 [内置定义](../capabilities/pdf-text/capability.json)。依赖声明支持 `command:` 与 `python-module:`，本机预检检查声明依赖是否可找到。
 
+自定义脚本交接使用固定摘要的资源和声明的本机命令。`args` 的第一项为 `{resource}`，后续参数固定在定义中，`operations` 为 `read` 和 `shell`。取得时同时需要当前任务的 Shell 授权和显式 `--allow-script`。取得回执以 `executionPolicy: manual-external` 标明由用户在 `projectPath` 手动运行所列 `argv`。执行进程的实际权限由用户选择的运行环境决定。脚本交接不接受 `--output`，注册、安装、取得和 Preset 启动均不运行脚本。
+
 用 `lounge capability update ID --from DEFINITION` 审阅相同身份的新定义和资源摘要。`lounge capability repair ID` 核对并准备登记的固定版本。先释放相关取得记录，再应用 `lounge capability remove ID` 移除 Home 登记和本机回执。内置定义随 Product 维护。外部文件仍归声明的资源所有者。
 
 ## 共同对象
