@@ -73,7 +73,7 @@ LOUNGE_TEST_PI=1 python3 -B -m unittest discover -s tests -p test_pi_pdf_capabil
 
 按原方式启动 `kimi`。需要这项能力时，明确告诉 Kimi 要读取的能力说明、文件所在的项目根目录和项目内相对路径。例如：
 
-> 请用 `Read` 打开 `/Users/me/Codefield/Agent_Lounge/capabilities/pdf-text/README.md`，按其中的共享命令，用 `Bash` 在 `/Users/me/projects/work` 中提取 `reports/sample.pdf` 的文本。
+> 请用 `Read` 打开 `capabilities/pdf-text/README.md`，按其中的共享命令，用 `Bash` 在 `当前项目目录` 中提取 `reports/sample.pdf` 的文本。
 
 把示例中的路径换成当前检出和目标项目。`Bash` 的工作目录应为 PDF 所属项目的根目录，执行上面的共享命令。按 Kimi 的权限提示审阅文件读取和命令执行请求。需要新增目录时，可在获准后用 `kimi --add-dir /path/to/directory` 启动备用会话，仅授予本次需要的目录。请按项目要求选择适合发给当前模型的文档。[Kimi 内置工具](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/tools.html) · [Kimi 命令参考](https://www.kimi.com/code/docs/en/kimi-code-cli/reference/kimi-command.html)
 

@@ -6,7 +6,7 @@ Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Anti
 
 `./bin/lounge help` 可以从源码检出查看六个模块。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录。加入 `--live` 后才会探测各 Harness 的 CLI 版本。
 
-开发版的安装、项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。首发仍以 [v1.0 实施与发布方案](docs/v1.0-release-plan.md) 为准。
+从固定归档安装或接入已有 Home，见 [安装指南](docs/install.md)。项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。首发仍以 [v1.0 实施与发布方案](docs/v1.0-release-plan.md) 为准。
 
 ## 启动
 

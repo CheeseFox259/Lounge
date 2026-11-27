@@ -15,7 +15,7 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 ./bin/lounge --home "$sandbox/home" install --from "$sandbox/bundle" --bin-dir "$sandbox/bin"
 ```
 
-核对预览中的路径、所有者和摘要。确认后重跑最后一条命令，加入 `--apply <完整摘要>`。再运行 `"$sandbox/bin/lounge" status` 和 `"$sandbox/bin/lounge" doctor`。已有目标 Home 中的同名模板继续由用户拥有。命令不会修改 shell 启动文件。当前安装骨架包含控制面和通用模板，原生适配安装和正式发行物仍待后续工单验收。
+核对预览中的路径、所有者和摘要。确认后重跑最后一条命令，加入 `--apply <完整摘要>`。再运行 `"$sandbox/bin/lounge" status` 和 `"$sandbox/bin/lounge" doctor`。已有目标 Home 中的同名模板继续由用户拥有。安装只写计划内的目标。固定归档、已有 Home 接入、CLI 启动入口和故障处理见 [安装指南](install.md)。
 
 从固定 Git 快照打包时，使用 `--ref <提交>` 代替 `--working-tree`。使用工作树打包只能产生开发版。两个模式都按允许列表打包。
 
@@ -29,8 +29,8 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 ## 状态和诊断
 
 - `lounge status` 显示安装记录和本机机械事实。`--task ID --effective` 单独读取一条任务的有效环境回执。`--live` 显式探测 Harness 的 CLI 版本。尚无事实的模型、激活或原生权限标为 unknown。
-- `lounge doctor` 验证回执列出的 Product 文件和入口，显示未完成操作。Home 正常编辑不影响 Product 健康。
-- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。`--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。若输入漂移，先检查诊断中列出的目标。此次骨架支持恢复本地文件操作。
+- `lounge doctor` 验证回执列出的 Product 文件和入口，显示适配器依赖状态与未完成操作。Home 正常编辑不影响 Product 健康。
+- `lounge repair --operation DIGEST` 可以查看已开始操作的记录和目标当前状态。当前置内容仍匹配并且记录可续作时，使用原摘要 `--apply DIGEST` 续作。`--rollback --apply DIGEST` 撤回其中仍可安全恢复的写入。若输入漂移，先检查诊断中列出的目标。安装中断且还没有回执时，用 `--home` 指回原计划的 Home。继续安装需要原归档内容和相同的已选 CLI 依赖，回退只需要本机保存的计划。
 
 ## 项目和共享知识
 
@@ -41,7 +41,10 @@ python3 tools/build-product.py --working-tree --output "$sandbox/bundle"
 - `lounge project revoke demo --harness kimi` 应用后阻止原任务通过受管入口启动新会话。重新授权之后需要为任务审批新范围。回执分别报告受管的新会话效果、独立原生启动及活动原生会话的已知状态。
 - 旧 Home 的 `repos/workspaces.txt` 和项目级原生配置继续由原入口使用。撤销预览会列出仍引用该项目的已知旧配置。移动或移除登记时，CLI 会先核对此配置，并标出需要通过原入口撤销的条目。
 - `lounge bookshelf list` 和 `lounge bookshelf show README.md` 读取 Home 的共享知识。
-- `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组和 CLI 版本。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
+- `lounge maintain inventory --live` 显示固定上游技能、已登记的派生源、Product 资源、兼容组、CLI 版本和 Antigravity Desktop bundle 元数据。`lounge maintain check matt/implement` 在有源码的检出中校验上游树摘要。
+
+- `lounge maintain support --harness pi` 显示首发目标、对应验收任务及证据状态。可加 `--frontend cli` 或 `--frontend desktop`。
+- `lounge maintain performance --harness pi` 显示 G1 原生夹具基线、测量与估算、待验证指标和已冻结的对应量化限制。各目标的真实验收状态见 [G1 证据](v1.0-g1-evidence.md)。
 
 ## 共同对象
 
@@ -50,7 +53,7 @@ JSON 对象使用 `schemaVersion: 1`。带 SHA-256 的公开标识使用完整�
 | 对象 | 必需内容 |
 | --- | --- |
 | Change Plan | `operationId`、`scope`、`intent`、`inputDigest`、`createdAt`、`expiresAt`、`steps`、`dependencies`、`permissions`、`preconditions`、`externalEffects`。步骤列出所有者、路径、前后摘要、备份与回退方式。公开视图附加 `digest`、`approvable`。 |
-| Product Manifest | `version`、`sourceCommit`、`platforms`、`python`、`files`、`entrypoint`、`verification`、`migrationVersion`。文件项包含 `path`、`kind`、`sha256`、`mode`、`license`。 |
+| Product Manifest | `version`、`sourceCommit`、`platforms`、`python`、`files`、`entrypoint`、`verification`、`migrationVersion`、`generators`、`thirdPartyNotices`。文件项包含 `path`、`kind`、`sha256`、`mode`、`license`。 |
 | Install Receipt | `version`、`manifestDigest`、`home`、`product`、`launcher`、`launcherState`、`files`、`migrationVersion`、`adapters`、`verification`、`previousProduct`、`backups`。文件清单仅包括 Product 所有的条目。 |
 | Support Record | `harness`、`frontend`、`runtime`、`model`、`operation`、`strategy`、`evidence`、`limits`、`verifiedAt`、`enforcement`。支持方式包括 `native`、`adapter`、`new-session`、`independent-session`、`unsupported`、`unverified`。支持声明需要带日期的证据。权限证据区分 `runtime` 和 `guidance`。 |
 | 有效环境回执 | `taskId`、`harness`、`frontend`、`runtime`、`model`、`preset`、`project`、`permissions`、`resources`、`customizations`、`capabilities`、`deviceRequirements`、`degradations`、`verification`、`recovery`、`evidence`。证据分为 `declared`、`native`、`mechanical`。 |

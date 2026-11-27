@@ -48,22 +48,26 @@ def repair(layout: Layout, operation: str | None, approved: str | None, *, rever
         resume = log["state"] == "applying" and all(item["resumable"] for item in observations)
         can_revert = log["state"] in ("applying", "rolling-back", "partial")
         actions = []
+        diagnostics = []
         if resume:
             try:
                 operations.check_preconditions(plan["preconditions"])
-            except LoungeError:
+                if is_installation and intent["command"] == "install":
+                    product.check_install_inputs(intent)
+            except (LoungeError, OSError) as error:
                 resume = False
+                diagnostics.append(str(error))
         if resume:
             actions.append(f"To resume, rerun with --apply {operation}")
         if can_revert:
             actions.append(f"To roll back matching changes, rerun with --rollback --apply {operation}")
         return Result({"operation": log, "observations": observations, "canResume": resume,
-                       "canRollback": can_revert}, next_actions=tuple(actions))
+                       "canRollback": can_revert}, diagnostics=tuple(diagnostics), next_actions=tuple(actions))
     if approved != operation:
         raise LoungeError(4, "Repair approval must match the original operation digest")
     if is_installation and not revert:
         if intent["command"] != "install":
             raise LoungeError(3, "Recovery for this Product lifecycle operation is pending")
         return product.install(layout, Path(intent["bundle"]), Path(intent["launcher"]).parent,
-                               None, approved=approved, dry_run=False)
+                               list(intent.get("harnesses", {})), approved=approved, dry_run=False)
     return operations.apply(intent, approved, revert=revert)
