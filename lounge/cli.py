@@ -53,7 +53,7 @@ def build_parser():
     flags = Parser(add_help=False, argument_default=argparse.SUPPRESS, allow_abbrev=False)
     flags.add_argument("--home", type=Path, help="select the user's Lounge Home")
     flags.add_argument("--json", action="store_true", help="emit one structured result")
-    flags.add_argument("--non-interactive", action="store_true", help="disable interactive prompts")
+    flags.add_argument("--non-interactive", action="store_true", help="require an explicit prompt for native launch and close its standard input")
     flags.add_argument("--verbose", action="store_true", help="include additional diagnostics")
     flags.add_argument("--source", action="store_true", help="use the source checkout without selecting installed state")
 
@@ -364,7 +364,7 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,
-                                     plan_session=args.plan_session)
+                                     plan_session=args.plan_session, non_interactive=getattr(args, "non_interactive", False))
     if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
         path = Path(args.file).expanduser().resolve()
         document = read_document(path)

@@ -26,7 +26,7 @@ lounge preset install daily-coding --harness codex
 lounge preset use daily-coding --harness codex --task first-task --allow-fallback
 ```
 
-将提示替换为一个具体修改和验收条件。交互会话可以省略 `--prompt`，在原生界面开始任务。各 Harness 的启动方式见 [管理 CLI](lounge-cli.md)。
+应用 `preset use` 的审批摘要后再启动。将提示替换为一个具体修改和验收条件。脚本可加 `--non-interactive` 并传入非空 `--prompt`。交互会话可以省略 `--prompt`，在原生界面开始任务。各 Harness 的启动方式见 [管理 CLI](lounge-cli.md)。
 
 ```sh
 lounge door launch codex --project demo --task first-task --preset daily-coding \

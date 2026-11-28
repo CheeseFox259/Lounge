@@ -62,6 +62,43 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.assertTrue(plan["approvable"])
         return self.command(*command, "--apply", plan["digest"])
 
+    def select_daily(self, harness, task="sample-task"):
+        self.apply(("preset", "install", "daily-coding", "--harness", harness))
+        self.apply(("preset", "use", "daily-coding", "--harness", harness, "--task", task, "--allow-fallback"))
+
+    def test_approved_scope_does_not_launch_an_unselected_preset(self):
+        self.probe.write_text('#!/bin/sh\ntouch launched\n')
+        self.apply(self.add)
+        self.apply(self.grant)
+        self.apply(self.scope)
+
+        result = self.command(*self.launch, code=3)
+
+        self.assertIn("lounge preset use", " ".join(result["diagnostics"]))
+        self.assertFalse((self.project / "launched").exists())
+
+    def test_non_interactive_launch_requires_a_prompt_and_closes_native_stdin(self):
+        self.probe.write_text('#!/bin/sh\nif read -r line; then exit 9; fi\nprintf "%s\\n" "$@"\n')
+        self.apply(self.add)
+        self.apply(self.grant)
+        self.apply(self.scope)
+        self.select_daily("kimi")
+        for arguments in (("--non-interactive", *self.launch[:-2]),
+                          (*self.launch[:-1], " ", "--non-interactive")):
+            with self.subTest(arguments=arguments):
+                process = subprocess.run([str(CLI), "--home", str(self.home), *arguments],
+                                         env=self.env, cwd=self.root, input="user input\n",
+                                         capture_output=True, text=True, timeout=15)
+                self.assertEqual(process.returncode, 2, process.stdout + process.stderr)
+                self.assertIn("--non-interactive requires a non-empty --prompt", process.stderr)
+
+        process = subprocess.run([str(CLI), "--home", str(self.home), *self.launch, "--non-interactive"],
+                                 env=self.env, cwd=self.root, input="user input\n",
+                                 capture_output=True, text=True, timeout=15)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        self.assertIn("--prompt=Selected task role: Daily Coding", process.stdout)
+        self.assertIn("Completion:", process.stdout)
+
     def test_managed_native_launch_uses_only_the_approved_project_and_revocation_blocks_new_launch(self):
         settings = self.home / ".kimi-code/local.toml"
         settings.parent.mkdir()
@@ -74,6 +111,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.assertEqual(grant["nativeActive"], "unknown")
         self.command(*self.launch, code=3)
         self.apply(self.scope)
+        self.select_daily("kimi")
 
         launch = self.command(*self.launch)["facts"]["nativeLaunch"]
         self.assertEqual(launch["workingDirectory"], str(self.project))
@@ -116,6 +154,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.apply(update)
         original_projection = projection.read_bytes()
         for harness in ("kimi", "claude"):
+            self.select_daily(harness, f"{harness}-task")
             launch = ("door", "launch", harness, "--project", "Renamed Sample", "--task", f"{harness}-task",
                       "--preset", "daily-coding", "--prompt", "Read the guide.")
             facts = self.command(*launch)["facts"]["nativeLaunch"]
@@ -154,6 +193,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
 
         self.apply(self.grant)
         self.apply(self.scope)
+        self.select_daily("kimi")
         self.project.rename(self.root / "second-location")
         self.project.mkdir()
         self.guide.write_text("Another replacement directory")
@@ -170,6 +210,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.apply(tuple("codex" if arg == "kimi" else arg for arg in self.grant))
         self.apply(tuple("codex" if arg == "kimi" else arg for arg in self.scope))
 
+        self.select_daily("codex")
         ordinary = self.command(*launch)["facts"]["nativeLaunch"]
         clean = self.command(*launch, "--clean-session")["facts"]["nativeLaunch"]
         self.assertNotIn("--ignore-user-config", ordinary["stdout"])
@@ -179,11 +220,15 @@ class ProjectNativeLaunchTest(unittest.TestCase):
             "--sandbox", "workspace-write", "--skip-git-repo-check",
         ])
         self.assertTrue(clean["stdout"].endswith(self.guide.read_text()))
-        self.assertEqual(clean["configuration"], "clean-session")
+        self.assertEqual(clean["configuration"], "native-coding")
+        self.assertEqual(clean["nativeConfiguration"], "clean-session")
 
     def test_antigravity_plan_session_uses_the_registered_root_after_approval(self):
         agy = self.probe.with_name("agy")
-        agy.write_text('#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\ncat AGENTS.md\n')
+        agy.write_text(
+            '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\ncat AGENTS.md\n'
+            'printf \'%s\\n\' \'{"event":"result","result":{"status":"SUCCESS","response":"Ready"}}\'\n'
+        )
         agy.chmod(0o755)
         launch = tuple("antigravity" if arg == "kimi" else arg for arg in self.launch)
         self.apply(self.add)
@@ -192,13 +237,15 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.command(*launch, "--plan-session", code=3)
         self.apply(tuple("antigravity" if arg == "kimi" else arg for arg in self.scope))
         self.command(*launch, code=3)
+        self.select_daily("antigravity")
         result = self.command(*launch, "--plan-session")
         native = result["facts"]["nativeLaunch"]
-        self.assertEqual(native["configuration"], "plan-session")
+        self.assertEqual(native["configuration"], "native-plan")
         self.assertEqual(native["permissionEnforcement"], "unknown")
         lines = native["stdout"].splitlines()
         self.assertEqual(lines[:4], [str(self.project), "--sandbox", "--mode", "plan"])
-        self.assertEqual(lines[4], f"--print=Read the project guidance at {self.guide}.")
+        self.assertEqual(lines[4:8], ["--output-format", "stream-json", "--print",
+                                     "Selected task role: Daily Coding"])
         self.assertIn(str(self.guide), native["stdout"])
         self.assertNotIn("--project", native["stdout"])
         self.apply(("project", "revoke", "demo", "--harness", "antigravity"))
@@ -210,6 +257,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.apply(self.add)
         self.apply(self.grant)
         self.apply(self.scope)
+        self.select_daily("kimi")
         with subprocess.Popen([str(CLI), "--home", str(self.home), *self.launch, "--json"],
                               env=self.env, cwd=self.root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True) as active:
@@ -292,6 +340,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         self.apply(self.grant)
         self.apply(self.scope)
         self.apply(updated)
+        self.select_daily("kimi")
         root = self.command("project", "show", "Sample Project")["facts"]["project"]
         self.assertEqual(root["gitRoot"], str(self.project))
         self.assertEqual(root["category"], "maintenance")
@@ -320,5 +369,7 @@ class ProjectNativeLaunchTest(unittest.TestCase):
         read = [event for line in native["stdout"].splitlines() if (event := json.loads(line)).get("role") == "tool"]
         self.assertEqual([event["tool_call_id"] for event in read], ["read-project-guide"])
         self.assertIn(new_guide.read_text().strip(), read[0]["content"])
-        self.assertIn(str(new_guide), json.dumps(server.requests[0][0]["messages"]))
+        messages = json.dumps(server.requests[0][0]["messages"])
+        self.assertIn(str(new_guide), messages)
+        self.assertIn("Selected task role: Daily Coding", messages)
         self.assertEqual(len(server.requests), 2)
