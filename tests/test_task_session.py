@@ -11,6 +11,7 @@ import shlex
 import shutil
 import shlex
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -659,6 +660,47 @@ class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
         snapshot = self.command("task", "show", identity)
         self.assertEqual(snapshot["messages"][-1]["status"], "interrupted")
         self.assertEqual(len(self.requests), 1)
+
+    def test_closed_daemon_ping_recovers_without_replaying_task_requests(self):
+        task = self.command("task", "start", "demo", "--id", "before-crash")["task"]
+        self.command("task", "stop")
+        owner = next((self.root / "state").rglob("owner.lock"))
+        key = hashlib.sha256(os.fsencode(owner.parent)).hexdigest()[:48]
+        endpoint = Path(f"/tmp/agent-lounge-{os.getuid()}/{key}.sock")
+        self.addCleanup(endpoint.unlink, missing_ok=True)
+        self.addCleanup(self.command, "task", "stop")
+
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener, ThreadPoolExecutor(1) as pool:
+            listener.bind(str(endpoint))
+            endpoint.chmod(0o600)
+            listener.listen()
+            listener.settimeout(10)
+
+            def capture_request(reply=None):
+                connection, _ = listener.accept()
+                with connection, connection.makefile("rb") as request:
+                    observed = json.loads(request.readline())
+                    if reply is not None:
+                        connection.sendall(json.dumps(reply).encode() + b"\n")
+                    return observed
+
+            ping = {"method": "ping", "params": None}
+
+            def drop_task_message():
+                self.assertEqual(capture_request({"result": {"pid": os.getpid()}}), ping)
+                return capture_request()
+
+            message = pool.submit(drop_task_message)
+            self.command("task", "send", task["id"], "--message", "One attempt", "--request-id", "one", code=3)
+            self.assertEqual(message.result(), {
+                "method": "send", "params": {"id": task["id"], "message": "One attempt", "requestId": "one"},
+            })
+
+            observed = pool.submit(capture_request)
+            result = self.command("task", "list")
+            self.assertEqual(observed.result(), ping)
+
+        self.assertEqual(result["tasks"], [task])
 
     def register_second_repository(self):
         repo = self.root / "second"

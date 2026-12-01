@@ -214,6 +214,11 @@ def add_commands(commands, flags):
             parser.add_argument("--request-id", required=True)
 
 
+class _DaemonConnectionClosed(LoungeError):
+    def __init__(self):
+        super().__init__(3, "Lounge daemon closed its connection")
+
+
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(15)
@@ -222,7 +227,7 @@ def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
         with connection.makefile("rb") as reader:
             line = reader.readline()
     if not line:
-        raise LoungeError(3, "Lounge daemon closed its connection")
+        raise _DaemonConnectionClosed()
     response = json.loads(line)
     if "error" in response:
         error = response["error"]
@@ -239,8 +244,10 @@ def _running(endpoint: Path) -> dict | None:
         raise LoungeError(3, f"Unsafe Lounge daemon socket: {endpoint}")
     try:
         return _call(endpoint, "ping")
+    except _DaemonConnectionClosed:
+        return None
     except OSError as error:
-        if error.errno in {errno.ENOENT, errno.ECONNREFUSED}:
+        if error.errno in {errno.ENOENT, errno.ECONNREFUSED, errno.ECONNRESET, errno.ECONNABORTED, errno.EPIPE}:
             return None
         raise
 
