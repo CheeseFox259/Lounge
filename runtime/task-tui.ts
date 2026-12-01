@@ -252,6 +252,14 @@ class TaskTerminal implements Component {
         codex.session.dispatchId !== expected.dispatchId || codex.session.runId !== expected.runId)) {
       throw new Error("The Cuckoo reminder no longer matches this Codex session");
     }
+    const view = codex && expected ? await call(this.#socket, "repositories", { id }) : undefined;
+    if (codex && expected) {
+      const repository = view?.repositories.find((item) => item.project.id === expected.repositoryId);
+      if (!repository || (codex.session.dispatchId ? codex.session.repositoryId !== repository.project.id
+          : codex.session.state !== "observed" || repository.state !== "registered" || codex.session.cwd !== repository.project.path)) {
+        throw new Error("The Cuckoo reminder no longer matches this repository");
+      }
+    }
     this.#saveReading();
     this.#task = task;
     this.#agent = undefined;
@@ -268,14 +276,14 @@ class TaskTerminal implements Component {
     this.#groupSelection = "lounge";
     this.#activeRepository = undefined;
     this.#selectComposer(task);
-    await Promise.all([this.#readRepositories(task), this.#readRecipientHead()]);
+    if (view) {
+      this.#repositories = view.repositories;
+      this.#pendingApprovals = view.pendingApprovals;
+      this.#lastRepositoryRead = Date.now();
+    }
+    await Promise.all([view ? undefined : this.#readRepositories(task), this.#readRecipientHead()]);
     this.#restoreReading();
     if (codex && expected) {
-      const repository = this.#repositories.find((item) => item.project.id === expected.repositoryId);
-      if (!repository || (codex.session.dispatchId ? codex.session.repositoryId !== repository.project.id
-          : codex.session.state !== "observed" || repository.state !== "registered" || codex.session.cwd !== repository.project.path)) {
-        throw new Error("The Cuckoo reminder no longer matches this repository");
-      }
       if (codex.session.dispatchId) await this.#openManagedCodex(codex.session);
       else {
         this.#codexOrigin = "conversation";

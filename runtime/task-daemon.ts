@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { realpath } from "node:fs/promises";
 import { createServer } from "node:net";
-import { isAbsolute, join, relative } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { codexNativeState, listCodexSessions, readCodexSession } from "./codex/manual-sessions.ts";
 import { CodexNativeRequests } from "./codex/native-requests.ts";
 import { createCodexDispatch } from "./dispatch-codex.ts";
@@ -103,10 +103,11 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         const repositories = await Promise.all(store.repositories(id).map(showRepository));
         const roots = repositories.flatMap(({ project, state }) => state === "registered" ? [project.path] : []);
         const runs = store.dispatches.list(id);
-        if (request.method === "codex.sessions") return listCodexSessions(roots, runs, (thread) =>
-          store.dispatches.ownsCodexThread(codexNativeState(), thread));
+        const nativeState = await realpath(codexNativeState()).catch(() => undefined);
+        const isManaged = (thread: string) => nativeState !== undefined && store.dispatches.ownsCodexThread(nativeState, thread);
+        if (request.method === "codex.sessions") return listCodexSessions(roots, runs, isManaged);
         if (typeof params.thread === "string" && !runs.some(({ codex }) => codex?.threadId === params.thread)
-            && store.dispatches.ownsCodexThread(codexNativeState(), params.thread)) {
+            && isManaged(params.thread)) {
           throw new TaskError(4, "This Codex session belongs to another Lounge task");
         }
         const result = await readCodexSession(roots, runs, params.thread, request.method === "codex.attach");
@@ -194,12 +195,6 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     const nativeState = await realpath(codexNativeState()).catch(() => undefined);
     if (!nativeState || stopping) return false;
     if (store.dispatches.ownsCodexThread(nativeState, thread)) return false;
-    const [sessions, path] = await Promise.all([
-      realpath(join(nativeState, "sessions")).catch(() => undefined), realpath(journal).catch(() => undefined),
-    ]);
-    if (!sessions || !path) return false;
-    const entry = relative(sessions, path);
-    if (!entry || entry.startsWith("..") || isAbsolute(entry)) return false;
     for (const task of store.list()) {
       const registration = store.repositories(task.id).find(({ project }) => project.path === cwd);
       if (!registration) continue;
@@ -208,7 +203,8 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       if (state !== "registered") continue;
       const observation = await readCodexSession([project.path], [], thread, false, false).catch(() => undefined);
       if (stopping || store.dispatches.ownsCodexThread(nativeState, thread)) return false;
-      if (observation?.session.state !== "observed" || observation.session.journal !== path) return false;
+      if (observation?.session.state !== "observed" || !observation.session.openCommand
+          || observation.session.journal !== journal) return false;
       const notice: CuckooNotice = {
         id: `codex:${thread}:${at}:${reason}`, at, reason: reason as CuckooNotice["reason"],
         locator: { taskId: task.id, repositoryId: project.id, sessionId: thread, codexThreadId: thread },

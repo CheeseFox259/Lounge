@@ -47,7 +47,7 @@ private actor CodexObservationWorker {
         let native = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".codex")
         poller = LocalObservationPoller(claudeProjectsRoot: home.appendingPathComponent(".claude/projects"),
-                                       codexSessionsRoot: native.appendingPathComponent("sessions"))
+                                       codexSessionsRoot: native.resolvingSymlinksInPath().appendingPathComponent("sessions"))
     }
 
     func run() async {

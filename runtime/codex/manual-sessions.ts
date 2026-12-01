@@ -1,9 +1,9 @@
 import { spawn } from "node:child_process";
-import { realpath } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, resolve } from "node:path";
+import { basename, resolve, sep } from "node:path";
 import type { Dispatch } from "../dispatch-protocol.ts";
 import { TaskError, taskId } from "../task-protocol.ts";
+import { codexJournal } from "./history.ts";
 import { initializeCodex } from "./thread.ts";
 import { CodexTransport, record } from "./transport.ts";
 
@@ -37,7 +37,7 @@ export function codexNativeState(): string {
   return resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"));
 }
 
-async function readOnly<T>(cwd: string, request: (transport: CodexTransport) => Promise<T>): Promise<T> {
+async function readOnly<T>(cwd: string, request: (transport: CodexTransport, home: string) => Promise<T>): Promise<T> {
   const home = codexNativeState();
   const child = spawn("codex", ["app-server", "--listen", "stdio://", "-c", "notify=[]",
     "--disable", "plugins", "--disable", "hooks", "--disable", "remote_control"], {
@@ -45,8 +45,7 @@ async function readOnly<T>(cwd: string, request: (transport: CodexTransport) => 
   });
   const transport = new CodexTransport(child);
   try {
-    await initializeCodex(transport, home);
-    return await request(transport);
+    return await request(transport, await initializeCodex(transport, home));
   } catch (error) {
     if (error instanceof TaskError) throw error;
     throw new TaskError(3, `Cannot read local Codex history. ${error instanceof Error ? error.message : ""}`.trim());
@@ -55,19 +54,26 @@ async function readOnly<T>(cwd: string, request: (transport: CodexTransport) => 
   }
 }
 
-function observe(value: unknown, roots: string[]): CodexSession | undefined {
+async function observe(value: unknown, roots: string[], home: string): Promise<CodexSession | undefined> {
   const row = record(value);
   if (!row || typeof row.id !== "string" || !nativeId.test(row.id)
       || typeof row.cwd !== "string" || !roots.includes(row.cwd) || !sources.includes(String(row.source))
       || row.parentThreadId !== null || row.attachedToThreadId !== null || row.ephemeral !== false) return;
   const label = [row.name, row.preview].find((name): name is string => typeof name === "string" && Boolean(name.trim()));
   const info = { threadId: row.id, sessionId: row.id, cwd: row.cwd, label: label?.slice(0, 180) ?? row.id };
-  if (typeof row.sessionId !== "string" || !nativeId.test(row.sessionId)
-      || typeof row.path !== "string" || !isAbsolute(row.path)) {
+  if (typeof row.sessionId !== "string" || !nativeId.test(row.sessionId)) {
     return { ...info, state: "unverified", diagnostic: "Codex did not confirm the persisted native session identity." };
   }
-  return { ...info, sessionId: row.sessionId, state: "observed", openCommand: ["codex", "resume", row.id],
-    diagnostic: "Saved history is available. The original terminal owns any active execution." };
+  const journal = await codexJournal(row.path, home).catch(() => undefined);
+  if (!journal || !basename(journal.path).endsWith(`-${row.id}.jsonl`)) {
+    return { ...info, sessionId: row.sessionId, state: "unverified",
+      diagnostic: "The persisted session journal does not match this thread in the selected Native State." };
+  }
+  const archived = journal.suffix.startsWith(`archived_sessions${sep}`);
+  return { ...info, sessionId: row.sessionId, state: "observed", journal: journal.path,
+    ...(!archived && { openCommand: ["codex", "resume", row.id] }),
+    diagnostic: archived ? "Saved history is available. Codex archived this thread."
+      : "Saved history is available. The original terminal owns any active execution." };
 }
 
 function managedSession(dispatch: Dispatch): CodexSession {
@@ -82,15 +88,15 @@ export async function listCodexSessions(
 ): Promise<{ sessions: CodexSession[] }> {
   const managed = dispatches.filter(({ codex }) => codex).map(managedSession);
   if (!roots.length) return { sessions: managed };
-  const manual = await readOnly(roots[0]!, async (transport) => {
+  const manual = await readOnly(roots[0]!, async (transport, home) => {
     const response = record(await transport.request("thread/list", {
       cwd: roots, sourceKinds: sources, limit: 50, sortKey: "updated_at", useStateDbOnly: true,
     }, { timeout: 4_000 }));
     if (!Array.isArray(response?.data)) throw new Error("Unexpected Codex thread list");
-    return response.data.flatMap((thread) => observe(thread, roots) ?? []);
+    return await Promise.all(response.data.map((thread) => observe(thread, roots, home)));
   });
   const sessions = new Map(managed.map((session) => [session.threadId, session]));
-  for (const session of manual) if (!isManaged(session.threadId)) sessions.set(session.threadId, session);
+  for (const session of manual) if (session && !isManaged(session.threadId)) sessions.set(session.threadId, session);
   return { sessions: [...sessions.values()] };
 }
 
@@ -101,18 +107,14 @@ export async function readCodexSession(
   const managed = dispatches.find(({ codex }) => codex?.threadId === thread);
   if (managed) return { session: managedSession(managed), history: [] };
   if (!roots.length) throw new TaskError(3, "No registered repository is available for observation");
-  return await readOnly(roots[0]!, async (transport) => {
+  return await readOnly(roots[0]!, async (transport, home) => {
     const response = record(await transport.request("thread/read", { threadId: thread, includeTurns: false }, { timeout: 4_000 }));
-    const session = observe(response?.thread, roots);
+    const session = await observe(response?.thread, roots, home);
     if (!session || session.threadId !== thread) throw new TaskError(4, "Codex session identity or task repository could not be verified");
     if (attach) {
       throw new TaskError(4, "No verified control interface for this execution. Return to the original Codex terminal.");
     }
-    if (session.state === "unverified") return { session, history: [] };
-    const journal = await realpath(String(record(response?.thread)?.path)).catch(() => undefined);
-    if (!journal) return { session: { ...session, state: "unverified", openCommand: undefined,
-      diagnostic: "Codex could not locate the persisted session journal." }, history: [] };
-    if (!includeHistory) return { session: { ...session, journal }, history: [] };
+    if (session.state === "unverified" || !includeHistory) return { session, history: [] };
     const page = record(await transport.request("thread/turns/list", {
       threadId: thread, limit: 10, sortDirection: "desc", itemsView: "full",
     }, { timeout: 4_000 }));

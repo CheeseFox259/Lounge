@@ -1,8 +1,20 @@
 import { isAbsolute, relative, sep } from "node:path";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import type { DispatchHistory } from "../dispatch-protocol.ts";
 import { CodexRpcError, record, type CodexTransport } from "./transport.ts";
 import type { CodexRunBinding } from "./types.ts";
+
+export async function codexJournal(pathValue: unknown, codexHome: string): Promise<{ path: string; suffix: string }> {
+  if (typeof pathValue !== "string" || !isAbsolute(pathValue)) throw new Error("Codex has no persisted history for this thread");
+  const path = await realpath(pathValue);
+  const suffix = relative(codexHome, path);
+  if (path !== pathValue || !path.endsWith(".jsonl") || isAbsolute(suffix)
+      || !["sessions", "archived_sessions"].includes(suffix.split(sep)[0]!)
+      || !(await stat(path)).isFile()) {
+    throw new Error("Codex history is outside its original Native State location");
+  }
+  return { path, suffix };
+}
 
 export async function verifyCodexHistoryThread(value: unknown, binding: CodexRunBinding): Promise<string> {
   const thread = record(record(value)?.thread);
@@ -11,12 +23,8 @@ export async function verifyCodexHistoryThread(value: unknown, binding: CodexRun
       || thread.ephemeral !== false || thread.parentThreadId !== null || thread.modelProvider !== binding.modelProvider) {
     throw new Error("Codex history identity does not match the original dispatch");
   }
-  if (typeof thread.path !== "string" || !isAbsolute(thread.path)) throw new Error("Codex has no persisted history for this thread");
-  const path = await realpath(thread.path);
-  const suffix = relative(binding.codexHome, path);
-  if (path !== thread.path || !path.endsWith(".jsonl") || isAbsolute(suffix)
-      || !["sessions", "archived_sessions"].includes(suffix.split(sep)[0]!)
-      || (binding.historyPath && binding.historyPath !== path && !suffix.startsWith(`archived_sessions${sep}`))) {
+  const { path, suffix } = await codexJournal(thread.path, binding.codexHome);
+  if (binding.historyPath && binding.historyPath !== path && !suffix.startsWith(`archived_sessions${sep}`)) {
     throw new Error("Codex history is outside its original Native State location");
   }
   return suffix;
