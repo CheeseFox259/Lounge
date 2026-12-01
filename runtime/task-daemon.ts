@@ -6,6 +6,7 @@ import { CodexNativeRequests } from "./codex/native-requests.ts";
 import { createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
+import { IntegrationService } from "./integration-service.ts";
 import type { DispatchAuthority } from "./dispatch-protocol.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
@@ -43,6 +44,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let dispatches: DispatchService;
   let orchestration: Orchestration;
   let nativeRequests: CodexNativeRequests;
+  let integration: IntegrationService;
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
@@ -55,6 +57,24 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   ]);
   const showRepository = (membership: ReturnType<TaskStore["repository"]>) =>
     repositoryView(membership, readProject, readScope);
+
+  const readAuthority = async (scope: string, role: string, project: string, harness: string, task: string) => {
+    const authority = await homeQuery("authority", ["task", "dispatch-authority", "--", scope, role, project, harness]);
+    const registration = store.repository(task, project).project;
+    if (authority.project.path !== registration.path || authority.project.gitRoot !== registration.gitRoot ||
+        authority.project.worktree?.commonGitDirectory !== registration.worktree?.commonGitDirectory) {
+      throw new TaskError(4, "The registered repository location changed since it joined the task");
+    }
+    const linked = store.repositoryScope(task, project, scope);
+    if (linked) {
+      const current = await readScope(project, scope);
+      requireCurrentScope(current);
+      if (current.recordDigest !== linked.recordDigest) {
+        throw new TaskError(4, "The approved scope changed. Review and relink it before dispatching.");
+      }
+    }
+    return authority;
+  };
 
   async function pendingHomeApprovals(id: string): Promise<number> {
     const digests = new Set(store.snapshot(id).homePlans?.map(({ digest }) => digest));
@@ -69,6 +89,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
     if (isOrchestrationMethod(request.method)) {
       return orchestration.request(taskId(params.id), request.method, params);
+    }
+    if (typeof request.method === "string" && request.method.startsWith("integration.")) {
+      return integration.request(request.method, params);
     }
     if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
       return dispatches.request(request.method, params);
@@ -107,9 +130,18 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           if (state === "pending") pendingDispatches++;
         }
         return {
-          repositories: repositories.map((repository) => ({
-            ...repository, dispatches: dispatchesByProject.get(repository.project.id) ?? [],
-          })),
+          repositories: repositories.map((repository) => {
+            const projectId = repository.project.id;
+            const target = store.integration.target(id, projectId);
+            const receipts = target ? store.integration.receipts(id, projectId, 5).map(({
+              sequence, state, source, candidateCommit, candidateWorktree, diagnostic, sourceChecks, candidateChecks,
+            }) => ({ sequence, state, source, candidateCommit, candidateWorktree, diagnostic,
+              sourceCheckExits: sourceChecks?.map(({ exitCode }) => exitCode),
+              candidateCheckExits: candidateChecks?.map(({ exitCode }) => exitCode),
+            })) : [];
+            return { ...repository, dispatches: dispatchesByProject.get(projectId) ?? [],
+              ...(target && { integration: { ref: target.ref, receipts } }) };
+          }),
           pendingApprovals: pendingApprovals + pendingDispatches + nativeRequests.pending(id),
         };
       }
@@ -247,22 +279,25 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
             if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);
             return store.repository(id, project ?? task.project.id).project;
           },
-          authority: async (scope, role, project, harness, task) => {
-            const authority = await homeQuery("authority", ["task", "dispatch-authority", "--", scope, role, project, harness]);
-            const registration = store.repository(task, project).project;
-            if (authority.project.path !== registration.path || authority.project.gitRoot !== registration.gitRoot
-                || authority.project.worktree?.commonGitDirectory !== registration.worktree?.commonGitDirectory) {
-              throw new TaskError(4, "The registered repository location changed since it joined the task");
+          authority: readAuthority,
+          resultRecorded: (id, project) => integration.wake(id, project),
+        });
+        integration = new IntegrationService({
+          state, store,
+          readRepository: async (id, project) => {
+            const repository = await showRepository(store.repository(id, project));
+            if (repository.state !== "registered") {
+              throw new TaskError(4, repository.diagnostic ?? "Registered integration repository changed");
             }
-            const linked = store.repositoryScope(task, project, scope);
-            if (linked) {
-              const current = await readScope(project, scope);
-              requireCurrentScope(current);
-              if (current.recordDigest !== linked.recordDigest) {
-                throw new TaskError(4, "The approved scope changed. Review and relink it before dispatching.");
-              }
+            return repository.project;
+          },
+          checkAuthority: async (dispatch) => {
+            const { authority, role, target, harness, taskId } = dispatch;
+            const current = await readAuthority(authority.scope, role, target.project.id, harness, taskId);
+            if (JSON.stringify(current) !== JSON.stringify(authority) ||
+                !["write", "shell"].every((operation) => current.operations.includes(operation))) {
+              throw new TaskError(4, "Integration requires the current approved dispatch write and Shell authority");
             }
-            return authority;
           },
         });
         orchestration = new Orchestration({
@@ -284,7 +319,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     orchestration.close();
     nativeRequests.close();
     server.close();
-    await dispatches.close();
+    await Promise.all([dispatches.close(), integration.close()]);
     store.close();
   };
   return { close };

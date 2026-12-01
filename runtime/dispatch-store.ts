@@ -19,7 +19,11 @@ export class DispatchStore {
   readonly #transaction: <T>(run: () => T) => T;
   readonly #append: AppendDispatchEvent;
 
-  constructor(db: DatabaseSync, transaction: <T>(run: () => T) => T, append: AppendDispatchEvent) {
+  readonly #resultRecorded: (result: WorkResult) => void;
+
+  constructor(db: DatabaseSync, transaction: <T>(run: () => T) => T, append: AppendDispatchEvent,
+    resultRecorded: (result: WorkResult) => void) {
+    this.#resultRecorded = resultRecorded;
     this.#db = db;
     this.#transaction = transaction;
     this.#append = append;
@@ -166,7 +170,7 @@ export class DispatchStore {
     const runId = previous.receipt?.runId;
     if (!runId || runId !== dispatch.receipt?.runId) return;
     const id = dispatch.continuation?.clientMessageId ?? runId;
-    const prior = this.#result(dispatch.taskId, id);
+    const prior = this.result(dispatch.taskId, id);
     if (prior) return prior;
     if (previous.state !== "running" || previous.continuation?.requestId !== dispatch.continuation?.requestId) return;
     const result: WorkResult = {
@@ -181,6 +185,7 @@ export class DispatchStore {
     this.#update({ ...previous, state: settlement.outcome, diagnostic: settlement.diagnostic });
     this.#append(dispatch.taskId, { type: "result.recorded", result, dispatchId: result.dispatchId,
       projectId: result.projectId, runId });
+    this.#resultRecorded(result);
     return result;
   }
 
@@ -192,7 +197,7 @@ export class DispatchStore {
     return (rows as ResultRow[]).map(({ record }) => JSON.parse(record) as WorkResult);
   }
 
-  #result(taskId: string, id: string): WorkResult | undefined {
+  result(taskId: string, id: string): WorkResult | undefined {
     const row = this.#db.prepare("SELECT record FROM task_run_result WHERE task_id = ? AND id = ?")
       .get(taskId, id) as ResultRow | undefined;
     return row && JSON.parse(row.record) as WorkResult;
@@ -209,7 +214,7 @@ export class DispatchStore {
         }
         return delivery;
       }
-      const result = this.#result(taskId, resultId);
+      const result = this.result(taskId, resultId);
       if (!result) throw new TaskError(3, `Unknown work result: ${resultId}`);
       const delivery: ResultDelivery = { requestId, resultId, note, at: Date.now() };
       this.#db.prepare("INSERT INTO task_result_delivery VALUES (?, ?, ?)").run(taskId, requestId, JSON.stringify(delivery));
