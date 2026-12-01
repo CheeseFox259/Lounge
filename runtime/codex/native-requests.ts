@@ -111,7 +111,10 @@ export class CodexNativeRequests {
     const approvedTurn = { id: binding.turnId, active: binding.turnStatus === "inProgress" };
     const early: (() => void)[] = [];
     const patches = new Map<string, string[]>();
+    const cancelledApprovals = new Set<RpcId>();
+    const stopped = Promise.withResolvers<void>();
     let detached = false;
+    let stopping = false;
     let earlyBytes = 0;
 
     const update = (request: NativeRequest) => {
@@ -148,7 +151,7 @@ export class CodexNativeRequests {
         if (records.has(requestId)) return;
         const parsed = action(method, params);
         const turnId = approvedTurn.id;
-        if (!approvedTurn.active || !turnId || params.turnId !== turnId || !parsed) {
+        if (stopping || !approvedTurn.active || !turnId || params.turnId !== turnId || !parsed) {
           transport.reject(requestId, -32602, "No supported response for this Codex request in the active turn");
           return;
         }
@@ -199,6 +202,7 @@ export class CodexNativeRequests {
           if (request.turnId !== turnId) continue;
           const result = toolResult(request, items.find((entry) => entry?.id === request.itemId));
           if (result && result !== request.result) update({ ...request, result });
+          if (result && cancelledApprovals.delete(request.requestId) && !cancelledApprovals.size) stopped.resolve();
         }
       }
     };
@@ -215,15 +219,33 @@ export class CodexNativeRequests {
       unsubscribe();
       transport.onServerRequest(undefined);
       expire(reason);
+      stopped.resolve();
       for (const request of records.values()) this.#live.delete(request.id);
     };
     this.#finish.add(finish);
     void transport.closed.then((error) => finish(error.message));
-    return (current) => {
-      approvedTurn.id = current.turnId;
-      approvedTurn.active = current.turnStatus === "inProgress";
-      for (const event of early.splice(0)) event();
-      if (!approvedTurn.active && current.turnId) expire(`The Codex turn ${current.turnStatus ?? "ended"}`, current.turnId);
+    return {
+      update(current) {
+        approvedTurn.id = current.turnId;
+        approvedTurn.active = current.turnStatus === "inProgress";
+        for (const event of early.splice(0)) event();
+        if (!approvedTurn.active && current.turnId) expire(`The Codex turn ${current.turnStatus ?? "ended"}`, current.turnId);
+      },
+      stop() {
+        stopping = true;
+        for (const request of records.values()) {
+          if (request.state !== "pending" || request.action.kind === "question"
+              || !request.action.decisions.includes("cancel")) continue;
+          try {
+            transport.respond(request.requestId, { decision: "cancel" });
+            cancelledApprovals.add(request.requestId);
+          } catch {
+            // A disconnected transport must still close before we confirm stop.
+          }
+        }
+        expire("The user stopped this Codex turn for handoff", approvedTurn.id);
+        if (cancelledApprovals.size) return stopped.promise;
+      },
     };
   };
 

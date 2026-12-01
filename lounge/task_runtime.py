@@ -92,11 +92,11 @@ def add_commands(commands, flags):
 
 
     for action, description in (
-        ("request", "Request Codex takeover at Pi's next turn boundary"),
+        ("request", "Request a handoff to the other harness at a turn boundary"),
         ("show", "Read handoff progress and recovery details"),
         ("preview", "Prepare a handoff brief and an independently reviewable dispatch"),
         ("cancel", "Cancel a handoff before transfer"),
-        ("stop", "Confirm stopping the active Pi turn for handoff"),
+        ("stop", "Confirm stopping the active turn for handoff"),
         ("retry", "Prepare to retry a failed handoff target"),
     ):
         parser = actions.add_parser(f"dispatch-handoff-{action}", parents=[flags], help=description)

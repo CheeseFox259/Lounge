@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { harnessName } from "./dispatch-protocol.ts";
 import { TaskError } from "./task-protocol.ts";
 import type {
-  Dispatch, DispatchContinuationReceipt, DispatchEvent, DispatchHandoff, DispatchProposal, DispatchReceipt,
+  Dispatch, DispatchBootIdentity, DispatchContinuationReceipt, DispatchEvent, DispatchHandoff, DispatchProposal, DispatchReceipt,
 } from "./dispatch-protocol.ts";
 import type { OrchestrationEvent, ResultDelivery, WorkEvidence, WorkOutcome, WorkResult } from "./orchestration-protocol.ts";
 
@@ -93,7 +94,8 @@ export class DispatchStore {
       this.#db.prepare("INSERT INTO dispatch_continuation VALUES (?, ?, ?, ?)")
         .run(dispatch.id, requestId, message, JSON.stringify(receipt));
       this.#db.prepare("UPDATE task_dispatch SET output = '' WHERE id = ?").run(dispatch.id);
-      this.#update({ ...current, continuation: receipt, state: "running", diagnostic: undefined, stopEvidence: undefined });
+      this.#update({ ...current, continuation: receipt, state: "running", diagnostic: undefined, stopEvidence: undefined,
+        codexBoot: undefined });
       this.#append(dispatch.taskId, { type: "dispatch.output", dispatchId: dispatch.id,
         projectId: dispatch.target.project.id, runId: receipt.runId, text: "", replace: true });
       return receipt;
@@ -226,7 +228,7 @@ export class DispatchStore {
           this.#saveHandoff({ ...handoff, state: "transferred", writerId: prior.id, diagnostic: undefined, recovery: undefined });
         } else {
           this.#saveHandoff({ ...handoff, state: "blocked", dispatchId: undefined,
-            diagnostic: "Codex dispatch was denied", recovery: "Preview again or cancel the handoff" });
+            diagnostic: `${harnessName(prior.harness)} dispatch was denied`, recovery: "Preview again or cancel the handoff" });
         }
       }
       this.#update(updated);
@@ -242,7 +244,7 @@ export class DispatchStore {
       const handoff = dispatch.handoffId && this.#handoffById(taskId, dispatch.handoffId);
       if (handoff && handoff.state === "review" && handoff.dispatchId === dispatch.id) {
         this.#saveHandoff({ ...handoff, state: "blocked", dispatchId: undefined, diagnostic,
-          recovery: "Preview the handoff again after checking the worktree and Codex scope" });
+          recovery: `Preview the handoff again after checking the worktree and ${harnessName(dispatch.harness)} scope` });
       }
     });
   }
@@ -252,7 +254,7 @@ export class DispatchStore {
   }
 
   observe(dispatch: Dispatch, change: Partial<Pick<Dispatch,
-    "sessionPath" | "state" | "diagnostic" | "codex" | "pi" | "stopEvidence" | "worktreeIdentity">>): void {
+    "sessionPath" | "state" | "diagnostic" | "codex" | "codexBoot" | "pi" | "stopEvidence" | "worktreeIdentity">>): void {
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id).dispatch;
       if (prior.state === "running" && prior.receipt?.runId === dispatch.receipt?.runId
@@ -260,6 +262,18 @@ export class DispatchStore {
           && prior.continuation?.requestId === dispatch.continuation?.requestId) {
         this.#update({ ...prior, ...change });
       }
+    });
+  }
+
+  confirmRebootedCodex(boot: DispatchBootIdentity): void {
+    this.#transaction(() => {
+      const rows = this.#db.prepare(`SELECT record FROM task_dispatch WHERE state != 'running'
+        AND json_extract(record, '$.harness') = 'codex'
+        AND json_extract(record, '$.codexBoot.host') = ?
+        AND json_extract(record, '$.codexBoot.session') != ?
+        AND json_extract(record, '$.stopEvidence') IS NOT 'confirmed'
+        AND json_extract(record, '$.writeRevokedAt') IS NULL`).all(boot.host, boot.session) as DispatchRow[];
+      for (const row of rows) this.#update({ ...decode(row), stopEvidence: "confirmed" });
     });
   }
 

@@ -3,7 +3,7 @@ import { chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { CodexNativeRequests } from "./codex/native-requests.ts";
-import { createCodexDispatch } from "./dispatch-codex.ts";
+import { codexBootIdentity, createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
 import type { DispatchAuthority, HandoffSummary } from "./dispatch-protocol.ts";
@@ -44,6 +44,7 @@ export type DaemonOptions = {
 };
 
 export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop, desktop, onNotice }: DaemonOptions) {
+  const codexBoot = await codexBootIdentity();
   let store: TaskStore;
   let dispatches: DispatchService;
   let orchestration: Orchestration;
@@ -278,9 +279,11 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       try {
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
+        if (codexBoot) store.dispatches.confirmRebootedCodex(codexBoot);
         nativeRequests = new CodexNativeRequests(store);
         dispatches = new DispatchService({
-          state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect)]]),
+          state, store: store.dispatches,
+          adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect, codexBoot)]]),
           validateHandoff: (path) => homeQuery("summary", ["task", "handoff-summary", "--", path]),
           repository: (id, project) => {
             const task = store.get(id);
