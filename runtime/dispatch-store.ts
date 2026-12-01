@@ -74,13 +74,14 @@ export class DispatchStore {
     return JSON.parse(prior.receipt) as DispatchContinuationReceipt;
   }
 
-  continue(dispatch: Dispatch, requestId: string, message: string): DispatchContinuationReceipt {
+  continue(dispatch: Dispatch, requestId: string, message: string, repairOf?: number): DispatchContinuationReceipt {
     return this.#transaction(() => {
       const current = this.show(dispatch.taskId, dispatch.id).dispatch;
       if (current.state !== dispatch.state || current.continuation?.requestId !== dispatch.continuation?.requestId) {
         throw new TaskError(4, "Run changed since it was reviewed");
       }
-      const receipt = { runId: current.receipt!.runId!, requestId, clientMessageId: randomUUID(), at: Date.now() };
+      const receipt = { runId: current.receipt!.runId!, requestId, clientMessageId: randomUUID(), at: Date.now(),
+        ...(repairOf !== undefined && { repairOf }) };
       this.#db.prepare("INSERT INTO dispatch_continuation VALUES (?, ?, ?, ?)")
         .run(dispatch.id, requestId, message, JSON.stringify(receipt));
       this.#db.prepare("UPDATE task_dispatch SET output = '' WHERE id = ?").run(dispatch.id);

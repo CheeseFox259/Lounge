@@ -46,6 +46,7 @@ export type DispatchContinuationReceipt = {
   requestId: string;
   clientMessageId: string;
   at: number;
+  repairOf?: number;
 };
 export type PiRunBinding = {
   sessionId: string;
