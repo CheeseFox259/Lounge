@@ -15,6 +15,13 @@ import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import { TaskError } from "./task-protocol.ts";
 
 const exec = promisify(execFile);
+const probeCodexVersion = () => exec("codex", ["--version"], { timeout: 3_000, maxBuffer: 4096 });
+
+function codexVersionProbeTimedOut(error: unknown): boolean {
+  const failure = record(error);
+  return failure?.code === null && failure.killed === true && failure.signal === "SIGTERM";
+}
+
 const args = [
   "app-server", "--listen", "stdio://", "--enable", "default_mode_request_user_input",
   "-c", "notify=[]", "-c", "web_search=\"disabled\"",
@@ -80,9 +87,15 @@ export function createCodexDispatch(onConnect: CodexConnectionHook, boot?: Dispa
     async validate() {
       try {
         if (process.platform !== "darwin") throw new Error("Unsupported platform");
-        const { stdout } = await exec("codex", ["--version"], { timeout: 3_000, maxBuffer: 4096 });
+        const { stdout } = await probeCodexVersion().catch((error: unknown) => {
+          if (!codexVersionProbeTimedOut(error)) throw error;
+          return probeCodexVersion();
+        });
         if (stdout.trim() !== `codex-cli ${CODEX_VERSION}`) throw new Error("Unsupported version");
-      } catch {
+      } catch (error) {
+        if (codexVersionProbeTimedOut(error)) {
+          throw new TaskError(3, "Codex version check timed out. Try the dispatch again.");
+        }
         throw new TaskError(3, `Managed Codex dispatch requires Codex CLI ${CODEX_VERSION} on macOS`);
       }
     },

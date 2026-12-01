@@ -490,22 +490,36 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(outside.read_text(), "protected")
         self.assertFalse((Path(dispatch["target"]["worktree"]) / "codex-result.txt").exists())
 
-    def fake_app_server(self, mode=""):
+    def fake_app_server(self, mode="", *, slow_first_version=False):
         native = self.root / "fake-native"
         native.mkdir()
         tools = self.root / "tools"
         tools.mkdir()
         fixture = Path(__file__).with_name("fixtures") / "codex-disconnect.py"
         command = tools / "codex"
+        version_delay = (
+            '    if [ ! -e "$CODEX_HOME/version-probed" ]; then\n'
+            '        : > "$CODEX_HOME/version-probed"\n'
+            '        exec /bin/sleep 10\n'
+            '    fi\n'
+        ) if slow_first_version else ""
         command.write_text(
             '#!/bin/sh\nif [ "$1" = "--version" ]; then\n'
-            f"    printf '%s\\n' {shlex.quote(PINNED_CODEX)}\n"
+            f"{version_delay}    printf '%s\\n' {shlex.quote(PINNED_CODEX)}\n"
             f"    exit 0\nfi\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fixture))} \"$@\"\n"
         )
         command.chmod(0o700)
         self.env.update(CODEX_HOME=str(native), PATH=f"{tools}:{self.env['PATH']}", LOUNGE_CODEX_TEST_MODE=mode)
         self.prepare_dispatch()
         return native
+
+    def test_proposing_dispatch_recovers_from_the_first_codex_version_probe_timeout(self):
+        native = self.fake_app_server(slow_first_version=True)
+        dispatch = self.command("task", "dispatch-propose", "development", "--scope", "codex-ready",
+                                "--harness", "codex", "--role", "minimal-coding", "--instructions", "Check a file")["dispatch"]
+        self.assertEqual(dispatch["state"], "pending")
+        self.assertTrue((native / "version-probed").is_file())
+        self.assertFalse((native / "starts").exists())
 
     def test_disconnected_turn_keeps_unknown_public_state_without_resending(self):
         native = self.fake_app_server()
