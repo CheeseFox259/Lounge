@@ -1,0 +1,152 @@
+import { randomUUID } from "node:crypto";
+import { join } from "node:path";
+import type { Dispatch, DispatchAuthority, DispatchProposal } from "./dispatch-protocol.ts";
+import type { DispatchStore } from "./dispatch-store.ts";
+import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, privateRunDirectory } from "./dispatch-worktree.ts";
+import { TaskError, taskId, type Project } from "./task-protocol.ts";
+
+export type DispatchObservation = { type: "session"; path: string } | { type: "output"; text: string };
+
+export type DispatchAdapter = {
+  validate(): Promise<void>;
+  tools(operations: string[]): string[];
+  run(dispatch: Dispatch, directory: string, observe: (event: DispatchObservation) => void, signal: AbortSignal): Promise<void>;
+};
+
+type Options = {
+  state: string;
+  store: DispatchStore;
+  adapters: ReadonlyMap<string, DispatchAdapter>;
+  authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
+  repository: (taskId: string, project?: string) => Project;
+};
+
+function text(value: unknown, label: string, max: number): string {
+  if (typeof value !== "string" || !value.trim() || value.includes("\0") || Buffer.byteLength(value) > max) {
+    throw new TaskError(2, `${label} must contain text and be at most ${max} bytes`);
+  }
+  return value;
+}
+
+export class DispatchService {
+  readonly #options: Options;
+  readonly #decisions = new Map<string, Promise<{ dispatch: Dispatch; receipt: NonNullable<Dispatch["receipt"]> }>>();
+  readonly #stop = new AbortController();
+
+  constructor(options: Options) {
+    this.#options = options;
+  }
+
+  async request(method: string, params: Record<string, unknown>): Promise<unknown> {
+    const task = taskId(params.id);
+    const project = this.#options.repository(task, params.project === undefined ? undefined : text(params.project, "Repository", 128));
+    const store = this.#options.store;
+    if (method === "dispatch.propose") {
+      const id = randomUUID();
+      const scope = text(params.scope, "Approved scope", 128);
+      const role = text(params.role, "Role", 200);
+      const instructions = text(params.instructions, "Instructions", 65_536);
+      const ref = text(params.ref ?? "HEAD", "Git starting point", 255);
+      const harness = text(params.harness ?? "pi", "Harness", 64);
+      const adapter = this.#adapter(harness);
+      await adapter.validate();
+      const authority = await this.#options.authority(scope, role, project.id, harness, task);
+      const worktree = join(this.#options.state, "dispatch", id, "checkout");
+      const target = await inspectDispatchTarget(authority.project, ref, worktree);
+      const proposal: DispatchProposal = { taskId: task, harness, role, instructions, target, authority,
+        tools: adapter.tools(authority.operations) };
+      if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      return { dispatch: store.propose(id, proposal) };
+    }
+    if (method === "dispatch.list") return { dispatches: store.list(task) };
+    const id = taskId(params.dispatch);
+    if (method === "dispatch.show") return store.show(task, id);
+    if (method !== "dispatch.decide") throw new TaskError(2, "Unknown dispatch request");
+
+    const { dispatch } = store.show(task, id);
+    const decision = params.decision;
+    if (decision !== "approve" && decision !== "deny") throw new TaskError(2, "Choose approve or deny");
+    if (params.digest !== dispatch.digest) throw new TaskError(4, "Decision must match the displayed dispatch digest");
+    const existing = this.#decisions.get(id);
+    if (existing) {
+      const prior = await existing;
+      if (prior.receipt.decision !== decision) throw new TaskError(4, `Dispatch is already ${prior.dispatch.state}`);
+      return prior;
+    }
+    if (dispatch.receipt?.decision === decision) return { dispatch, receipt: dispatch.receipt };
+    if (dispatch.state !== "pending") throw new TaskError(4, `Dispatch is already ${dispatch.state}`);
+
+    const approval = this.#decide(dispatch, decision);
+    this.#decisions.set(id, approval);
+    try {
+      return await approval;
+    } finally {
+      this.#decisions.delete(id);
+    }
+  }
+
+  #adapter(harness: string): DispatchAdapter {
+    const adapter = this.#options.adapters.get(harness);
+    if (!adapter) throw new TaskError(3, `No managed dispatch adapter for ${harness}`);
+    return adapter;
+  }
+
+  async #check(dispatch: Dispatch, requireVacant = true): Promise<void> {
+    const { repository, authority } = this.#options;
+    const project = repository(dispatch.taskId, dispatch.target.project.id);
+    const current = await authority(dispatch.authority.scope, dispatch.role, project.id, dispatch.harness, dispatch.taskId);
+    const adapter = this.#adapter(dispatch.harness);
+    await adapter.validate();
+    const target = await inspectDispatchTarget(current.project, dispatch.target.ref, dispatch.target.worktree, requireVacant);
+    if (JSON.stringify(current) !== JSON.stringify(dispatch.authority)
+        || JSON.stringify(target) !== JSON.stringify(dispatch.target)
+        || JSON.stringify(adapter.tools(current.operations)) !== JSON.stringify(dispatch.tools)) {
+      throw new Error("Repository, starting point, role, Preset or permission evidence changed");
+    }
+  }
+
+  async #decide(dispatch: Dispatch, decision: "approve" | "deny") {
+    const { store } = this.#options;
+    if (decision === "approve") {
+      try {
+        await this.#check(dispatch);
+      } catch (error) {
+        if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+        const diagnostic = `Dispatch changed since review. Propose it again. ${gitDiagnostic(error)}`;
+        store.stale(dispatch.taskId, dispatch.id, diagnostic);
+        throw new TaskError(4, diagnostic);
+      }
+    }
+    if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+    const updated = store.decide(dispatch, decision);
+    if (updated.state === "running") void this.#run(updated);
+    return { dispatch: updated, receipt: updated.receipt! };
+  }
+
+  async #run(dispatch: Dispatch): Promise<void> {
+    const directory = join(this.#options.state, "dispatch", dispatch.id);
+    const parent = join(this.#options.state, "dispatch");
+    const store = this.#options.store;
+    try {
+      await privateRunDirectory(parent, true);
+      await privateRunDirectory(directory);
+      if (this.#stop.signal.aborted) return;
+      await createDispatchWorktree(dispatch.target);
+      if (this.#stop.signal.aborted) return;
+      await this.#check(dispatch, false);
+      const adapter = this.#adapter(dispatch.harness);
+      await adapter.run(dispatch, directory, (event) => {
+        if (this.#stop.signal.aborted) return;
+        if (event.type === "session") store.observe(dispatch, { sessionPath: event.path });
+        if (event.type === "output") store.output(dispatch, event.text);
+      }, this.#stop.signal);
+      if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "complete" });
+    } catch (error) {
+      if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "failed", diagnostic: gitDiagnostic(error) });
+    }
+  }
+
+  close(): void {
+    this.#stop.abort();
+  }
+}

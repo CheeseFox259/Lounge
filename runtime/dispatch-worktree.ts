@@ -1,0 +1,80 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdir, realpath } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { promisify } from "node:util";
+import { TaskError, type Project } from "./task-protocol.ts";
+import type { DispatchTarget } from "./dispatch-protocol.ts";
+
+const exec = promisify(execFile);
+const git = "/usr/bin/git";
+const gitEnvironment = {
+  PATH: "/usr/bin:/bin", LANG: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
+  GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1",
+};
+
+async function command(root: string, args: string[]): Promise<string> {
+  const { stdout } = await exec(git, ["-C", root, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
+    { env: gitEnvironment, timeout: 8_000, maxBuffer: 4 * 1024 * 1024 });
+  return stdout.trimEnd();
+}
+
+export async function inspectDispatchTarget(project: Project, ref: string, worktree: string, requireVacant = true,
+): Promise<DispatchTarget> {
+  const root = project.gitRoot;
+  if (!root || root !== project.path || await realpath(root) !== root) {
+    throw new TaskError(4, "Dispatch registration must match the current Git checkout root");
+  }
+  try {
+    const actual = await command(root, ["rev-parse", "--show-toplevel"]);
+    if (actual !== root) throw new Error("Checkout moved");
+    const commit = await command(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error("Invalid Git commit");
+    const resolvedRef = await command(root, ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", ref]);
+    if (requireVacant && await lstat(worktree).then(() => true, (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      return false;
+    })) throw new Error("The planned worktree path is already occupied");
+    return { project, ref, resolvedRef, commit, worktree };
+  } catch (error) {
+    throw new TaskError(4, `Could not bind Git starting point ${ref} and the planned worktree: ${gitDiagnostic(error)}`);
+  }
+}
+
+export async function privateRunDirectory(path: string, reuse = false): Promise<void> {
+  await mkdir(path, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (!reuse || error.code !== "EEXIST") throw error;
+  });
+  const info = await lstat(path);
+  if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) || await realpath(path) !== path) {
+    throw new TaskError(4, "The dispatch Local State directory is unsafe");
+  }
+}
+
+export async function createDispatchWorktree(target: DispatchTarget): Promise<void> {
+  const root = target.project.gitRoot!;
+  // A checkout may execute configured smudge/process filters. Disable every such driver
+  // as well as hooks and fsmonitor. Repository config is consulted for Git itself.
+  const filters = await command(root, ["config", "--list", "--name-only"]);
+  const drivers = new Set(filters.split("\n").map((key) => /^filter\.(.+)\.(?:process|smudge|clean|required)$/.exec(key)?.[1])
+    .filter((name): name is string => Boolean(name)));
+  const overrides = [...drivers].flatMap((name) => ["-c", `filter.${name}.process=`, "-c", `filter.${name}.smudge=`,
+    "-c", `filter.${name}.required=false`]);
+  await command(root, [...overrides, "-c", "submodule.recurse=false", "worktree", "add", "--detach", "--",
+    target.worktree, target.commit]);
+  const [actual, head, common, sourceCommon, metadata] = await Promise.all([
+    realpath(target.worktree),
+    command(target.worktree, ["rev-parse", "HEAD"]),
+    command(target.worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    command(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    lstat(join(target.worktree, ".git")),
+  ]);
+  if (actual !== target.worktree || head !== target.commit || resolve(common) !== resolve(sourceCommon) || !metadata.isFile()) {
+    throw new TaskError(4, "Created worktree did not match the approved checkout and commit");
+  }
+}
+
+export function gitDiagnostic(error: unknown): string {
+  if (!(error instanceof Error)) return "Git failed";
+  const failure = error as { stderr?: string };
+  return (failure.stderr?.trim() || error.message).slice(0, 1000);
+}

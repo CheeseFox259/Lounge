@@ -56,3 +56,20 @@ lounge task repositories plan-1 --json
 ```
 
 仓库详情显示 Git 根、工作位置、指导入口、已关联的 Harness 和角色范围，以及当前受管操作。详情会自动刷新，也可按 R 重新查询。授权撤销或位置漂移后，对应仓库的范围收紧，其他仓库继续依据自己的批准。对于登记位置未变的仓库，可重新关联范围以接受更新后的批准。
+
+## 派遣内置 Pi
+
+在 Home 中为项目批准 Pi 设备授权，再用 `lounge door scope` 为选定项目和角色批准一个范围。从任务对话按 F6 查看全部派遣，从仓库详情按 F6 查看该仓库的派遣。按 n 填写范围 ID、角色、Git 起点和给 Pi 的指令。建议从 `minimal-coding` 角色和 `HEAD` 开始。
+
+预览显示当前解析到的 Git 提交、计划创建的独立工作树、指令、Preset 修订和有效工具。用 PgUp 或 PgDn 阅读，按 F8 批准本次派遣，按 F9 拒绝。若起点或批准依据在预览后变化，重新提交提案。
+
+运行输出保存在派遣详情中，按 End 看最新输出。关闭 TUI 后派遣继续运行。守护进程停止时，原任务和运行历史保留供查看。工作树保存在该 Home 的 Local State 下，原项目检出的未提交改动不会进入工作树。派遣使用 macOS 沙箱，允许已批准的工作树操作和系统命令，限制网络、Git 元数据和工作树外文件访问。
+
+```sh
+lounge task dispatch-propose plan-1 --scope approved-pi --role minimal-coding --instructions '实现任务中的改动' --json
+lounge task dispatch-list plan-1 --json
+lounge task dispatch-show plan-1 DISPATCH_ID --json
+lounge task dispatch-decide plan-1 DISPATCH_ID DIGEST approve --json
+```
+
+重试相同派遣和决定会返回原回执。用 `task events` 按任务游标读取 `dispatch.updated` 和 `dispatch.output` 事件。

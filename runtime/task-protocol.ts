@@ -1,3 +1,5 @@
+import type { Dispatch, DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
+
 export type Project = {
   id: string;
   name: string;
@@ -38,7 +40,9 @@ export type RepositoryScope = {
 };
 
 export type RepositoryMembership = { project: Project; scopes: RepositoryScope[] };
+export type RepositoryDispatch = Pick<Dispatch, "id" | "harness" | "state"> & { runId?: string; worktree: string };
 export type RepositoryView = RepositoryMembership & {
+  dispatches?: RepositoryDispatch[];
   state: "registered" | "unavailable" | "drifted";
   diagnostic?: string;
 };
@@ -57,6 +61,7 @@ export type TaskMessage = {
 export type HomePlan = { digest: string; command: string };
 
 export type TaskEventData =
+  | DispatchEvent
   | { type: "task.opened" }
   | { type: "repository.added"; projectId: string }
   | { type: "repository.scope-linked"; projectId: string; scopeId: string }
@@ -70,7 +75,7 @@ export type TaskEvent = TaskEventData & { seq: number; taskId: string; at: numbe
 export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number; homePlans?: HomePlan[] };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = {
+export type Requests = DispatchRequests & {
   ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

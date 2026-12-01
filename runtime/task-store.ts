@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { DispatchStore } from "./dispatch-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
   CuckooNotice, HomePlan, MessageReceipt, Project, RepositoryMembership, RepositoryScope, Task, TaskEvent, TaskEventData,
@@ -27,6 +28,7 @@ function prepareDatabase(path: string): void {
 
 export class TaskStore {
   readonly #db: DatabaseSync;
+  readonly dispatches: DispatchStore;
 
   constructor(path: string) {
     prepareDatabase(path);
@@ -70,6 +72,7 @@ export class TaskStore {
       }
       this.#db.exec("DELETE FROM task_turn");
     });
+    this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
   }
 
   close(): void {
@@ -144,15 +147,21 @@ export class TaskStore {
     });
   }
 
+  repositoryScope(id: string, projectId: string, scopeId: string): RepositoryScope | undefined {
+    const row = this.#db.prepare("SELECT task_id, project_id, evidence FROM task_repository_scope WHERE scope_id = ?")
+      .get(scopeId) as { task_id: string; project_id: string; evidence: string } | undefined;
+    if (!row) return;
+    if (row.task_id !== id || row.project_id !== projectId) {
+      throw new TaskError(4, `Scope ${scopeId} is already linked to another task or repository`);
+    }
+    return JSON.parse(row.evidence) as RepositoryScope;
+  }
+
   linkRepositoryScope(id: string, scope: RepositoryScope): void {
     const projectId = this.repository(id, scope.projectId).project.id;
     this.#transaction(() => {
-      const previous = this.#db.prepare("SELECT task_id, project_id, evidence FROM task_repository_scope WHERE scope_id = ?")
-        .get(scope.id) as { task_id: string; project_id: string; evidence: string } | undefined;
-      if (previous && (previous.task_id !== id || previous.project_id !== projectId)) {
-        throw new TaskError(4, `Scope ${scope.id} is already linked to another task or repository`);
-      }
-      if (previous?.evidence === JSON.stringify(scope)) return;
+      const previous = this.repositoryScope(id, projectId, scope.id);
+      if (JSON.stringify(previous) === JSON.stringify(scope)) return;
       this.#db.prepare(`INSERT INTO task_repository_scope VALUES (?, ?, ?, ?)
         ON CONFLICT(scope_id) DO UPDATE SET scope_id = excluded.scope_id, evidence = excluded.evidence`)
         .run(scope.id, id, projectId, JSON.stringify(scope));

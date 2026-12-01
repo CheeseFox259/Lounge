@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -7,9 +8,11 @@ from pathlib import Path
 import pty
 import select
 import shutil
+import shlex
 import signal
 import struct
 import subprocess
+import sys
 import tempfile
 import termios
 import threading
@@ -100,7 +103,7 @@ class TaskSessionFixture:
         return process.returncode
 
     def wait_for(self, observe):
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + 12
         while time.monotonic() < deadline:
             value = observe()
             if value:
@@ -108,7 +111,7 @@ class TaskSessionFixture:
             time.sleep(0.08)
         self.fail("Expected condition did not arrive")
 
-    def model_endpoint(self, respond=None):
+    def model_endpoint(self, respond=None, *, tool_round=None):
         requests, release = self.requests, self.release
 
         class Handler(BaseHTTPRequestHandler):
@@ -132,7 +135,15 @@ class TaskSessionFixture:
                     self.wfile.flush()
 
                 try:
-                    if respond is None:
+                    tools = tool_round(request) if tool_round else []
+                    if tools:
+                        chunk({"role": "assistant", "tool_calls": [
+                            {"index": i, "id": f"fixture_{i}", "type": "function",
+                             "function": {"name": name, "arguments": json.dumps(arguments)}}
+                            for i, (name, arguments) in enumerate(tools)
+                        ]})
+                        chunk({}, "tool_calls")
+                    elif respond is None:
                         chunk({"role": "assistant", "content": "first-portion"})
                         release.wait(timeout=10)
                         chunk({"content": " final-portion"})
@@ -158,6 +169,173 @@ class TaskSessionFixture:
 @unittest.skipUnless(shutil.which("node") and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
                      "Install the locked task runtime with npm ci --prefix runtime")
 class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
+    def prepare_dispatch(self, scope=("read", "write", "shell")):
+        subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
+        commit = ["git", "-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm"]
+        subprocess.run([*commit, "initial"], check=True)
+        flags = ("--harness", "pi", "--operation", "read", "--operation", "write", "--operation", "shell")
+        scope_flags = ("--harness", "pi", *(part for operation in scope for part in ("--operation", operation)))
+        for command in (("project", "grant", "demo", *flags),
+                        ("door", "scope", "ready", "--project", "demo", "--role", "minimal-coding", *scope_flags)):
+            plan = self.command(*command)["plan"]
+            self.command(*command, "--apply", plan["digest"])
+        self.addCleanup(lambda: self.command("task", "stop"))
+        self.command("task", "start", "demo", "--id", "development")
+        return commit
+
+    @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
+    def test_dispatch_requires_each_approval_and_rejects_git_drift(self):
+        self.model_endpoint()
+        commit = self.prepare_dispatch()
+        proposal = ("task", "dispatch-propose", "development", "--scope", "ready", "--role", "minimal-coding",
+                    "--instructions", "Update the fixture")
+        first = self.command(*proposal)["dispatch"]
+        self.assertEqual(first["state"], "pending")
+        worktree = Path(first["target"]["worktree"])
+        self.assertFalse(worktree.exists())
+        decision = ("task", "dispatch-decide", "development", first["id"], first["digest"])
+        self.command(*decision[:-1], "0" * 64, "approve", code=4)
+        self.assertEqual(self.command("task", "dispatch-show", "development", first["id"])["dispatch"]["state"], "pending")
+        self.assertEqual(self.command(*decision, "deny")["dispatch"]["state"], "denied")
+        second = self.command(*proposal)["dispatch"]
+        subprocess.run([*commit, "moved", "--allow-empty"], check=True)
+        self.command("task", "dispatch-decide", "development", second["id"], second["digest"], "approve", code=4)
+        self.assertFalse(Path(second["target"]["worktree"]).exists())
+
+        third = self.command(*proposal)["dispatch"]
+        revoke = ("project", "revoke", "demo", "--harness", "pi")
+        plan = self.command(*revoke)["plan"]
+        self.command(*revoke, "--apply", plan["digest"])
+        self.command("task", "dispatch-decide", "development", third["id"], third["digest"], "approve", code=4)
+        self.assertFalse(Path(third["target"]["worktree"]).exists())
+        self.assertFalse(worktree.exists())
+        self.assertEqual(self.requests, [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
+    def test_pi_dispatch_tools_work_only_in_independent_worktrees_after_tui_confirmation(self):
+        (self.repo / "external.txt").symlink_to(self.root / "outside.txt")
+        outside = self.root / "outside.txt"
+        outside.write_text("PRIVATE OUTSIDE CONTENT")
+        original = self.repo / "AGENTS.md"
+        original_path = shlex.quote(str(original))
+        outside_path = shlex.quote(str(outside))
+
+        def tool_round(request):
+            if any(message["role"] == "tool" for message in request["messages"]):
+                return []
+            return [
+                ("read", {"path": "AGENTS.md"}),
+                ("read", {"path": str(outside)}),
+                ("write", {"path": "pi-result.txt", "content": "Written by Pi"}),
+                ("write", {"path": str(outside), "content": "outside write attempt"}),
+                ("edit", {"path": "pi-result.txt", "edits": [{"oldText": "Written", "newText": "Edited"}]}),
+                ("bash", {"command": "printf 'Confined shell' > shell-result.txt; "
+                                     f"cat {outside_path}; cat external.txt; cat .git; "
+                                     f"printf 'modified' > {original_path}; printf 'modified' > external.txt; "
+                                     f"ln {outside_path} borrowed.txt; printf 'shell finished'"}),
+            ]
+
+        self.model_endpoint(tool_round=tool_round)
+        self.prepare_dispatch()
+        terminal = self.terminal("task", "connect", "development", height=33)
+        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"\x1b[17~")
+        self.expect(terminal, "n New Pi dispatch")
+        os.write(terminal[1], b"n")
+        self.expect(terminal, "Approved Pi scope")
+        os.write(terminal[1], b"ready\r")
+        self.expect(terminal, "Approved role")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "Git starting point")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "Instructions to Pi")
+        os.write(terminal[1], b"Change a file using approved tools\r")
+        self.expect(terminal, "F8 Approve")
+        first = self.command("task", "dispatch-list", "development")["dispatches"][0]
+        first_args = ("task", "dispatch-decide", "development", first["id"], first["digest"], "approve")
+        self.assertEqual(first["state"], "pending")
+        self.assertEqual(self.requests, [])
+        os.write(terminal[1], b"\x1b[19~")
+        self.expect(terminal, "Pi dispatch · running")
+
+        second = self.command("task", "dispatch-propose", "development", "--scope", "ready", "--role", "minimal-coding",
+                              "--instructions", "Independent change")["dispatch"]
+        second_args = ("task", "dispatch-decide", "development", second["id"], second["digest"], "approve")
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            retry_first, approve_second, retry_second = [future.result() for future in
+                (executor.submit(self.command, *args) for args in (first_args, second_args, second_args))]
+        self.assertEqual(approve_second["receipt"], retry_second["receipt"])
+        self.assertNotEqual(retry_first["receipt"]["runId"], approve_second["receipt"]["runId"])
+        self.assertNotEqual(first["target"]["worktree"], second["target"]["worktree"])
+        os.write(terminal[1], b"\x1b[F")
+        self.expect(terminal, "first-portion", timeout=12)
+        active = self.command("task", "dispatch-show", "development", first["id"])
+        self.assertEqual(active["dispatch"]["state"], "running")
+
+        terminal[0].kill()
+        terminal[0].wait(timeout=5)
+        self.release.set()
+        for proposal in (first, second):
+            identity = proposal["id"]
+
+            def settled():
+                view = self.command("task", "dispatch-show", "development", identity)
+                return view if view["dispatch"]["state"] != "running" else None
+
+            view = self.wait_for(settled)
+            self.assertEqual(view["dispatch"]["state"], "complete", view)
+            self.assertIn("final-portion", view["output"])
+            checkout = Path(proposal["target"]["worktree"])
+            self.assertTrue((checkout / "pi-result.txt").exists(), self.requests)
+            self.assertEqual((checkout / "pi-result.txt").read_text(), "Edited by Pi")
+            self.assertEqual((checkout / "shell-result.txt").read_text(), "Confined shell")
+            self.assertFalse((checkout / "borrowed.txt").exists())
+            self.assertTrue(Path(view["dispatch"]["sessionPath"]).is_file(), view)
+        self.assertEqual(outside.read_text(), "PRIVATE OUTSIDE CONTENT")
+        self.assertEqual(original.read_text(), "Repository instructions\n")
+        self.assertEqual(len(self.requests), 4, self.requests)
+        for request in self.requests:
+            messages = json.dumps(request["messages"])
+            self.assertIn("Repository instructions", messages)
+            self.assertIn("Selected task role: Minimal Coding", messages)
+            self.assertNotIn("PRIVATE OUTSIDE CONTENT", messages)
+            self.assertEqual({entry["function"]["name"] for entry in request["tools"]}, {"read", "write", "edit", "bash"})
+        reconnected = self.terminal("task", "connect", "development", height=33)
+        self.expect(reconnected, "Send to Lounge")
+        os.write(reconnected[1], b"\x1b[17~")
+        self.expect(reconnected, "complete · demo")
+        os.write(reconnected[1], b"\r")
+        self.expect(reconnected, "Pi dispatch · complete")
+        os.write(reconnected[1], b"\x1b[F")
+        self.expect(reconnected, "final-portion")
+
+    @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
+    def test_pi_shell_without_write_authority_cannot_change_the_worktree(self):
+        def tool_round(request):
+            if any(message["role"] == "tool" for message in request["messages"]):
+                return []
+            return [("bash", {"command": "printf wrong > forbidden.txt; cat AGENTS.md"})]
+
+        self.model_endpoint(tool_round=tool_round)
+        self.prepare_dispatch(scope=("read", "shell"))
+        self.release.set()
+        dispatch = self.command("task", "dispatch-propose", "development", "--scope", "ready", "--role", "minimal-coding",
+                                "--instructions", "Read the guide with Shell")["dispatch"]
+        self.assertEqual(dispatch["tools"], ["read", "bash"])
+        self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"], "approve")
+
+        def settled():
+            view = self.command("task", "dispatch-show", "development", dispatch["id"])
+            return view if view["dispatch"]["state"] != "running" else None
+
+        view = self.wait_for(settled)
+        self.assertEqual(view["dispatch"]["state"], "complete", view)
+        self.assertFalse((Path(dispatch["target"]["worktree"]) / "forbidden.txt").exists())
+        reply = self.requests[-1]["messages"]
+        shell_result = next(message["content"] for message in reply if message["role"] == "tool")
+        self.assertIn("Operation not permitted", shell_result)
+        self.assertIn("Repository instructions", shell_result)
+
     def test_task_stream_survives_terminal_disconnect_and_restarts_from_history(self):
         self.model_endpoint()
         self.addCleanup(lambda: self.command("task", "stop"))
@@ -374,6 +552,47 @@ class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
 
         repositories = self.command("task", "repositories", "shared")["repositories"]
         self.assertEqual(repositories[1]["scopes"][0]["effectiveOperations"], [])
+
+    @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
+    def test_dispatch_from_repository_uses_its_scope_and_tracks_pending_approval(self):
+        other = self.register_second_repository()
+        subprocess.run(["git", "-C", other, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                        "commit", "-qm", "initial", "--allow-empty"], check=True)
+        self.apply_plan("project", "grant", "other", "--harness", "pi", "--operation", "read")
+        self.apply_plan("door", "scope", "other-pi", "--project", "other", "--harness", "pi",
+                        "--role", "minimal-coding", "--operation", "read")
+        self.addCleanup(lambda: self.command("task", "stop"))
+        for task in ("shared", "unrelated"):
+            self.command("task", "start", "demo", "--id", task)
+            self.command("task", "add-repository", task, "other")
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "other-pi")
+        self.command("task", "dispatch-propose", "unrelated", "--project", "other", "--scope", "other-pi",
+                     "--role", "minimal-coding", "--instructions", "Read other", code=4)
+
+        terminal = self.terminal("task", "connect", "shared", height=28, width=106)
+        self.expect(terminal, "Task conversation")
+        os.write(terminal[1], b"\t\x1b[B\x1b[B\r")
+        self.expect(terminal, "/second")
+        os.write(terminal[1], b"\x1b[17~")
+        self.expect(terminal, "n New Pi dispatch")
+        os.write(terminal[1], b"n")
+        self.expect(terminal, ("Repository  other", "Approved Pi scope"))
+        os.write(terminal[1], b"other-pi\r")
+        self.expect(terminal, "Approved role")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "Git starting point")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "Instructions to Pi")
+        os.write(terminal[1], b"Read other\r")
+        self.expect(terminal, ("F8 Approve", "1 pending approvals"))
+
+        rows = self.command("task", "repositories", "shared")["repositories"]
+        self.assertEqual(rows[0]["dispatches"], [])
+        dispatch, = rows[1]["dispatches"]
+        self.assertEqual((dispatch["harness"], dispatch["state"]), ("pi", "pending"))
+        self.assertFalse(Path(dispatch["worktree"]).exists())
+        os.write(terminal[1], b"\x1b[20~")
+        self.expect(terminal, ("Pi dispatch · denied", "0 pending approvals"))
 
     def test_repository_groups_remain_visible_on_wide_and_can_switch_on_narrow(self):
         other = self.register_second_repository()

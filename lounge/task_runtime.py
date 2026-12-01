@@ -14,6 +14,7 @@ import sys
 import time
 from uuid import uuid4
 
+from . import task_dispatch
 from .files import checked_path, private_directory
 from .layout import Layout
 from .result import LoungeError, Result
@@ -51,6 +52,34 @@ def add_commands(commands, flags):
             parser.add_argument("--request-id")
         if action == "connect":
             parser.add_argument("--project")
+
+    for action, description in (
+        ("dispatch-propose", "Propose a managed dispatch"),
+        ("dispatch-list", "List dispatch requests and runs"),
+        ("dispatch-show", "Read a dispatch request and its output"),
+        ("dispatch-decide", "Record the human decision on an exact dispatch"),
+        ("dispatch-authority", "Read existing Home authority for a managed dispatch"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        if action == "dispatch-authority":
+            parser.add_argument("scope")
+            parser.add_argument("role")
+            parser.add_argument("project")
+            parser.add_argument("harness")
+            continue
+        parser.add_argument("id")
+        if action == "dispatch-propose":
+            parser.add_argument("--scope", required=True)
+            parser.add_argument("--role", required=True)
+            parser.add_argument("--instructions", required=True)
+            parser.add_argument("--ref", default="HEAD")
+            parser.add_argument("--project")
+            parser.add_argument("--harness", default="pi")
+        if action in {"dispatch-show", "dispatch-decide"}:
+            parser.add_argument("dispatch")
+        if action == "dispatch-decide":
+            parser.add_argument("digest")
+            parser.add_argument("decision", choices=("approve", "deny"))
 
 
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
@@ -119,7 +148,7 @@ def _owner_active(descriptor: int) -> bool:
 def _launch(layout: Layout, state: Path, endpoint: Path, owner: int, *, desktop: bool) -> dict:
     node, runtime = _node(layout)
     command = [node, "--disable-warning=ExperimentalWarning", str(runtime / "daemon-main.ts")]
-    env = dict(os.environ)
+    env = dict(os.environ, LOUNGE_RUNTIME_NODE=node)
     if desktop:
         if sys.platform != "darwin" or not layout.source:
             raise LoungeError(3, "The desktop development app requires macOS and --source")
@@ -197,6 +226,8 @@ def run(layout: Layout, args) -> Result | None:
     if args.action == "scope-evidence":
         from .task_repository import scope_evidence
         return scope_evidence(layout, args.project, args.scope)
+    if args.action == "dispatch-authority":
+        return task_dispatch.authority(layout, args.scope, args.role, args.project, args.harness)
     if args.action == "connect":
         connect(layout, args.id, args.project, as_json=getattr(args, "json", False))
         return None
@@ -219,4 +250,8 @@ def run(layout: Layout, args) -> Result | None:
         params["after"] = args.after
     if args.action == "send":
         params.update(message=args.message, requestId=args.request_id or str(uuid4()))
+    if args.action.startswith("dispatch-"):
+        keys = ("id", "scope", "role", "instructions", "ref", "project", "harness", "dispatch", "digest", "decision")
+        params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
+        return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     return Result(_call(endpoint, args.action, params))

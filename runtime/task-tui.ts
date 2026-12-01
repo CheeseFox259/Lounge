@@ -5,11 +5,12 @@ import {
   HStack, Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
+import { DispatchPanel } from "./dispatch-panel.ts";
 import { updateMessages, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
-type Page = "catalog" | "conversation" | "project" | "repository-picker";
+type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch";
 const WIDE_TERMINAL = 80;
 const REPOSITORY_REFRESH_MS = 3_000;
 
@@ -59,6 +60,8 @@ class TaskTerminal implements Component {
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
+  #dispatch?: DispatchPanel;
+  #dispatchOrigin: "conversation" | "project" = "conversation";
   #timer?: ReturnType<typeof setInterval>;
   #polling = false;
   #submitting = false;
@@ -75,16 +78,18 @@ class TaskTerminal implements Component {
     this.#tui = new TuiAltScreen(new ProcessTerminal(), true);
     const input = this.#input;
     const editor: Component = {
-      invalidate: () => { input.invalidate(); this.#scopeInput.invalidate(); },
+      invalidate: () => { input.invalidate(); this.#scopeInput.invalidate(); this.#dispatch?.invalidate(); },
       render: (width) => {
         if (this.#navigating && width < WIDE_TERMINAL) return [];
         if (this.#editingScope) return this.#scopeInput.render(width);
+        if (this.#page === "dispatch") return this.#dispatch?.editor(width) ?? [];
         return this.#page === "conversation" ? input.render(width) : [];
       },
     };
     const body = new HStack([
       { component: this.#repositoryNavigation, basis: 20, grow: 1,
-        visible: ({ width }) => this.#hasGroups() && (width >= WIDE_TERMINAL || this.#navigating) },
+        visible: ({ width }) => (this.#hasGroups() && (width >= WIDE_TERMINAL || this.#navigating))
+          || (this.#page === "dispatch" && width >= WIDE_TERMINAL) },
       { component: this.#scroll, basis: 29, grow: 4,
         visible: ({ width }) => width >= WIDE_TERMINAL || !this.#navigating },
     ], { gap: 2 });
@@ -144,6 +149,7 @@ class TaskTerminal implements Component {
   async #open(id: string): Promise<void> {
     const { task, messages, lastSeq, homePlans = [] } = await call(this.#socket, "show", { id });
     this.#task = task;
+    this.#dispatch = undefined;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
     this.#homePlans = homePlans;
@@ -231,7 +237,7 @@ class TaskTerminal implements Component {
       }
       this.#lastSeq = lastSeq;
       if (this.#connectionError || events.some((event) =>
-        event.type.startsWith("repository.") || event.type === "home.plan.previewed")) {
+        event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
@@ -239,6 +245,7 @@ class TaskTerminal implements Component {
       }
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
+        if (this.#page === "dispatch") await this.#dispatch?.refresh();
         this.#render();
       }
     } catch {
@@ -342,9 +349,36 @@ class TaskTerminal implements Component {
     }
   }
 
+  async #openDispatch(): Promise<void> {
+    const task = this.#task;
+    if (!task) return;
+    const origin = this.#page === "project" ? "project" : "conversation";
+    const project = origin === "project" ? this.#selectedRepository()?.project : task.project;
+    if (!project) return;
+    const panel = new DispatchPanel(this.#socket, { ...task, project }, (scroll) => {
+      if (this.#dispatch !== panel) return;
+      if (scroll === "top") this.#scroll.scrollTo(0, { disableFollow: true });
+      this.#render();
+    }, origin === "project");
+    await panel.refresh();
+    this.#dispatch = panel;
+    this.#dispatchOrigin = origin;
+    this.#page = "dispatch";
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && data === "q")) return this.#exit();
-    if (this.#editingScope) {
+    if (this.#page === "dispatch" && this.#dispatch) {
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      else if (matchesKey(data, "end") && !this.#dispatch.editing) this.#scroll.scrollToEnd();
+      else if (!this.#dispatch.handleInput(data)) {
+        this.#page = this.#dispatchOrigin;
+        if (this.#page === "conversation") this.#scroll.scrollToEnd();
+        else this.#scroll.scrollTo(0, { disableFollow: true });
+      }
+    } else if (this.#editingScope) {
       if (matchesKey(data, "escape")) this.#editingScope = false;
       else this.#scopeInput.handleInput(data);
     } else if (matchesKey(data, "f3")) return this.#openHome();
@@ -354,6 +388,7 @@ class TaskTerminal implements Component {
       return;
     } else if (this.#navigating) this.#handleGroupInput(data);
     else if (matchesKey(data, "tab") && this.#hasGroups()) this.#navigating = true;
+    else if (matchesKey(data, "f6") && this.#hasGroups()) void this.#navigate(() => this.#openDispatch());
     else if (matchesKey(data, "f4") && this.#hasGroups()) void this.#navigate(() => this.#pickRepository());
     else if (matchesKey(data, "escape")) {
       if (this.#page === "repository-picker") this.#page = this.#pickerOrigin;
@@ -389,7 +424,10 @@ class TaskTerminal implements Component {
   }
 
   #renderNavigation(width: number): readonly string[] {
-    const labels = ["Task conversation", ...this.#repositories.map(({ project, state }) => `Repository ${project.id} · ${state}`)];
+    const labels = ["Task conversation", ...this.#repositories.map(({ project, state, dispatches }) => {
+      const pending = dispatches?.filter((dispatch) => dispatch.state === "pending").length ?? 0;
+      return `Repository ${project.id} · ${pending ? `${pending} pending` : state}`;
+    })];
     return ["Repositories", ...labels.map((label, index) =>
       truncateToWidth(display(`${this.#navigating && index === this.#groupSelection ? "›" : " "} ${label}`), width))];
   }
@@ -413,6 +451,9 @@ class TaskTerminal implements Component {
     if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
+    } else if (this.#page === "dispatch" && this.#dispatch) {
+      body = this.#dispatch.body();
+      help = this.#dispatch.help();
     } else if (this.#page === "repository-picker") {
       body = "All registered repositories are already part of this task.";
       help = "↑/↓ Choose · Enter Add repository · Esc Return";
@@ -425,13 +466,16 @@ class TaskTerminal implements Component {
           scope.enforcement === "advisory" ? " (advisory)" : ""}`,
         scope.diagnostic,
       ].filter(Boolean).join("\n")).join("\n\n");
+      const dispatches = repository?.dispatches?.map(({ harness, state, runId, id, worktree }) =>
+        `${harness} · ${state} · ${runId ?? id}\nWorktree  ${worktree}`).join("\n\n");
       body = project ? [
         `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
         `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
+        dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
-      help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "Tab Repositories · F7 Link scope · R Refresh · Esc Conversation";
+      help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
     } else {
       body = [...this.#messages.values()].map(({ role, status, text, diagnostic }) => {
         const name = role === "user" ? "You" : "Lounge";
@@ -441,7 +485,7 @@ class TaskTerminal implements Component {
       const plan = this.#homePlans.at(-1);
       if (plan) body += `\n\nHome Change Plan · ${plan.command}\n${plan.digest}`;
       const review = plan ? " · F5 Review Plan" : "";
-      help = `Tab Repositories${review} · F4 Add · F2 Details · F3 Home · Esc Tasks`;
+      help = `Tab Repositories${review} · F6 Dispatches · F4 Add · F2 Details · F3 Home · Esc Tasks`;
     }
     if (this.#navigating) help = "↑/↓ Choose · Enter Open · Tab Return";
     const width = process.stdout.columns || 80;

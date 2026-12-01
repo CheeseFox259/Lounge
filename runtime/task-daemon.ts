@@ -2,6 +2,9 @@ import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { piDispatch } from "./dispatch-pi.ts";
+import { DispatchService } from "./dispatch-service.ts";
+import type { DispatchAuthority } from "./dispatch-protocol.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { replyTo } from "./task-model.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
@@ -18,6 +21,7 @@ type HomeResult = {
   projects: Project[];
   scopeEvidence: RepositoryScope;
   operations: HomeApprovalRecord[];
+  authority: DispatchAuthority;
 };
 export type DaemonOptions = {
   socketPath: string;
@@ -32,6 +36,7 @@ export type DaemonOptions = {
 
 export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop, desktop, onNotice }: DaemonOptions) {
   let store: TaskStore;
+  let dispatches: DispatchService;
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
@@ -56,6 +61,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
+    if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
+      return dispatches.request(request.method, params);
+    }
     switch (request.method) {
       case "ping": return { pid: process.pid, ...(desktop && { desktop }) };
       case "stop": stopping = true; return { stopped: true };
@@ -77,7 +85,21 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         const [repositories, pendingApprovals] = await Promise.all([
           Promise.all(memberships.map(showRepository)), pendingHomeApprovals(id),
         ]);
-        return { repositories, pendingApprovals };
+        const dispatchesByProject = new Map<string, NonNullable<(typeof repositories)[number]["dispatches"]>>();
+        let pendingDispatches = 0;
+        for (const dispatch of store.dispatches.list(id)) {
+          const { id, harness, state, target, receipt } = dispatch;
+          const rows = dispatchesByProject.get(target.project.id) ?? [];
+          rows.push({ id, harness, state, worktree: target.worktree, runId: receipt?.runId });
+          dispatchesByProject.set(target.project.id, rows);
+          if (state === "pending") pendingDispatches++;
+        }
+        return {
+          repositories: repositories.map((repository) => ({
+            ...repository, dispatches: dispatchesByProject.get(repository.project.id) ?? [],
+          })),
+          pendingApprovals: pendingApprovals + pendingDispatches,
+        };
       }
       case "add-repository": {
         const id = taskId(params.id);
@@ -201,6 +223,31 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       try {
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
+        dispatches = new DispatchService({
+          state, store: store.dispatches, adapters: new Map([["pi", piDispatch]]),
+          repository: (id, project) => {
+            const task = store.get(id);
+            if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+            return store.repository(id, project ?? task.project.id).project;
+          },
+          authority: async (scope, role, project, harness, task) => {
+            const authority = await homeQuery("authority", ["task", "dispatch-authority", "--", scope, role, project, harness]);
+            const registration = store.repository(task, project).project;
+            if (authority.project.path !== registration.path || authority.project.gitRoot !== registration.gitRoot
+                || authority.project.worktree?.commonGitDirectory !== registration.worktree?.commonGitDirectory) {
+              throw new TaskError(4, "The registered repository location changed since it joined the task");
+            }
+            const linked = store.repositoryScope(task, project, scope);
+            if (linked) {
+              const current = await readScope(project, scope);
+              requireCurrentScope(current);
+              if (current.recordDigest !== linked.recordDigest) {
+                throw new TaskError(4, "The approved scope changed. Review and relink it before dispatching.");
+              }
+            }
+            return authority;
+          },
+        });
         resolve();
       } catch (error) {
         server.close();
@@ -213,6 +260,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     if (closed) return;
     closed = true;
     stopping = true;
+    dispatches.close();
     store.close();
     server.close();
   };

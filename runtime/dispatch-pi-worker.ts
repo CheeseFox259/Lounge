@@ -1,0 +1,114 @@
+import { join } from "node:path";
+import { mkdir } from "node:fs/promises";
+import {
+  createAgentSession, createBashToolDefinition, createEditToolDefinition, createExtensionRuntime,
+  createReadToolDefinition, createWriteToolDefinition, ModelRuntime, SessionManager, SettingsManager,
+  type ResourceLoader, type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { configuredModel } from "./task-model.ts";
+import { WorktreeSandbox } from "./dispatch-sandbox.ts";
+import type { Dispatch } from "./dispatch-protocol.ts";
+import type { PiWorkerEvent } from "./dispatch-pi.ts";
+
+process.umask(0o077);
+const stop = new AbortController();
+process.on("disconnect", () => stop.abort(new Error("Lounge daemon disconnected")));
+
+function send(event: PiWorkerEvent): void {
+  if (process.connected) process.send?.(event);
+}
+
+function headless<Params extends ToolDefinition["parameters"], Details, State>(
+  tool: ToolDefinition<Params, Details, State>,
+): ToolDefinition {
+  const { renderCall, renderResult, ...definition } = tool;
+  return { ...definition, executionMode: "sequential" };
+}
+
+async function run(dispatch: Dispatch, directory: string): Promise<void> {
+  const worktree = dispatch.target.worktree;
+  const sandbox = new WorktreeSandbox(worktree, dispatch.authority.operations.includes("write"), stop.signal);
+  const guide = dispatch.target.project.guidance;
+  const guidance = guide ? await sandbox.readFile(join(worktree, guide)) : undefined;
+  if (guidance && guidance.length > 65_536) throw new Error("Registered project guidance exceeds 64 KiB");
+
+  const { model, provider } = configuredModel();
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false,
+  });
+  if (provider) modelRuntime.registerNativeProvider(provider);
+  const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+  const extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() };
+  const resourceLoader: ResourceLoader = {
+    getExtensions: () => extensions,
+    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getPrompts: () => ({ prompts: [], diagnostics: [] }),
+    getThemes: () => ({ themes: [], diagnostics: [] }),
+    getAgentsFiles: () => ({
+      agentsFiles: guide && guidance ? [{ path: join(worktree, guide), content: guidance.toString("utf8") }] : [],
+    }),
+    getSystemPrompt: () => `${dispatch.authority.roleInstructions}\nApproved repository: ${dispatch.target.project.id}\n`
+      + `Worktree: ${worktree}\nStarting commit: ${dispatch.target.commit}\n`
+      + "Use the provided tools within this worktree. Report the changes and validation you performed.",
+    getSystemPromptSource: () => undefined,
+    getAppendSystemPrompt: () => [],
+    getAppendSystemPromptSources: () => [],
+    extendResources: () => {},
+    reload: async () => {},
+  };
+
+  const history = join(directory, "sessions");
+  await mkdir(history, { mode: 0o700 });
+  const sessionManager = SessionManager.create(worktree, history);
+  const customTools = [
+    headless(createReadToolDefinition(worktree, { operations: sandbox.read, autoResizeImages: false })),
+    headless(createEditToolDefinition(worktree, { operations: sandbox.edit })),
+    headless(createWriteToolDefinition(worktree, { operations: sandbox.write })),
+    headless(createBashToolDefinition(worktree, { operations: sandbox.bash, exposeSessionEnvironment: false })),
+  ].filter((tool) => dispatch.tools.includes(tool.name));
+  const { session } = await createAgentSession({
+    cwd: worktree, agentDir: directory, model, modelRuntime, thinkingLevel: "off", settingsManager,
+    resourceLoader, sessionManager, tools: dispatch.tools, customTools,
+  });
+  const abort = () => { void session.abort(); };
+  stop.signal.addEventListener("abort", abort, { once: true });
+  try {
+    stop.signal.throwIfAborted();
+    if (session.getActiveToolNames().sort().join(",") !== [...dispatch.tools].sort().join(",")) {
+      throw new Error("Pi tool configuration differed from the approved tools");
+    }
+    const filename = sessionManager.getSessionFile();
+    if (filename) send({ type: "session", path: filename });
+    session.subscribe((event) => {
+      if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
+        send({ type: "output", text: event.assistantMessageEvent.delta });
+      } else if (event.type === "tool_execution_end") {
+        send({ type: "output", text: `\n[${event.toolName} ${event.isError ? "failed" : "finished"}]\n` });
+      }
+    });
+    await session.prompt(dispatch.instructions, { expandPromptTemplates: false });
+    await session.agent.waitForIdle();
+    const last = session.agent.state.messages.at(-1);
+    if (last?.role !== "assistant" || !["stop", "length"].includes(last.stopReason)) {
+      const detail = last?.role === "assistant" ? last.errorMessage : undefined;
+      throw new Error(detail || "Pi did not complete this run");
+    }
+    if (last.stopReason === "length") throw new Error("Pi reached its output limit");
+  } finally {
+    stop.signal.removeEventListener("abort", abort);
+    session.dispose();
+    await modelRuntime.settleCredentialWrites();
+  }
+}
+
+process.once("message", async ({ dispatch, directory }: { dispatch: Dispatch; directory: string }) => {
+  try {
+    await run(dispatch, directory);
+    send({ type: "done" });
+  } catch (error) {
+    send({ type: "done", diagnostic: error instanceof Error ? error.message.slice(0, 1000) : "Pi execution failed" });
+    process.exitCode = 1;
+  } finally {
+    if (process.connected) process.disconnect();
+  }
+});
