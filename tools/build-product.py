@@ -52,6 +52,9 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/package.json", "runtime/package-lock.json",
     "runtime/daemon-main.ts", "runtime/task-daemon.ts", "runtime/task-model.ts",
     "runtime/task-protocol.ts", "runtime/task-rpc.ts", "runtime/task-store.ts", "runtime/task-tui.ts",
+    "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
+    "runtime/dispatch-sandbox.ts", "runtime/dispatch-service.ts", "runtime/dispatch-store.ts",
+    "runtime/dispatch-worktree.ts",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {

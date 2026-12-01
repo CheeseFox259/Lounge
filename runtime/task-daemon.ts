@@ -4,6 +4,9 @@ import { chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { piDispatch } from "./dispatch-pi.ts";
+import { DispatchService } from "./dispatch-service.ts";
+import type { DispatchAuthority } from "./dispatch-protocol.ts";
 import { replyTo } from "./task-model.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
 import type { Project } from "./task-protocol.ts";
@@ -13,7 +16,7 @@ const exec = promisify(execFile);
 const MAX_TEXT_BYTES = 65_536;
 const MAX_REQUEST_BYTES = 6 * MAX_TEXT_BYTES + 4096;
 
-type HomeResult = { project: Project; projects: Project[] };
+type HomeResult = { project: Project; projects: Project[]; authority: DispatchAuthority };
 export type DaemonOptions = {
   socketPath: string;
   state: string;
@@ -25,6 +28,7 @@ export type DaemonOptions = {
 
 export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop }: DaemonOptions) {
   let store: TaskStore;
+  let dispatches: DispatchService;
   let stopping = false;
   let closed = false;
   async function homeQuery<K extends keyof HomeResult>(
@@ -48,6 +52,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
+    if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
+      return dispatches.request(request.method, params);
+    }
     switch (request.method) {
       case "ping": return { pid: process.pid };
       case "stop": stopping = true; return { stopped: true };
@@ -142,6 +149,17 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       try {
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
+        dispatches = new DispatchService({
+          state, store: store.dispatches, adapters: new Map([["pi", piDispatch]]),
+          repository: (id, project) => {
+            const task = store.get(id);
+            if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+            if (project && project !== task.project.id) throw new TaskError(4, "Repository is not part of this task");
+            return task.project;
+          },
+          authority: (scope, role, project, harness) => homeQuery("authority",
+            ["task", "dispatch-authority", "--", scope, role, project, harness]),
+        });
         resolve();
       } catch (error) {
         server.close();
@@ -154,6 +172,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     if (closed) return;
     closed = true;
     stopping = true;
+    dispatches.close();
     store.close();
     server.close();
   };

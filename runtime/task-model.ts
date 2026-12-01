@@ -1,12 +1,12 @@
 import { Agent } from "@earendil-works/pi-agent-core";
 import {
-  contentText, createModels, type Api, type AssistantMessage, type Message, type Model,
+  contentText, createModels, type Api, type AssistantMessage, type Message, type Model, type Provider,
 } from "@earendil-works/pi-ai";
-import { streamSimple as streamCompletions } from "@earendil-works/pi-ai/api/openai-completions";
+import { stream as streamCompletionsApi, streamSimple as streamCompletions } from "@earendil-works/pi-ai/api/openai-completions";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import type { TaskSnapshot } from "./task-protocol.ts";
 
-function configuredModel() {
+export function configuredModel() {
   const id = process.env.LOUNGE_MODEL_ID;
   const baseUrl = process.env.LOUNGE_MODEL_BASE_URL;
   if (!id) throw new Error("Set LOUNGE_MODEL_ID before starting the Lounge daemon to enable replies.");
@@ -24,7 +24,12 @@ function configuredModel() {
       contextWindow: 32_768, maxTokens: 4_096,
       compat: { supportsDeveloperRole: false, supportsStore: false, supportsUsageInStreaming: false },
     };
-    return { model, streamFn: ((_model, context, options) =>
+    const provider: Provider<"openai-completions"> = {
+      id: model.provider, name: "Lounge endpoint",
+      auth: { apiKey: { name: "Lounge model API key", resolve: async () => ({ auth: { apiKey } }) } },
+      getModels: () => [model], stream: streamCompletionsApi, streamSimple: streamCompletions,
+    };
+    return { model, provider, streamFn: ((_model, context, options) =>
       streamCompletions(model, context, { ...options, apiKey })) satisfies Agent["streamFunction"] };
   }
 
@@ -35,7 +40,7 @@ function configuredModel() {
   models.setProvider(provider);
   const model = models.getModel(provider.id, id);
   if (!model) throw new Error(`Lounge model is unavailable in the Pi catalog: ${provider.id}/${id}`);
-  return { model, streamFn: models.streamSimple.bind(models) };
+  return { model, provider: undefined, streamFn: models.streamSimple.bind(models) };
 }
 
 function history(snapshot: TaskSnapshot, before: string, model: Model<Api>): Message[] {

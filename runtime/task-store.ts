@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import { DispatchStore } from "./dispatch-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
   MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
@@ -26,6 +27,7 @@ function prepareDatabase(path: string): void {
 
 export class TaskStore {
   readonly #db: DatabaseSync;
+  readonly dispatches: DispatchStore;
 
   constructor(path: string) {
     prepareDatabase(path);
@@ -59,6 +61,7 @@ export class TaskStore {
       }
       this.#db.exec("DELETE FROM task_turn");
     });
+    this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
   }
 
   close(): void {

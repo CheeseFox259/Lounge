@@ -1,3 +1,5 @@
+import type { DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
+
 export type Project = {
   id: string;
   name: string;
@@ -24,6 +26,7 @@ export type TaskMessage = {
 };
 
 export type TaskEventData =
+  | DispatchEvent
   | { type: "task.opened" }
   | { type: "message.opened"; message: TaskMessage }
   | { type: "message.delta"; messageId: string; delta: string }
@@ -33,7 +36,7 @@ export type TaskEvent = TaskEventData & { seq: number; taskId: string; at: numbe
 export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = {
+export type Requests = DispatchRequests & {
   ping: { params: undefined; result: { pid: number } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

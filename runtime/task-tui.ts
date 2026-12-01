@@ -4,11 +4,12 @@ import {
   Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
+import { DispatchPanel } from "./dispatch-panel.ts";
 import { updateMessages, type Project, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
-type Page = "catalog" | "conversation" | "project";
+type Page = "catalog" | "conversation" | "project" | "dispatch";
 
 function display(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "�");
@@ -38,6 +39,7 @@ class TaskTerminal implements Component {
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
+  #dispatch?: DispatchPanel;
   #timer?: ReturnType<typeof setInterval>;
   #polling = false;
   #submitting = false;
@@ -54,8 +56,9 @@ class TaskTerminal implements Component {
     this.#tui = new TuiAltScreen(new ProcessTerminal(), true);
     const input = this.#input;
     const editor: Component = {
-      invalidate: () => input.invalidate(),
-      render: (width) => this.#page === "conversation" ? input.render(width) : [],
+      invalidate: () => { input.invalidate(); this.#dispatch?.invalidate(); },
+      render: (width) => this.#page === "conversation" ? input.render(width)
+        : this.#page === "dispatch" ? this.#dispatch?.editor(width) ?? [] : [],
     };
     this.#tui.setLayoutRoot(new VStack([
       this.#heading, { component: this.#scroll, basis: 1, grow: 1 }, this.#footer, editor,
@@ -100,6 +103,7 @@ class TaskTerminal implements Component {
   async #open(id: string): Promise<void> {
     const { task, messages, lastSeq } = await call(this.#socket, "show", { id });
     this.#task = task;
+    this.#dispatch = undefined;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
     this.#lastSeq = lastSeq;
@@ -122,6 +126,7 @@ class TaskTerminal implements Component {
       this.#lastSeq = lastSeq;
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
+        if (this.#page === "dispatch") await this.#dispatch?.refresh();
         this.#render();
       }
     } catch {
@@ -190,10 +195,32 @@ class TaskTerminal implements Component {
     child.once("error", () => { this.#notice = "Home controls could not open"; });
   }
 
+  async #openDispatch(): Promise<void> {
+    const task = this.#task;
+    if (!task) return;
+    const panel = new DispatchPanel(this.#socket, task, (scroll) => {
+      if (this.#dispatch !== panel) return;
+      if (scroll === "top") this.#scroll.scrollTo(0, { disableFollow: true });
+      this.#render();
+    });
+    await panel.refresh();
+    this.#dispatch = panel;
+    this.#page = "dispatch";
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && data === "q")) return this.#exit();
     if (matchesKey(data, "f3")) return this.#openHome();
-    if (matchesKey(data, "escape")) {
+    if (this.#page === "dispatch" && this.#dispatch) {
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      else if (matchesKey(data, "end") && !this.#dispatch.editing) this.#scroll.scrollToEnd();
+      else if (!this.#dispatch.handleInput(data)) {
+        this.#page = "conversation";
+        this.#scroll.scrollToEnd();
+      }
+    } else if (matchesKey(data, "escape")) {
       if (this.#page === "project") this.#page = "conversation";
       else if (this.#page === "conversation") void this.#navigate(() => this.#loadCatalog());
     } else if (this.#page === "catalog") {
@@ -211,6 +238,7 @@ class TaskTerminal implements Component {
       }
     } else if (this.#page === "conversation") {
       if (matchesKey(data, "f2")) this.#page = "project";
+      else if (matchesKey(data, "f6")) void this.#navigate(() => this.#openDispatch());
       else if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       else this.#input.handleInput(data);
@@ -227,6 +255,9 @@ class TaskTerminal implements Component {
     if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
+    } else if (this.#page === "dispatch" && this.#dispatch) {
+      body = this.#dispatch.body();
+      help = this.#dispatch.help();
     } else if (this.#page === "project" && this.#task) {
       const { project } = this.#task;
       body = [project.name, `Registration  ${project.id}`, `Location  ${project.path}`,
@@ -238,7 +269,7 @@ class TaskTerminal implements Component {
         const state = status === "complete" ? "" : ` · ${status}`;
         return `${name}${state}\n${text}${diagnostic ? `\n${diagnostic}` : ""}`;
       }).join("\n\n");
-      help = "F2 Project · F3 Home & Approvals · Esc Tasks · Ctrl+C Disconnect";
+      help = "F2 Project · F3 Home & Approvals · F6 Dispatches · Esc Tasks · Ctrl+C Disconnect";
     }
     const width = process.stdout.columns || 80;
     this.#heading.setText(truncateToWidth(display(heading), width));

@@ -34,3 +34,20 @@ lounge task connect plan-1
 ```
 
 `show` 返回快照和 `lastSeq`。随后用 `events --after` 从该游标补读，处理完事件后保存新的 `lastSeq`。同一任务内，使用相同的 `--request-id` 和正文重试会返回原回执。相同请求 ID 搭配不同正文时返回冲突。回执表示消息已持久接收，完整回复通过快照或事件读取。
+
+## 派遣内置 Pi
+
+在 Home 中为项目批准 Pi 设备授权，再用 `lounge door scope` 为选定项目和角色批准一个范围。打开任务后按 F6 进入派遣列表，按 n 填写范围 ID、角色、Git 起点和给 Pi 的指令。建议从 `minimal-coding` 角色和 `HEAD` 开始。
+
+预览显示当前解析到的 Git 提交、计划创建的独立工作树、指令、Preset 修订和有效工具。用 PgUp 或 PgDn 阅读，按 F8 批准本次派遣，按 F9 拒绝。若起点或批准依据在预览后变化，重新提交提案。
+
+运行输出保存在派遣详情中，按 End 看最新输出。关闭 TUI 后派遣继续运行。守护进程停止时，原任务和运行历史保留供查看。工作树保存在该 Home 的 Local State 下，原项目检出的未提交改动不会进入工作树。派遣使用 macOS 沙箱，允许已批准的工作树操作和系统命令，限制网络、Git 元数据和工作树外文件访问。
+
+```sh
+lounge task dispatch-propose plan-1 --scope approved-pi --role minimal-coding --instructions '实现任务中的改动' --json
+lounge task dispatch-list plan-1 --json
+lounge task dispatch-show plan-1 DISPATCH_ID --json
+lounge task dispatch-decide plan-1 DISPATCH_ID DIGEST approve --json
+```
+
+重试相同派遣和决定会返回原回执。用 `task events` 按任务游标读取 `dispatch.updated` 和 `dispatch.output` 事件。
