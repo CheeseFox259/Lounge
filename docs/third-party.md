@@ -5,7 +5,8 @@
 | Antigravity 插件描述 | `harnesses/antigravity/plugin.json` | MIT。版权与许可原文见 `harnesses/antigravity/LICENSE`。 |
 | Matt Pocock Skills | Daily Coding 的 `implement`、`tdd`、`code-review` 和 `diagnosing-bugs`，来源摘要见 `skills/upstream/matt.lock.json` | 上游仓库 `mattpocock/skills`，MIT 版权和许可原文见 `skills/upstream/matt/LICENSE`。 |
 | Perfect Pi | 派生来源引用 `skills/resources/implement.json` | 修订、派生基线和摘要收录在同一引用文件。 |
-| Lounge 的 Pi 运行时 | `pi-ai`、`pi-agent-core`、`pi-coding-agent`、`pi-schema`、`pi-tui`，由运行时锁文件固定为 1.6.0 | MIT。[固定源码与许可证](https://github.com/earendil-works/pi/blob/v1.6.0/LICENSE) |
+| Lounge 的 Pi 运行时 | `pi-ai`、`pi-agent-core`、`pi-codemode`、`pi-coding-agent`、`pi-schema`、`pi-tui`，由运行时锁文件固定为 1.6.0 | MIT。[固定源码与许可证](https://github.com/earendil-works/pi/blob/v1.6.0/LICENSE) |
+| QuickJS WASI | `quickjs-wasi@3.6.2` 提供生成任务工具使用的 WASM 引擎 | MIT。包装层版权见 npm 包内的 `LICENSE`。内置 QuickJS-NG 与其他组件保留各自的版权与许可声明。[固定源码](https://github.com/vercel-labs/quickjs-wasi/tree/5a7a0eeda87c99542f8cf3095b6d61ecfa755977) |
 | Cuckoo 的 Char 运行时与 Cream Square | 桌面开发包取固定 Char 提交的运行时及原始图像。纯终端将同一皮肤的原始静置动画采样为 RGBA 帧。提交固定在 `runtime/assets/cuckoo/char-revision.txt`，Lounge 的桌面适配在 `desktop/char.patch`。 | MIT。桌面包和终端资源均带原始版权与许可文本 `Char-LICENSE.txt`。[固定源码](https://github.com/CheeseFox259/Char/tree/42554fd55b5e8858dc21fdcf784de052699e83c3) |
 | Paseo | Codex App Server 的 JSONL 分帧和传输移植，固定提交 `8be985cb27b6a787e2945df1476c0ed2a22b9a02` | Copyright (c) 2025-present Mohamed Boudra，Apache-2.0。许可全文见 `runtime/codex/PASEO-LICENSE`。原始路径和本地修改见 [Codex 派遣](codex-dispatch.md)。 |
 | Pi、Pi Wardrobe、Codex、Claude Code、Kimi Code、Antigravity 和 Char | 原生运行时或外部集成引用 | 通过各自管理器取得，适用各自的授权条款。 |

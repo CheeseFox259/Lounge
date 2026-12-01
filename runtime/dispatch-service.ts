@@ -64,7 +64,7 @@ export class DispatchService {
     this.#options = options;
   }
 
-  async request(method: string, params: Record<string, unknown>): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const task = taskId(method === "dispatch.continue" ? params.taskId : params.id);
     const store = this.#options.store;
     if (method === "dispatch.propose") {
@@ -86,6 +86,7 @@ export class DispatchService {
         tools: adapter.tools(authority.operations), ...(retryOf && { retryOf }) };
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      signal?.throwIfAborted();
       return { dispatch: store.propose(id, proposal) };
     }
     this.#options.repository(task);
