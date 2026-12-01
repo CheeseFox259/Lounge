@@ -12,6 +12,14 @@ from .result import LoungeError
 HARNESSES = {"pi": "pi", "codex": "codex", "claude": "claude", "kimi": "kimi", "antigravity": "agy"}
 HOME_TEMPLATES = {"AGENTS.md": None, "knowledge/README.md": None, "repos/README.md": None, "CLAUDE.md": "claude"}
 THIRD_PARTY_NOTICES = "docs/third-party.md"
+MACOS_APP = "Lounge.app"
+MACOS_DESKTOP = f"{MACOS_APP}/Contents/MacOS/Lounge"
+MACOS_NODE = "runtime/bin/node"
+NODE_VERSION = "22.19.0"
+NODE_SOURCE_SHA256 = "0272acfce50ce9ad060288321b1092719a7f19966f81419835410c59c09daa46"
+CHAR_PIN = "runtime/assets/cuckoo/char-revision.txt"
+NPM_LOCK = "runtime/package-lock.json"
+PI_PROVIDER_MANIFEST = "runtime/node_modules/@earendil-works/pi-ai/dist/providers/data/.manifest.json"
 PRODUCT_GENERATORS = {
     "launcher": {"owner": "launcher", "path": "lounge"},
     "adapters": {
@@ -45,6 +53,9 @@ def identifier(value: str, *, code: int = 2) -> str:
 def manifest(value: dict) -> dict:
     fields = "version sourceCommit platforms python files entrypoint verification migrationVersion"
     has_generation = isinstance(value, dict) and "generators" in value
+    has_macos = isinstance(value, dict) and "macosRuntime" in value
+    if has_macos:
+        fields += " macosRuntime"
     value = record(value, fields + (" generators thirdPartyNotices" if has_generation else ""), "Product Manifest")
     if not isinstance(value["version"], str) or not re.fullmatch(
         r"[0-9]+\.[0-9]+\.[0-9]+(?:-[a-zA-Z0-9.-]+)?", value["version"],
@@ -71,7 +82,7 @@ def manifest(value: dict) -> dict:
         if not isinstance(entry["path"], str):
             raise LoungeError(4, "Invalid Product file path")
         path = relative(entry["path"])
-        if any(part.startswith(".") for part in Path(path).parts):
+        if any(part.startswith(".") for part in Path(path).parts) and not (has_macos and path == PI_PROVIDER_MANIFEST):
             raise LoungeError(4, f"Private path is not a Product file: {path}")
         path_key = normalize("NFC", path).casefold()
         if path_key in file_keys:
@@ -96,7 +107,35 @@ def manifest(value: dict) -> dict:
         raise LoungeError(4, "Product Manifest is missing its third-party notices")
     if "bin/lounge" not in seen or "lounge/cli.py" not in seen:
         raise LoungeError(4, "Product Manifest is missing its entrypoint or CLI implementation")
+    if has_macos:
+        macos_manifest(value["macosRuntime"], {entry["path"]: entry for entry in value["files"]})
     return value
+
+
+def macos_manifest(runtime: object, files: dict) -> None:
+    fields = {"architecture", "nodeVersion", "nodeLibrary", "nodeSourceSha256", "charRevision", "npmLockSha256", "signing"}
+    if (not isinstance(runtime, dict) or set(runtime) != fields
+            or not all(isinstance(value, str) for value in runtime.values())
+            or runtime["architecture"] not in ("arm64", "x86_64")
+            or runtime["nodeVersion"] != NODE_VERSION or runtime["nodeSourceSha256"] != NODE_SOURCE_SHA256
+            or runtime["signing"] not in ("adhoc", "identity")
+            or not re.fullmatch(rf"{re.escape(MACOS_APP)}/Contents/Frameworks/libnode\.\d+\.dylib", runtime["nodeLibrary"])
+            or not re.fullmatch("[a-f0-9]{40}", runtime["charRevision"])):
+        raise LoungeError(4, "Invalid macOS Product runtime")
+    app_contents = f"{MACOS_APP}/Contents"
+    required = {
+        MACOS_DESKTOP, MACOS_NODE, runtime["nodeLibrary"], "runtime/Node-LICENSE.txt", CHAR_PIN, NPM_LOCK,
+        PI_PROVIDER_MANIFEST,
+        f"{app_contents}/Info.plist", f"{app_contents}/_CodeSignature/CodeResources",
+        f"{app_contents}/Resources/Char-LICENSE.txt", f"{app_contents}/Resources/Char-revision.txt",
+        "runtime/assets/cuckoo/cream-square-idle.rgba.gz", "runtime/assets/cuckoo/Char-LICENSE.txt",
+        "runtime/node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js",
+        "runtime/node_modules/quickjs-wasi/quickjs.wasm",
+    }
+    if (not required <= files.keys()
+            or any(files[name]["mode"] != 0o755 for name in (MACOS_NODE, MACOS_DESKTOP))
+            or files[NPM_LOCK]["sha256"] != sha256(runtime["npmLockSha256"])):
+        raise LoungeError(4, "Incomplete macOS Product runtime inventory")
 
 
 def install_receipt(value: dict) -> dict:

@@ -2,13 +2,15 @@ from __future__ import annotations
 
 import os
 from pathlib import Path, PurePosixPath
+import platform
 import shlex
 import stat
+import subprocess
 import sys
 
 from . import adapters
 from .changes import Change, Operations, file_record
-from .contracts import HOME_TEMPLATES, install_receipt, manifest, sha256
+from .contracts import CHAR_PIN, HOME_TEMPLATES, MACOS_APP, MACOS_DESKTOP, MACOS_NODE, install_receipt, manifest, sha256
 from .files import File, checked_path, digest, inspect_file, json_object, payload, read_document
 from .layout import Layout, guard_native, overlapping_paths
 from .result import LoungeError, Result
@@ -64,7 +66,38 @@ def read_bundle(root: Path) -> tuple[dict, File, dict[str, File]]:
         if source is None or source.state() != {"sha256": entry["sha256"], "mode": entry["mode"]}:
             raise LoungeError(4, f"Bundle content or mode does not match Product Manifest: {name}")
         files[name] = source
+    if runtime := document.get("macosRuntime"):
+        expected_pin = f"{runtime['charRevision']}\n".encode("ascii")
+        desktop_pin = f"{MACOS_APP}/Contents/Resources/Char-revision.txt"
+        if any(files[name].content != expected_pin for name in (CHAR_PIN, desktop_pin)):
+            raise LoungeError(4, "Char resources do not match the Product Manifest revision")
+        verify_macos_runtime(root, runtime)
     return document, File(manifest_file.content), files
+
+
+def verify_macos_runtime(root: Path, runtime: dict) -> None:
+    if sys.platform != "darwin" or platform.machine() != runtime["architecture"]:
+        raise LoungeError(3, f"This Product requires macOS {runtime['architecture']}")
+    for name in (MACOS_NODE, MACOS_DESKTOP, runtime["nodeLibrary"]):
+        target = checked_path(root, name)
+        architectures = macos_tool("/usr/bin/lipo", "-archs", target).stdout.strip()
+        if architectures != runtime["architecture"]:
+            raise LoungeError(4, f"Runtime architecture does not match Product Manifest: {target}")
+    for name in (MACOS_APP, MACOS_NODE):
+        target = checked_path(root, name)
+        macos_tool("/usr/bin/codesign", "--verify", "--deep", "--strict", target)
+        details = macos_tool("/usr/bin/codesign", "-dv", "--verbose=4", target).stderr
+        signing = "adhoc" if "Signature=adhoc" in details.splitlines() else "identity"
+        if signing != runtime["signing"]:
+            raise LoungeError(4, f"Runtime signature does not match Product Manifest: {target}")
+
+
+def macos_tool(*arguments: str | Path) -> subprocess.CompletedProcess:
+    result = subprocess.run(arguments, capture_output=True, text=True, check=False)
+    if result.returncode:
+        diagnostic = result.stderr.strip() or result.stdout.strip()
+        raise LoungeError(4, f"macOS runtime verification failed for {arguments[-1]}: {diagnostic}")
+    return result
 
 
 def launcher(product: Path) -> File:

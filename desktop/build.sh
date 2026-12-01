@@ -9,14 +9,23 @@ fi
 desktop="$(cd "$(dirname "$0")" && pwd)"
 char="$1"
 revision="$(cat "$desktop/../runtime/assets/cuckoo/char-revision.txt")"
-node_prefix="${LOUNGE_NODE_PREFIX:-$(brew --prefix node)}"
 shopt -s nullglob
-node_libraries=("$node_prefix"/lib/libnode.*.dylib)
-if [[ -f "$node_prefix/lib/libnode.dylib" ]]; then
-  node_libraries=("$node_prefix/lib/libnode.dylib")
+if [[ -n "${LOUNGE_NODE_SOURCE:-}" ]]; then
+  node_source="$(cd "$LOUNGE_NODE_SOURCE" && pwd)"
+  node_include="$node_source/src"
+  node_libraries=("$node_source"/out/Release/libnode.*.dylib)
+  node_headers=(-Xcxx -I -Xcxx "$node_source/deps/v8/include" -Xcxx -I -Xcxx "$node_source/deps/uv/include")
+else
+  node_prefix="${LOUNGE_NODE_PREFIX:-$(brew --prefix node)}"
+  node_include="$node_prefix/include/node"
+  node_libraries=("$node_prefix"/lib/libnode.*.dylib)
+  if [[ -f "$node_prefix/lib/libnode.dylib" ]]; then
+    node_libraries=("$node_prefix/lib/libnode.dylib")
+  fi
+  node_headers=()
 fi
-if [[ ! -f "$node_prefix/include/node/node.h" || ${#node_libraries[@]} != 1 ]]; then
-  echo "Lounge requires Node headers and libnode. Install Homebrew node or set LOUNGE_NODE_PREFIX." >&2
+if [[ ! -f "$node_include/node.h" || ${#node_libraries[@]} != 1 ]]; then
+  echo "Lounge requires Node headers and libnode. Set LOUNGE_NODE_SOURCE or LOUNGE_NODE_PREFIX." >&2
   exit 2
 fi
 
@@ -31,9 +40,10 @@ git -C "$char" archive "$revision" | tar -x -C "$build"
 cp "$desktop/LoungeDesktop.swift" "$build/Sources/CharApp/"
 cp -R "$desktop/NodeBridge" "$build/Sources/"
 swift build --package-path "$build" --scratch-path "$desktop/.build/swift" --product Char \
-  -Xcxx -I -Xcxx "$node_prefix/include/node" \
+  -Xcxx -I -Xcxx "$node_include" ${node_headers[@]+"${node_headers[@]}"} \
   -Xlinker "${node_libraries[0]}" \
-  -Xlinker -rpath -Xlinker "$node_prefix/lib"
+  -Xlinker -headerpad_max_install_names \
+  -Xlinker -rpath -Xlinker "$(dirname "${node_libraries[0]}")"
 binary="$(swift build --package-path "$build" --scratch-path "$desktop/.build/swift" --show-bin-path)"
 
 app="$build/Lounge.app"
