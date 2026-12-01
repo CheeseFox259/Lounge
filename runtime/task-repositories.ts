@@ -13,7 +13,7 @@ async function projectEvidence(membership: RepositoryMembership, readProject: Re
         live.worktree?.commonGitDirectory !== registered.worktree?.commonGitDirectory) {
       return { state: "drifted", diagnostic: "Registered repository location changed" } as const;
     }
-    return { state: "registered" } as const;
+    return { state: "registered", project: live } as const;
   } catch (error) {
     return { state: "unavailable", diagnostic: error instanceof Error ? error.message : "Unable to read the project" } as const;
   }
@@ -25,14 +25,15 @@ export async function repositoryView(
   const status = await projectEvidence(membership, readProject);
   const scopes = await Promise.all(membership.scopes.map(async (scope): Promise<RepositoryScope> => {
     if (status.state !== "registered") {
-      return { ...scope, state: "blocked", effectiveOperations: [], diagnostic: status.diagnostic };
+      return { ...scope, state: "blocked", effectiveOperations: [], enforcement: "unknown", diagnostic: status.diagnostic };
     }
     try {
       const live = await readScope(membership.project.id, scope.id);
       if (live.recordDigest === scope.recordDigest) return live;
-      return { ...scope, state: "drifted", effectiveOperations: [], diagnostic: "Approved scope changed since it was linked" };
+      return { ...scope, state: "drifted", effectiveOperations: [], enforcement: "unknown",
+        diagnostic: "Approved scope changed since it was linked" };
     } catch (error) {
-      return { ...scope, state: "blocked", effectiveOperations: [],
+      return { ...scope, state: "blocked", effectiveOperations: [], enforcement: "unknown",
         diagnostic: error instanceof Error ? error.message : "Unable to read the scope" };
     }
   }));

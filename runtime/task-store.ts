@@ -54,7 +54,7 @@ export class TaskStore {
         PRIMARY KEY(task_id, project_id)
       ) STRICT;
       CREATE TABLE IF NOT EXISTS task_repository_scope (
-        scope_id TEXT PRIMARY KEY, task_id TEXT NOT NULL, project_id TEXT NOT NULL, evidence TEXT NOT NULL,
+        scope_id TEXT PRIMARY KEY COLLATE NOCASE, task_id TEXT NOT NULL, project_id TEXT NOT NULL, evidence TEXT NOT NULL,
         FOREIGN KEY(task_id, project_id) REFERENCES task_repository(task_id, project_id)
       ) STRICT;
       INSERT OR IGNORE INTO task_repository(task_id, project_id, project)
@@ -153,7 +153,8 @@ export class TaskStore {
       }
       if (previous?.evidence === JSON.stringify(scope)) return;
       this.#db.prepare(`INSERT INTO task_repository_scope VALUES (?, ?, ?, ?)
-        ON CONFLICT(scope_id) DO UPDATE SET evidence = excluded.evidence`).run(scope.id, id, projectId, JSON.stringify(scope));
+        ON CONFLICT(scope_id) DO UPDATE SET scope_id = excluded.scope_id, evidence = excluded.evidence`)
+        .run(scope.id, id, projectId, JSON.stringify(scope));
       this.append(id, { type: "repository.scope-linked", projectId, scopeId: scope.id });
     });
   }

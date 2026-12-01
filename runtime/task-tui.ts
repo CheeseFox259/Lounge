@@ -10,6 +10,7 @@ import { call } from "./task-rpc.ts";
 type CatalogEntry = { task: Task } | { project: Project };
 type Page = "catalog" | "conversation" | "project" | "repository-picker";
 const WIDE_TERMINAL = 80;
+const REPOSITORY_REFRESH_MS = 3_000;
 
 function revealSelection(view: ScrollView, index: number): void {
   const { scrollTop, viewportHeight } = view;
@@ -28,7 +29,7 @@ class TaskTerminal implements Component {
   readonly #homeCommand: readonly string[];
   readonly #tui: TuiAltScreen;
   readonly #input = new Input({ prompt: "Send to Lounge › " });
-  readonly #heading = new Text("");
+  readonly #heading: Component = { invalidate() {}, render: (width) => this.#renderHeading(width) };
   readonly #body = new Text("");
   readonly #footer = new Text("");
   readonly #scroll = new ScrollView({
@@ -46,6 +47,7 @@ class TaskTerminal implements Component {
   #repositories: RepositoryView[] = [];
   #pendingApprovals = 0;
   #repositoryRead = 0;
+  #lastRepositoryRead = 0;
   #groupSelection = 0;
   #activeRepository?: string;
   #navigating = false;
@@ -147,6 +149,7 @@ class TaskTerminal implements Component {
   async #readRepositories(task = this.#task): Promise<void> {
     if (!task) return;
     const read = ++this.#repositoryRead;
+    this.#lastRepositoryRead = Date.now();
     const view = await call(this.#socket, "repositories", { id: task.id });
     if (this.#task !== task || this.#repositoryRead !== read) return;
     this.#repositories = view.repositories;
@@ -214,6 +217,8 @@ class TaskTerminal implements Component {
       this.#lastSeq = lastSeq;
       if (this.#connectionError || events.some((event) => event.type.startsWith("repository."))) {
         await this.#readRepositories(task);
+      } else if (this.#page === "project" && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
+        void this.#refreshRepositoryView();
       }
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
@@ -367,12 +372,20 @@ class TaskTerminal implements Component {
       truncateToWidth(display(`${this.#navigating && index === this.#groupSelection ? "›" : " "} ${label}`), width))];
   }
 
+  #renderHeading(width: number): readonly string[] {
+    if (!this.#task || this.#page === "catalog") {
+      return [truncateToWidth("Agent Lounge · Tasks and registered projects", width)];
+    }
+    const task = `Task ${this.#task.id}`;
+    const counts = `${this.#repositories.length} repositories · ${this.#pendingApprovals} pending approvals`;
+    const compactCounts = `${this.#repositories.length} repos · ${this.#pendingApprovals} pending`;
+    const combined = `${counts} · ${task}`;
+    const lines = combined.length <= width ? [combined] : [counts.length <= width ? counts : compactCounts, task];
+    if (this.#page === "repository-picker") lines.push("Add registered repository");
+    return lines.map((line) => truncateToWidth(display(line), width));
+  }
+
   #render(): void {
-    const heading = this.#page === "repository-picker"
-      ? "Add registered repository"
-      : this.#task && this.#hasGroups()
-        ? `${this.#repositories.length} repositories · ${this.#pendingApprovals} pending approvals · Task ${this.#task.id}`
-        : "Agent Lounge · Tasks and registered projects";
     let body: string;
     let help: string;
     if (this.#page === "catalog") {
@@ -386,7 +399,8 @@ class TaskTerminal implements Component {
       const project = repository?.project;
       const scopes = repository?.scopes.map((scope) => [
         `${scope.id} · ${scope.harness} / ${scope.role} · ${scope.state}`,
-        `Requested ${scope.operations.join(", ") || "none"} · Effective ${scope.effectiveOperations.join(", ") || "none"}`,
+        `Requested ${scope.operations.join(", ") || "none"} · Effective ${scope.effectiveOperations.join(", ") || "none"}${
+          scope.enforcement === "advisory" ? " (advisory)" : ""}`,
         scope.diagnostic,
       ].filter(Boolean).join("\n")).join("\n\n");
       body = project ? [
@@ -406,7 +420,6 @@ class TaskTerminal implements Component {
     }
     if (this.#navigating) help = "↑/↓ Choose · Enter Open · Tab Return";
     const width = process.stdout.columns || 80;
-    this.#heading.setText(truncateToWidth(display(heading), width));
     this.#body.setText(display(body));
     this.#footer.setText(truncateToWidth(display(this.#connectionError || this.#notice || help), width));
     this.#tui.requestRender();

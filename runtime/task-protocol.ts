@@ -23,6 +23,7 @@ export type RepositoryScope = {
   recordDigest: string;
   state: "current" | "blocked" | "drifted";
   effectiveOperations: string[];
+  enforcement: "advisory" | "unknown";
   diagnostic?: string;
 };
 

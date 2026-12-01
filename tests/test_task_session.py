@@ -330,6 +330,19 @@ class TaskSessionTest(unittest.TestCase):
         demo, second = (row["scopes"][0] for row in repositories)
         self.assertEqual((demo["state"], demo["effectiveOperations"]), ("blocked", []))
         self.assertEqual((second["state"], second["effectiveOperations"]), ("current", ["read"]))
+        self.command("task", "add-repository", "undesired", "other")
+        self.apply_plan("door", "scope", "OTHER-dev", "--project", "other", "--harness", "pi",
+                        "--role", "reviewer", "--operation", "read")
+        self.command("task", "link-scope", "undesired", "--project", "other", "--scope", "OTHER-dev", code=4)
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "OTHER-dev")
+        child = other / "child"
+        child.mkdir()
+        subprocess.run(["git", "init", "-q", child], check=True)
+        self.apply_plan("project", "add", "child", "--path", str(child))
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "OTHER-dev", code=4)
+
+        repositories = self.command("task", "repositories", "shared")["repositories"]
+        self.assertEqual(repositories[1]["scopes"][0]["effectiveOperations"], [])
 
     def test_repository_groups_remain_visible_on_wide_and_can_switch_on_narrow(self):
         other = self.register_second_repository()
@@ -350,7 +363,12 @@ class TaskSessionTest(unittest.TestCase):
         os.write(wide[1], b"\x1b[18~")
         self.expect(wide, "Approved scope ID")
         os.write(wide[1], b"from-tui\r")
-        self.expect(wide, "Effective read")
+        self.expect(wide, "Effective read (advisory)")
+        (other / "GUIDANCE.md").write_text("Updated repository guidance\n")
+        self.apply_plan("project", "update", "other", "--guidance", "GUIDANCE.md")
+        self.expect(wide, "GUIDANCE.md")
+        self.apply_plan("project", "revoke", "other", "--harness", "pi")
+        self.expect(wide, "Effective none")
 
         narrow = self.terminal("task", "connect", "grouped", width=46)
         self.expect(narrow, "2 repositories · 0 pending approvals")
@@ -358,3 +376,8 @@ class TaskSessionTest(unittest.TestCase):
         self.expect(narrow, "Task conversation")
         os.write(narrow[1], b"\x1b[B\x1b[B\r")
         self.expect(narrow, "Git root")
+
+        compact = self.terminal("task", "connect", "grouped", width=28)
+        self.expect(compact, "2 repos · 0 pending")
+        os.write(compact[1], b"\x1bOS")
+        self.expect(compact, "Add registered repository")
