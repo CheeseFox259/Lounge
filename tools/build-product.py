@@ -53,6 +53,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/home-tools.ts", "runtime/daemon-main.ts", "runtime/task-daemon.ts", "runtime/task-model.ts",
     "runtime/task-protocol.ts", "runtime/task-repositories.ts", "runtime/task-rpc.ts", "runtime/task-store.ts", "runtime/task-tui.ts",
     "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
+    "runtime/dispatch-pi-history.ts", "runtime/codex/history.ts",
     "runtime/dispatch-sandbox.ts", "runtime/dispatch-service.ts", "runtime/dispatch-store.ts",
     "runtime/terminal-cuckoo.ts", "runtime/assets/cuckoo/char-revision.txt",
     "runtime/assets/cuckoo/cream-square-idle.rgba.gz", "runtime/assets/cuckoo/Char-LICENSE.txt",

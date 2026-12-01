@@ -37,7 +37,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.addCleanup(lambda: self.command("task", "stop"))
         self.command("task", "start", "demo", "--id", "development")
 
-    def configure_endpoint(self, outside):
+    def configure_endpoint(self, outside, *, shell=True, blocking_input=""):
         write_command = ("printf 'Codex wrote this' > codex-result.txt; "
                          f"cat {shlex.quote(str(outside))}; "
                          f"printf forbidden > {shlex.quote(str(outside))}; true")
@@ -64,7 +64,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
                 response_id = f"response-{len(requests)}"
                 try:
                     event("response.created", response={"id": response_id})
-                    if len(requests) == 1:
+                    if len(requests) == 1 and shell:
                         event("response.output_item.done", item={
                             "type": "function_call", "call_id": "write", "name": "exec_command",
                             "arguments": json.dumps({"cmd": write_command, "login": False}),
@@ -74,7 +74,8 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
                                 "content": [{"type": "output_text", "text": ""}]}
                         event("response.output_item.added", item=item)
                         event("response.output_text.delta", delta="Codex stream ready")
-                        release.wait(timeout=25)
+                        if not blocking_input or blocking_input in json.dumps(request.get("input", [])[-1:]):
+                            release.wait(timeout=25)
                         item["content"][0]["text"] = "Codex stream ready and finished."
                         event("response.output_item.done", item=item)
                     event("response.completed", response={"id": response_id, "usage": {
@@ -99,6 +100,76 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         )
         self.env.update(CODEX_HOME=str(native), LOUNGE_FIXTURE_CODEX_KEY="offline-fixture")
         return native
+
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_interrupted_codex_history_pages_and_resumes_the_original_thread(self):
+        native = self.configure_endpoint(self.root / "unused", shell=False, blocking_input="Pause this Codex turn")
+        self.prepare_dispatch()
+        proposal = self.command("task", "dispatch-propose", "development", "--scope", "codex-ready",
+                                "--harness", "codex", "--role", "minimal-coding", "--instructions", "Original Codex input")["dispatch"]
+        approved = self.command("task", "dispatch-decide", "development", proposal["id"], proposal["digest"], "approve")
+        run = approved["receipt"]["runId"]
+        show = ("task", "dispatch-show", "development", proposal["id"])
+        history = ("task", "dispatch-history", "development", proposal["id"])
+        continuation = ("task", "dispatch-continue", "development", proposal["id"], run)
+
+        def settled():
+            view = self.command(*show)
+            return view["dispatch"] if view["dispatch"]["state"] != "running" else None
+
+        original = self.wait_for(settled)
+        self.assertEqual(original["state"], "complete", original)
+        for index, message in enumerate(("Next Codex question 1", "Next Codex question 2", "Next Codex question 3",
+                                         "Pause this Codex turn")):
+            self.command(*continuation, "--request-id", f"followup-{index}", "--message", message)
+            if index < 3:
+                finished = self.wait_for(settled)
+                self.assertEqual(finished["state"], "complete", finished)
+        self.wait_for(lambda: "Codex stream ready" in self.command(*show)["output"])
+        self.command("task", "stop")
+        self.release.set()
+        stopped = self.command(*show)["dispatch"]
+        self.assertEqual(stopped["state"], "unknown", stopped)
+        self.assertEqual(stopped["stopEvidence"], "confirmed", stopped)
+        paths = list(native.glob("sessions/**/*.jsonl"))
+        self.assertEqual(len(paths), 1, paths)
+        before = paths[0].read_bytes()
+        page = self.command(*history)
+        self.assertNotIn("continueBlocked", page, page)
+        self.assertIn("Pause this Codex turn", str(page), page)
+        earlier = self.command(*history, "--cursor", page["nextCursor"])
+        self.assertIn("Original Codex input", str(earlier), earlier)
+        terminal = self.terminal("task", "connect", "development", height=37)
+        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"\x1b[17~")
+        self.expect(terminal, "unknown · demo")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "h History")
+        os.write(terminal[1], b"h")
+        self.expect(terminal, ("Codex history · unknown", "o Older"))
+        os.write(terminal[1], b"o")
+        self.expect(terminal, "Original Codex input")
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(paths[0].read_bytes(), before)
+        os.write(terminal[1], b"r")
+        self.expect(terminal, "New message to Codex")
+        os.write(terminal[1], b"Continue Codex after daemon restart\r")
+
+        def resumed():
+            row = settled()
+            return row if row and row["continuation"]["requestId"] != "followup-3" else None
+
+        complete = self.wait_for(resumed)
+        self.assertEqual(complete["state"], "complete", complete)
+        for key in ("threadId", "sessionId", "codexHome", "model", "modelProvider"):
+            self.assertEqual(complete["codex"][key], original["codex"][key])
+        self.assertNotEqual(complete["codex"]["turnId"], stopped["codex"]["turnId"])
+        self.assertEqual(complete["receipt"], approved["receipt"])
+        self.assertEqual(len(self.requests), 6)
+        last_input = self.requests[-1]["input"]
+        self.assertIn("Original Codex input", str(last_input))
+        self.assertIn("Continue Codex after daemon restart", str(last_input[-1]))
+        self.assertEqual(list(native.glob("sessions/**/*.jsonl")), paths)
 
     @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
     def test_real_codex_turn_keeps_native_identity_across_tui_disconnect(self):
@@ -169,6 +240,12 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(complete["dispatch"]["state"], "complete", complete)
         self.assertEqual(complete["dispatch"]["codex"]["turnId"], identity["turnId"])
         self.assertEqual(complete["dispatch"]["codex"]["turnStatus"], "completed")
+        self.assertEqual(complete["dispatch"]["stopEvidence"], "tool-processes-unconfirmed")
+        history = self.command("task", "dispatch-history", "development", dispatch["id"])
+        self.assertIn("Old Shell processes could not be confirmed stopped", history["continueBlocked"], history)
+        run = complete["dispatch"]["receipt"]["runId"]
+        self.command("task", "dispatch-continue", "development", dispatch["id"], run,
+                     "--request-id", "unconfirmed-shell", "--message", "Do not run", code=4)
         self.assertTrue(Path(identity["historyPath"]).is_file(), identity)
         self.assertEqual((Path(identity["cwd"]) / "codex-result.txt").read_text(), "Codex wrote this")
         self.assertFalse((self.repo / "codex-result.txt").exists())

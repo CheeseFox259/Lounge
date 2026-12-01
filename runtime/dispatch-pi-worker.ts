@@ -7,12 +7,14 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { configuredModel } from "./task-model.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
-import type { Dispatch } from "./dispatch-protocol.ts";
+import { piModelBinding, readPiDispatchSession, verifyPiModel } from "./dispatch-pi-history.ts";
+import type { Dispatch, DispatchContinuation } from "./dispatch-protocol.ts";
 import type { PiWorkerEvent } from "./dispatch-pi.ts";
 
 process.umask(0o077);
 const stop = new AbortController();
 process.on("disconnect", () => stop.abort(new Error("Lounge daemon disconnected")));
+let shellStarted = false;
 
 function send(event: PiWorkerEvent): void {
   if (process.connected) process.send?.(event);
@@ -25,7 +27,7 @@ function headless<Params extends ToolDefinition["parameters"], Details, State>(
   return { ...definition, executionMode: "sequential" };
 }
 
-async function run(dispatch: Dispatch, directory: string): Promise<void> {
+async function run(dispatch: Dispatch, directory: string, continuation?: DispatchContinuation): Promise<void> {
   const worktree = dispatch.target.worktree;
   const sandbox = new WorktreeSandbox(worktree, dispatch.authority.operations.includes("write"), stop.signal);
   const guide = dispatch.target.project.guidance;
@@ -33,6 +35,7 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
   if (guidance && guidance.length > 65_536) throw new Error("Registered project guidance exceeds 64 KiB");
 
   const { model, provider } = configuredModel();
+  const configuration = piModelBinding(model);
   const modelRuntime = await ModelRuntime.create({
     authPath: join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false,
   });
@@ -58,13 +61,30 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
   };
 
   const history = join(directory, "sessions");
-  await mkdir(history, { mode: 0o700 });
-  const sessionManager = SessionManager.create(worktree, history);
+  let sessionManager: SessionManager;
+  if (continuation) {
+    verifyPiModel(dispatch, model);
+    const saved = dispatch.pi!;
+    const { path, context } = await readPiDispatchSession(dispatch, directory);
+    if (context.model && (context.model.provider !== saved.provider || context.model.modelId !== saved.model)) {
+      throw new Error("Pi history recorded a different model than the approved run");
+    }
+    sessionManager = SessionManager.open(path);
+    if (sessionManager.getSessionId() !== saved.sessionId || sessionManager.getCwd() !== worktree) {
+      throw new Error("Pi reopened a different session identity");
+    }
+  } else {
+    await mkdir(history, { mode: 0o700 });
+    sessionManager = SessionManager.create(worktree, history);
+  }
   const customTools = [
     headless(createReadToolDefinition(worktree, { operations: sandbox.read, autoResizeImages: false })),
     headless(createEditToolDefinition(worktree, { operations: sandbox.edit })),
     headless(createWriteToolDefinition(worktree, { operations: sandbox.write })),
-    headless(createBashToolDefinition(worktree, { operations: sandbox.bash, exposeSessionEnvironment: false })),
+    headless(createBashToolDefinition(worktree, { operations: { exec: (...args) => {
+      shellStarted = true;
+      return sandbox.bash.exec(...args);
+    } }, exposeSessionEnvironment: false })),
   ].filter((tool) => dispatch.tools.includes(tool.name));
   const { session } = await createAgentSession({
     cwd: worktree, agentDir: directory, model, modelRuntime, thinkingLevel: "off", settingsManager,
@@ -78,7 +98,7 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
       throw new Error("Pi tool configuration differed from the approved tools");
     }
     const filename = sessionManager.getSessionFile();
-    if (filename) send({ type: "session", path: filename });
+    if (filename) send({ type: "session", binding: { path: filename, sessionId: sessionManager.getSessionId(), ...configuration } });
     session.subscribe((event) => {
       if (event.type === "message_update" && event.assistantMessageEvent.type === "text_delta") {
         send({ type: "output", text: event.assistantMessageEvent.delta });
@@ -86,7 +106,7 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
         send({ type: "output", text: `\n[${event.toolName} ${event.isError ? "failed" : "finished"}]\n` });
       }
     });
-    await session.prompt(dispatch.instructions, { expandPromptTemplates: false });
+    await session.prompt(continuation?.instructions ?? dispatch.instructions, { expandPromptTemplates: false });
     await session.agent.waitForIdle();
     const last = session.agent.state.messages.at(-1);
     if (last?.role !== "assistant" || !["stop", "length"].includes(last.stopReason)) {
@@ -101,12 +121,16 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
   }
 }
 
-process.once("message", async ({ dispatch, directory }: { dispatch: Dispatch; directory: string }) => {
+process.once("message", async ({ dispatch, directory, continuation }:
+  { dispatch: Dispatch; directory: string; continuation?: DispatchContinuation }) => {
+  process.on("message", (message: { type?: string }) => {
+    if (message.type === "stop") stop.abort(new Error("Lounge daemon is stopping"));
+  });
   try {
-    await run(dispatch, directory);
-    send({ type: "done" });
+    await run(dispatch, directory, continuation);
+    send({ type: "done", shellStarted });
   } catch (error) {
-    send({ type: "done", diagnostic: error instanceof Error ? error.message.slice(0, 1000) : "Pi execution failed" });
+    send({ type: "done", shellStarted, diagnostic: error instanceof Error ? error.message.slice(0, 1000) : "Pi execution failed" });
     process.exitCode = 1;
   } finally {
     if (process.connected) process.disconnect();

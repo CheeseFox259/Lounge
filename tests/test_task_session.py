@@ -213,6 +213,90 @@ class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.requests, [])
 
     @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
+    def test_interrupted_pi_history_and_explicit_continuation_keep_original_session(self):
+        self.model_endpoint()
+        commit = self.prepare_dispatch(scope=("read",))
+        propose = ("task", "dispatch-propose", "development", "--scope", "ready", "--role", "minimal-coding")
+        first = self.command(*propose, "--instructions", "Original Pi input")["dispatch"]
+        launch = self.command("task", "dispatch-decide", "development", first["id"], first["digest"], "approve")
+        pending = self.command(*propose, "--instructions", "Still needs separate approval")["dispatch"]
+        show = ("task", "dispatch-show", "development", first["id"])
+        self.wait_for(lambda: "first-portion" in self.command(*show)["output"])
+        self.command("task", "stop")
+        self.release.set()
+        stopped = self.command(*show)["dispatch"]
+        self.assertEqual(stopped["state"], "interrupted", stopped)
+        self.assertEqual(stopped["stopEvidence"], "confirmed")
+        self.assertEqual(stopped["receipt"], launch["receipt"])
+        session = Path(stopped["sessionPath"])
+        before = session.read_bytes()
+        saved = self.command("task", "dispatch-history", "development", first["id"])
+        self.assertNotIn("continueBlocked", saved, saved)
+        self.assertIn("Original Pi input", str(saved))
+        terminal = self.terminal("task", "connect", "development", height=36)
+        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"\x1b[17~")
+        self.expect(terminal, "pending · demo")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "F8 Approve")
+        self.assertEqual(self.command("task", "dispatch-show", "development", pending["id"])["dispatch"]["state"], "pending")
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "Enter Review")
+        os.write(terminal[1], b"\x1b[B")
+        self.expect(terminal, "› interrupted · demo")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "h History")
+        os.write(terminal[1], b"h")
+        self.expect(terminal, ("Pi history · interrupted", "Original Pi input"))
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(session.read_bytes(), before)
+
+        (self.repo / "new-source.txt").write_text("new source commit")
+        subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
+        subprocess.run([*commit, "advance the source checkout"], check=True)
+        os.write(terminal[1], b"r")
+        self.expect(terminal, "New message to Pi")
+        os.write(terminal[1], b"Continue Pi from the original session\r")
+
+        def settled():
+            view = self.command(*show)
+            return view if view["dispatch"].get("continuation") and view["dispatch"]["state"] != "running" else None
+
+        continued = self.wait_for(settled)["dispatch"]
+        self.assertEqual(continued["state"], "complete", continued)
+        self.assertEqual(continued["pi"], stopped["pi"])
+        self.assertEqual(continued["receipt"], stopped["receipt"])
+        self.assertEqual(continued["target"], stopped["target"])
+        self.assertEqual(len(self.requests), 2)
+        users = [part["text"] for item in self.requests[-1]["messages"] if item["role"] == "user"
+                 for part in item["content"] if part["type"] == "text"]
+        self.assertEqual(users, ["Original Pi input", "Continue Pi from the original session"])
+        retry = ("task", "dispatch-continue", "development", first["id"], stopped["receipt"]["runId"],
+                 "--request-id", continued["continuation"]["requestId"])
+        self.assertFalse(self.command(*retry)["accepted"])
+        self.command(*retry, "--message", "different", code=4)
+        self.assertEqual(len(self.requests), 2)
+
+        saved_checkout = Path(first["target"]["worktree"])
+        moved = saved_checkout.with_name("moved")
+        subprocess.run(["git", "-C", self.repo, "worktree", "move", saved_checkout, moved], check=True)
+        view = self.command("task", "dispatch-history", "development", first["id"])
+        self.assertIn("worktree moved", view["continueBlocked"], view)
+        purported_replay = (*retry[:-1], "moved-checkout-attempt", "--message", "Do not run")
+        self.command(*purported_replay, code=4)
+        self.assertEqual(len(self.requests), 2)
+
+        subprocess.run(["git", "-C", self.repo, "worktree", "move", moved, saved_checkout], check=True)
+        revoke = ("project", "revoke", "demo", "--harness", "pi")
+        plan = self.command(*revoke)["plan"]
+        self.command(*revoke, "--apply", plan["digest"])
+        view = self.command("task", "dispatch-history", "development", first["id"])
+        self.assertIn("Original authorization is no longer valid", view["continueBlocked"], view)
+        self.assertIn("Original Pi input", str(view))
+        self.command(*retry[:-1], "revoked-scope-attempt", "--message", "Do not run", code=4)
+        self.assertEqual(len(self.requests), 2)
+
+    @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
     def test_pi_dispatch_tools_work_only_in_independent_worktrees_after_tui_confirmation(self):
         (self.repo / "external.txt").symlink_to(self.root / "outside.txt")
         outside = self.root / "outside.txt"

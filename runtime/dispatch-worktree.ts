@@ -3,7 +3,7 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { TaskError, type Project } from "./task-protocol.ts";
-import type { DispatchTarget } from "./dispatch-protocol.ts";
+import type { DispatchTarget, DispatchWorktreeIdentity } from "./dispatch-protocol.ts";
 
 const exec = promisify(execFile);
 const git = "/usr/bin/git";
@@ -47,6 +47,31 @@ export async function privateRunDirectory(path: string, reuse = false): Promise<
   const info = await lstat(path);
   if (!info.isDirectory() || info.uid !== process.getuid?.() || (info.mode & 0o077) || await realpath(path) !== path) {
     throw new TaskError(4, "The dispatch Local State directory is unsafe");
+  }
+}
+
+export async function verifyDispatchWorktree(target: DispatchTarget): Promise<DispatchWorktreeIdentity> {
+  const { worktree, project } = target;
+  const root = project.gitRoot!;
+  try {
+    const [path, checkout, common, sourceCommon, metadata, registered, gitDirectory, info] = await Promise.all([
+      realpath(worktree),
+      command(worktree, ["rev-parse", "--show-toplevel"]),
+      command(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      command(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      lstat(join(worktree, ".git")),
+      command(root, ["worktree", "list", "--porcelain", "-z"]),
+      command(worktree, ["rev-parse", "--absolute-git-dir"]),
+      lstat(worktree),
+    ]);
+    if (path !== worktree || checkout !== worktree || resolve(common) !== resolve(sourceCommon)
+        || (project.worktree?.commonGitDirectory && resolve(common) !== project.worktree.commonGitDirectory)
+        || !registered.split("\0").includes(`worktree ${worktree}`) || !metadata.isFile() || metadata.nlink !== 1) {
+      throw new Error("Git returned a different registered checkout");
+    }
+    return { gitDirectory, device: info.dev, inode: info.ino };
+  } catch (error) {
+    throw new TaskError(4, `The original dispatch worktree moved or is unavailable. ${gitDiagnostic(error)}`);
   }
 }
 

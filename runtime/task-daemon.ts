@@ -259,13 +259,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     });
   });
 
-  const close = () => {
+  const close = async () => {
     if (closed) return;
     closed = true;
     stopping = true;
-    dispatches.close();
-    store.close();
     server.close();
+    await dispatches.close();
+    store.close();
   };
   return { close };
 }

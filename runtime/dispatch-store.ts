@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { TaskError } from "./task-protocol.ts";
-import type { Dispatch, DispatchEvent, DispatchProposal, DispatchReceipt } from "./dispatch-protocol.ts";
+import type { Dispatch, DispatchContinuationReceipt, DispatchEvent, DispatchProposal, DispatchReceipt } from "./dispatch-protocol.ts";
 
 const OUTPUT_LIMIT = 128 * 1024;
 
@@ -25,6 +25,10 @@ export class DispatchStore {
         state TEXT NOT NULL, record TEXT NOT NULL, output TEXT NOT NULL DEFAULT ''
       ) STRICT;
       CREATE INDEX IF NOT EXISTS task_dispatch_task ON task_dispatch(task_id);
+      CREATE TABLE IF NOT EXISTS dispatch_continuation (
+        dispatch_id TEXT NOT NULL REFERENCES task_dispatch(id), request_id TEXT NOT NULL,
+        message TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY (dispatch_id, request_id)
+      ) STRICT;
     `);
     transaction(() => {
       const rows = db.prepare("SELECT record FROM task_dispatch WHERE state = 'running'").all() as DispatchRow[];
@@ -33,6 +37,33 @@ export class DispatchStore {
         const state = dispatch.harness === "codex" ? "unknown" : "interrupted";
         this.#update({ ...dispatch, state, diagnostic: "Daemon stopped during this run. Inspect its worktree and history." });
       }
+    });
+  }
+
+  continuation(dispatch: Dispatch, requestId: string, message?: string): DispatchContinuationReceipt | undefined {
+    const prior = this.#db.prepare("SELECT message, receipt FROM dispatch_continuation WHERE dispatch_id = ? AND request_id = ?")
+      .get(dispatch.id, requestId) as { message: string; receipt: string } | undefined;
+    if (!prior) return;
+    if (message !== undefined && prior.message !== message) {
+      throw new TaskError(4, "This continuation request ID is already bound to different input");
+    }
+    return JSON.parse(prior.receipt) as DispatchContinuationReceipt;
+  }
+
+  continue(dispatch: Dispatch, requestId: string, message: string): DispatchContinuationReceipt {
+    return this.#transaction(() => {
+      const current = this.show(dispatch.taskId, dispatch.id).dispatch;
+      if (current.state !== dispatch.state || current.continuation?.requestId !== dispatch.continuation?.requestId) {
+        throw new TaskError(4, "Run changed since it was reviewed");
+      }
+      const receipt = { runId: current.receipt!.runId!, requestId, clientMessageId: randomUUID(), at: Date.now() };
+      this.#db.prepare("INSERT INTO dispatch_continuation VALUES (?, ?, ?, ?)")
+        .run(dispatch.id, requestId, message, JSON.stringify(receipt));
+      this.#db.prepare("UPDATE task_dispatch SET output = '' WHERE id = ?").run(dispatch.id);
+      this.#update({ ...current, continuation: receipt, state: "running", diagnostic: undefined, stopEvidence: undefined });
+      this.#append(dispatch.taskId, { type: "dispatch.output", dispatchId: dispatch.id,
+        projectId: dispatch.target.project.id, runId: receipt.runId, text: "", replace: true });
+      return receipt;
     });
   }
 
@@ -79,10 +110,12 @@ export class DispatchStore {
     });
   }
 
-  observe(dispatch: Dispatch, change: Partial<Pick<Dispatch, "sessionPath" | "state" | "diagnostic" | "codex">>): void {
+  observe(dispatch: Dispatch, change: Partial<Pick<Dispatch,
+    "sessionPath" | "state" | "diagnostic" | "codex" | "pi" | "stopEvidence" | "worktreeIdentity">>): void {
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id).dispatch;
-      if (prior.state === "running" && prior.receipt?.runId === dispatch.receipt?.runId) {
+      if (prior.state === "running" && prior.receipt?.runId === dispatch.receipt?.runId
+          && prior.continuation?.requestId === dispatch.continuation?.requestId) {
         this.#update({ ...prior, ...change });
       }
     });
@@ -93,7 +126,8 @@ export class DispatchStore {
     if (!runId || (!text && !replace)) return;
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id);
-      if (prior.dispatch.state !== "running" || prior.dispatch.receipt?.runId !== runId) return;
+      if (prior.dispatch.state !== "running" || prior.dispatch.receipt?.runId !== runId
+          || prior.dispatch.continuation?.requestId !== dispatch.continuation?.requestId) return;
       this.#db.prepare("UPDATE task_dispatch SET output = ? WHERE id = ?")
         .run(((replace ? "" : prior.output) + text).slice(-OUTPUT_LIMIT), dispatch.id);
       this.#append(dispatch.taskId, { type: "dispatch.output", dispatchId: dispatch.id,
