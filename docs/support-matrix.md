@@ -13,6 +13,10 @@
 | Antigravity CLI | 1.5.18 | 沙箱规划，或单独审批原生编辑 | 显式选择另一个有设备授权的 Harness | PDF 使用原生文件读取。DOCX 和 XLSX 用授权的原生编辑或检查路线 |
 | Antigravity Desktop | 2.35.2 | 受管环境检查后进入原生 Project | 用独立 CLI 路线 | 显式取得 PDF 后，按批准路径在原生 Project 读取。候选的真实桌面任务仍待验证 |
 
+## 安装包跨仓库协作
+
+首版受管协作已在 Apple Silicon 的实际 macOS 安装包中验收。源码库中的 `docs/v1.0-installed-collaboration-evidence.md` 记录 Pi 与 Codex、两仓交付、安装恢复和两种 Cuckoo 入口的实测版本与证据。
+
 ## 参考 Preset
 
 运行 `lounge preset show ID` 查看当前定义、精确修订、任务所需输入和完成条件。
