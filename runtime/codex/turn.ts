@@ -23,12 +23,13 @@ export async function runCodexTurn(
   const settlement = Promise.withResolvers<TurnResult>();
   const early: BufferedEvent[] = [];
   const items = new Map<string, string>();
+  const commands = new Map<string, "pending" | "declined" | "executed">();
   let earlyBytes = 0;
   let lostEarlyEvents = false;
   let output = "";
   let turnId: string | undefined;
   let settled = false;
-  let commandObserved = false;
+  let uncertainCommand = false;
 
   function finish(result: TurnResult): void {
     if (settled) return;
@@ -45,18 +46,34 @@ export async function runCodexTurn(
     if (method === "turn/completed" && terminal(turn?.status)) {
       if (Array.isArray(turn.items)) for (const item of turn.items) reduce("item/completed", { turnId, item });
       observe({ type: "turn", turnId: turnId!, status: turn.status });
-      finish({ state: turn.status, toolProcessesUnconfirmed: commandObserved,
+      finish({ state: turn.status, toolProcessesUnconfirmed: uncertainCommand
+        || [...commands.values()].some((status) => status !== "declined"),
         ...(turn.status === "failed" ? { diagnostic: "Codex reported a failed turn" } : {}) });
     } else if (method === "item/agentMessage/delta" && typeof params.itemId === "string" && typeof params.delta === "string") {
       items.set(params.itemId, ((items.get(params.itemId) ?? "") + params.delta).slice(-MAX_OUTPUT));
       publish();
     } else if (method === "item/completed" || method === "item/started") {
       const item = record(params.item);
-      if (item?.type === "commandExecution") commandObserved = true;
+      if (item?.type === "commandExecution") {
+        if (typeof item.id !== "string" || !item.id) uncertainCommand = true;
+        else if (commands.get(item.id) !== "executed") {
+          // Approval creates a command item before execution. A declined item
+          // clears that candidate only if we never saw a process or output.
+          if (typeof item.processId === "string" || typeof item.exitCode === "number"
+              || (typeof item.aggregatedOutput === "string" && item.aggregatedOutput.length > 0)
+              || (method === "item/completed" && item.status !== "declined")) {
+            commands.set(item.id, "executed");
+          } else if (method === "item/completed") commands.set(item.id, "declined");
+          else if (!commands.has(item.id)) commands.set(item.id, "pending");
+        }
+      }
       if (method === "item/completed" && item?.type === "agentMessage" && typeof item.id === "string" && typeof item.text === "string") {
         items.set(item.id, item.text.slice(-MAX_OUTPUT));
         publish();
       }
+    } else if (method.startsWith("item/commandExecution/")) {
+      if (typeof params.itemId === "string" && params.itemId) commands.set(params.itemId, "executed");
+      else uncertainCommand = true;
     }
   }
 
@@ -70,9 +87,9 @@ export async function runCodexTurn(
 
   const unsubscribe = transport.subscribeNotifications((method, value) => {
     const params = record(value);
-    if (!params || params.threadId !== threadId || ![
+    if (!params || params.threadId !== threadId || (![
       "turn/started", "turn/completed", "item/agentMessage/delta", "item/started", "item/completed",
-    ].includes(method)) return;
+    ].includes(method) && !method.startsWith("item/commandExecution/"))) return;
     if (turnId) return reduce(method, params);
     if (lostEarlyEvents) return;
     earlyBytes += Buffer.byteLength(JSON.stringify(params));
@@ -100,10 +117,6 @@ export async function runCodexTurn(
       if (lostEarlyEvents) {
         finish({ state: "unknown", diagnostic: "Codex sent too many events before acknowledging the turn" });
         return;
-      }
-      for (const event of early) {
-        if ((event.method === "item/started" || event.method === "item/completed")
-            && record(event.params.item)?.type === "commandExecution") commandObserved = true;
       }
       for (const event of early) reduce(event.method, event.params);
       if (terminal(turn.status)) reduce("turn/completed", { turn });

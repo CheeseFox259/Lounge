@@ -1,16 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
+import { realpath } from "node:fs/promises";
 import { createServer } from "node:net";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
+import { codexNativeState, listCodexSessions, readCodexSession } from "./codex/manual-sessions.ts";
 import { CodexNativeRequests } from "./codex/native-requests.ts";
-import { createCodexDispatch } from "./dispatch-codex.ts";
+import { codexBootIdentity, createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
 import type { DispatchAuthority, HandoffSummary } from "./dispatch-protocol.ts";
 import { IntegrationService } from "./integration-service.ts";
+import { DeliveryService } from "./delivery-service.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
 import { orchestrationTools } from "./orchestration-tools.ts";
+import type { WorkResult } from "./orchestration-protocol.ts";
 import { CodemodeTaskToolExecutor } from "./task-tool-executor.ts";
 import { taskToolModelTools } from "./task-tool-model.ts";
 import { isTaskToolMethod, TaskToolService } from "./task-tool-service.ts";
@@ -22,6 +26,7 @@ import { TaskStore } from "./task-store.ts";
 
 const MAX_TEXT_BYTES = 65_536;
 const MAX_REQUEST_BYTES = 6 * MAX_TEXT_BYTES + 4096;
+const STOP_REASONS = new Set(["turnEnded", "failure", "approval", "question", "rateLimit", "contextExhausted", "unclassified"]);
 
 type HomeApprovalRecord = { digest: string; state: string; plan: { scope: string } };
 type HomeResult = {
@@ -44,11 +49,13 @@ export type DaemonOptions = {
 };
 
 export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop, desktop, onNotice }: DaemonOptions) {
+  const codexBoot = await codexBootIdentity();
   let store: TaskStore;
   let dispatches: DispatchService;
   let orchestration: Orchestration;
   let nativeRequests: CodexNativeRequests;
   let integration: IntegrationService;
+  let delivery: DeliveryService;
   let taskTools: TaskToolService;
   let stopping = false;
   let closed = false;
@@ -62,6 +69,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   ]);
   const showRepository = (membership: ReturnType<TaskStore["repository"]>) =>
     repositoryView(membership, readProject, readScope);
+  const readRegisteredRepository = async (id: string, project: string) => {
+    const repository = await showRepository(store.repository(id, project));
+    if (repository.state !== "registered") {
+      throw new TaskError(4, repository.diagnostic ?? "Registered repository changed");
+    }
+    return repository.project;
+  };
 
   const readAuthority = async (scope: string, role: string, project: string, harness: string, task: string) => {
     const authority = await homeQuery("authority", ["task", "dispatch-authority", "--", scope, role, project, harness]);
@@ -99,6 +113,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     if (typeof request.method === "string" && request.method.startsWith("integration.")) {
       return integration.request(request.method, params);
     }
+    if (typeof request.method === "string" && request.method.startsWith("delivery.")) {
+      return delivery.request(request.method, params);
+    }
     if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
       return dispatches.request(request.method, params);
     }
@@ -120,6 +137,24 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       }
       case "list": return { tasks: store.list() };
       case "notices": return { notices: store.notices() };
+      case "cuckoo.observe": return { accepted: await observeCodexStop(params) };
+      case "codex.sessions":
+      case "codex.history":
+      case "codex.attach": {
+        const id = taskId(params.id);
+        const repositories = await Promise.all(store.repositories(id).map(showRepository));
+        const roots = repositories.flatMap(({ project, state }) => state === "registered" ? [project.path] : []);
+        const runs = store.dispatches.list(id);
+        const nativeState = await realpath(codexNativeState()).catch(() => undefined);
+        const isManaged = (thread: string) => nativeState !== undefined && store.dispatches.ownsCodexThread(nativeState, thread);
+        if (request.method === "codex.sessions") return listCodexSessions(roots, runs, isManaged);
+        if (typeof params.thread === "string" && !runs.some(({ codex }) => codex?.threadId === params.thread)
+            && isManaged(params.thread)) {
+          throw new TaskError(4, "This Codex session belongs to another Lounge task");
+        }
+        const result = await readCodexSession(roots, runs, params.thread, request.method === "codex.attach");
+        return request.method === "codex.attach" ? { session: result.session } : result;
+      }
       case "repositories": {
         const id = taskId(params.id);
         const memberships = store.repositories(id);
@@ -136,18 +171,14 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           if (state === "pending") pendingDispatches++;
         }
         return {
-          repositories: repositories.map((repository) => {
+          repositories: await Promise.all(repositories.map(async (repository) => {
             const projectId = repository.project.id;
-            const target = store.integration.target(id, projectId);
-            const receipts = target ? store.integration.receipts(id, projectId, 5).map(({
-              sequence, state, source, candidateCommit, candidateWorktree, diagnostic, sourceChecks, candidateChecks,
-            }) => ({ sequence, state, source, candidateCommit, candidateWorktree, diagnostic,
-              sourceCheckExits: sourceChecks?.map(({ exitCode }) => exitCode),
-              candidateCheckExits: candidateChecks?.map(({ exitCode }) => exitCode),
-            })) : [];
+            const [integrationOverview, deliveryOverview] = await Promise.all([
+              integration.overview(id, projectId), delivery.overview(id, projectId),
+            ]);
             return { ...repository, dispatches: dispatchesByProject.get(projectId) ?? [],
-              ...(target && { integration: { ref: target.ref, receipts } }) };
-          }),
+              integration: integrationOverview, delivery: deliveryOverview };
+          })),
           pendingApprovals: pendingApprovals + pendingDispatches + nativeRequests.pending(id),
         };
       }
@@ -201,6 +232,51 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     }
   }
 
+  async function observeCodexStop(params: Record<string, unknown>): Promise<boolean> {
+    if (!desktop || stopping) return false;
+    const thread = taskId(params.thread);
+    const { at, cwd, journal, reason } = params;
+    if (typeof at !== "number" || !Number.isSafeInteger(at) || at <= 0
+        || typeof cwd !== "string" || !isAbsolute(cwd) || typeof journal !== "string" || !isAbsolute(journal)
+        || typeof reason !== "string" || !STOP_REASONS.has(reason)) return false;
+    const nativeState = await realpath(codexNativeState()).catch(() => undefined);
+    if (!nativeState || stopping) return false;
+    if (store.dispatches.ownsCodexThread(nativeState, thread)) return false;
+    for (const task of store.list()) {
+      const registration = store.repositories(task.id).find(({ project }) => project.path === cwd);
+      if (!registration) continue;
+      const { project, state } = await showRepository(registration);
+      if (stopping || store.dispatches.ownsCodexThread(nativeState, thread)) return false;
+      if (state !== "registered") continue;
+      const observation = await readCodexSession([project.path], [], thread, false, false).catch(() => undefined);
+      if (stopping || store.dispatches.ownsCodexThread(nativeState, thread)) return false;
+      if (observation?.session.state !== "observed" || !observation.session.openCommand
+          || observation.session.journal !== journal) return false;
+      const notice: CuckooNotice = {
+        id: `codex:${thread}:${at}:${reason}`, at, reason: reason as CuckooNotice["reason"],
+        locator: { taskId: task.id, repositoryId: project.id, sessionId: thread, codexThreadId: thread },
+        label: `${project.name} · Codex · ${observation.session.label}`, projectPath: cwd,
+      };
+      if (!store.recordNotice(notice)) return false;
+      presentNotice(notice);
+      return true;
+    }
+    return false;
+  }
+
+  function settledDispatch(result: WorkResult): void {
+    const binding = result.source.codex;
+    if (!binding || !binding.turnId || stopping) return;
+    const notice: CuckooNotice = {
+      id: `codex:${result.runId}:${binding.turnId}`, at: result.at,
+      reason: result.outcome === "complete" ? "turnEnded" : "failure",
+      locator: { taskId: result.taskId, repositoryId: result.projectId, sessionId: binding.threadId,
+        dispatchId: result.dispatchId, runId: result.runId, codexThreadId: binding.threadId },
+      label: `${result.projectId} · Codex · ${result.dispatchId}`, projectPath: binding.cwd,
+    };
+    if (store.recordNotice(notice)) presentNotice(notice);
+  }
+
   async function runReply(id: string, messageId: string, assistantId: string, text: string) {
     const snapshot = store.snapshot(id);
     let answer: string;
@@ -231,6 +307,10 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       projectPath: project.path,
     };
     store.settle(id, event, notice);
+    presentNotice(notice);
+  }
+
+  function presentNotice(notice: CuckooNotice): void {
     try {
       onNotice?.(notice);
     } catch (error) {
@@ -278,9 +358,12 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       try {
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
+        if (codexBoot) store.dispatches.confirmRebootedCodex(codexBoot);
         nativeRequests = new CodexNativeRequests(store);
         dispatches = new DispatchService({
-          state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect)]]),
+          state, store: store.dispatches,
+          adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect, codexBoot)]]),
+          onResult: settledDispatch,
           validateHandoff: (path) => homeQuery("summary", ["task", "handoff-summary", "--", path]),
           repository: (id, project) => {
             const task = store.get(id);
@@ -291,14 +374,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           resultRecorded: (id, project) => integration.wake(id, project),
         });
         integration = new IntegrationService({
-          state, store,
-          readRepository: async (id, project) => {
-            const repository = await showRepository(store.repository(id, project));
-            if (repository.state !== "registered") {
-              throw new TaskError(4, repository.diagnostic ?? "Registered integration repository changed");
-            }
-            return repository.project;
-          },
+          state, store, dispatches, readRepository: readRegisteredRepository,
           checkAuthority: async (dispatch) => {
             const { authority, role, target, harness, taskId } = dispatch;
             const current = await readAuthority(authority.scope, role, target.project.id, harness, taskId);
@@ -308,6 +384,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
             }
           },
         });
+        delivery = new DeliveryService({ state, store, readRepository: readRegisteredRepository });
         orchestration = new Orchestration({
           store, dispatches,
           repositories: (id) => Promise.all(store.repositories(id).map(showRepository)),
@@ -329,7 +406,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     nativeRequests.close();
     server.close();
     await taskTools.close();
-    await Promise.all([dispatches.close(), integration.close()]);
+    await Promise.all([dispatches.close(), integration.close(), delivery.close()]);
     store.close();
   };
   return { close };

@@ -6,15 +6,17 @@ import {
   truncateToWidth, wrapTextWithAnsi, type Component,
 } from "@earendil-works/pi-tui";
 import type { ResultDelivery, WorkResult } from "./orchestration-protocol.ts";
+import type { CodexSession, CodexSessionRequests } from "./codex/manual-sessions.ts";
 import { DispatchPanel } from "./dispatch-panel.ts";
 import type { Dispatch } from "./dispatch-protocol.ts";
 import { readGitHead } from "./dispatch-worktree.ts";
 import { loungeSessionLocator, updateMessages, type SessionLocator, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
+import { TaskToolPanel } from "./task-tool-panel.ts";
 import { TerminalCuckoo } from "./terminal-cuckoo.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
-type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch";
+type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch" | "codex" | "tools";
 const WIDE_TERMINAL = 80;
 const REPOSITORY_REFRESH_MS = 3_000;
 
@@ -91,11 +93,18 @@ class TaskTerminal implements Component {
   #repositoryPicker: Project[] = [];
   #pickerOrigin: Page = "conversation";
   #editingScope = false;
+  #repairAttempt?: { sequence: number; requestId: string };
+  #deliveryAttempt?: { key: string; requestId: string };
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
   #dispatch?: DispatchPanel;
+  #toolPanel?: TaskToolPanel;
   #dispatchOrigin: "conversation" | "project" = "conversation";
+  #codexOrigin: "conversation" | "project" = "conversation";
+  #codexSessions: CodexSession[] = [];
+  #codexSelection = 0;
+  #codexHistory?: CodexSessionRequests["codex.history"]["result"];
   #timer?: ReturnType<typeof setInterval>;
   #cuckooAnimation?: ReturnType<typeof setInterval>;
   #noticesTimer?: ReturnType<typeof setInterval>;
@@ -184,7 +193,10 @@ class TaskTerminal implements Component {
   }
 
   async run(id: string, project: string): Promise<void> {
-    if (id) await this.#open(id);
+    const requestedVisit = process.env.LOUNGE_CUCKOO_LOCATOR;
+    const locator = requestedVisit ? JSON.parse(requestedVisit) as SessionLocator : undefined;
+    if (locator && locator.taskId !== id) throw new Error("Cuckoo reminder does not match the requested task");
+    if (id) await this.#open(id, locator);
     else if (project) await this.#start(project);
     else await this.#loadCatalog();
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.once(signal, () => this.#exit());
@@ -196,7 +208,7 @@ class TaskTerminal implements Component {
     const acknowledgment = process.env.LOUNGE_CUCKOO_VISIT;
     if (acknowledgment && this.#task) {
       try {
-        writeFileSync(acknowledgment, JSON.stringify(loungeSessionLocator(this.#task)), { flag: "wx", mode: 0o600 });
+        writeFileSync(acknowledgment, JSON.stringify(locator ?? loungeSessionLocator(this.#task)), { flag: "wx", mode: 0o600 });
       } catch (error) {
         this.#notice = `Unable to confirm Cuckoo visit: ${error instanceof Error ? error.message : "unknown error"}`;
         this.#render();
@@ -234,14 +246,29 @@ class TaskTerminal implements Component {
     const { task, messages, lastSeq, homePlans = [], results = [], resultDeliveries = [] } =
       await call(this.#socket, "show", { id });
     const destination = loungeSessionLocator(task);
-    if (expected && (destination.taskId !== expected.taskId || destination.repositoryId !== expected.repositoryId ||
-                     destination.sessionId !== expected.sessionId)) {
+    if (expected && (destination.taskId !== expected.taskId || (!expected.codexThreadId &&
+        (destination.repositoryId !== expected.repositoryId || destination.sessionId !== expected.sessionId)))) {
       throw new Error("The Cuckoo reminder no longer matches this task session");
+    }
+    const codex = expected?.codexThreadId
+      ? await call(this.#socket, "codex.history", { id, thread: expected.codexThreadId }) : undefined;
+    if (codex && expected && (codex.session.threadId !== expected.sessionId ||
+        codex.session.dispatchId !== expected.dispatchId || codex.session.runId !== expected.runId)) {
+      throw new Error("The Cuckoo reminder no longer matches this Codex session");
+    }
+    const view = codex && expected ? await call(this.#socket, "repositories", { id }) : undefined;
+    if (codex && expected) {
+      const repository = view?.repositories.find((item) => item.project.id === expected.repositoryId);
+      if (!repository || (codex.session.dispatchId ? codex.session.repositoryId !== repository.project.id
+          : codex.session.state !== "observed" || repository.state !== "registered" || codex.session.cwd !== repository.project.path)) {
+        throw new Error("The Cuckoo reminder no longer matches this repository");
+      }
     }
     this.#saveReading();
     this.#task = task;
     this.#agent = undefined;
     this.#dispatch = undefined;
+    this.#toolPanel = undefined;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
     this.#homePlans = homePlans;
@@ -254,8 +281,24 @@ class TaskTerminal implements Component {
     this.#groupSelection = "lounge";
     this.#activeRepository = undefined;
     this.#selectComposer(task);
-    await Promise.all([this.#readRepositories(task), this.#readRecipientHead()]);
+    if (view) {
+      this.#repositories = view.repositories;
+      this.#pendingApprovals = view.pendingApprovals;
+      this.#lastRepositoryRead = Date.now();
+    }
+    await Promise.all([view ? undefined : this.#readRepositories(task), this.#readRecipientHead()]);
     this.#restoreReading();
+    if (codex && expected) {
+      if (codex.session.dispatchId) await this.#openManagedCodex(codex.session);
+      else {
+        this.#codexOrigin = "conversation";
+        this.#codexSessions = [codex.session];
+        this.#codexSelection = 0;
+        this.#codexHistory = codex;
+        this.#page = "codex";
+        this.#scroll.scrollTo(0, { disableFollow: true });
+      }
+    }
   }
 
   async #readRepositories(task = this.#task): Promise<void> {
@@ -447,7 +490,7 @@ class TaskTerminal implements Component {
       if (this.#connectionError || events.some((event) =>
         event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated" ||
         event.type === "codex.request.updated" || event.type === "dispatch.handoff" ||
-        event.type === "integration.updated")) {
+        event.type === "integration.updated" || event.type === "delivery.updated")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
@@ -458,6 +501,7 @@ class TaskTerminal implements Component {
         await this.#readRecipientHead();
         this.#render();
       }
+      if (this.#page === "tools") await this.#toolPanel?.refresh();
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
         if (this.#page === "dispatch") await this.#dispatch?.refresh();
@@ -590,6 +634,34 @@ class TaskTerminal implements Component {
     void this.#refreshRepositoryView();
   }
 
+  async #repairConflict(): Promise<void> {
+    const task = this.#task;
+    const repository = this.#selectedRepository();
+    const conflict = repository?.integration?.receipts[0];
+    if (!task || !repository || conflict?.state !== "conflict") return;
+    if (this.#repairAttempt?.sequence !== conflict.sequence) {
+      this.#repairAttempt = { sequence: conflict.sequence, requestId: randomUUID() };
+    }
+    await call(this.#socket, "integration.repair", { id: task.id, project: repository.project.id, ...this.#repairAttempt });
+    this.#repairAttempt = undefined;
+    await this.#poll();
+  }
+
+  async #deliverRepository(): Promise<void> {
+    const task = this.#task;
+    const repository = this.#selectedRepository();
+    const delivery = repository?.delivery;
+    const target = delivery?.target;
+    if (!task || !repository || !target || ["checking", "advancing"].includes(delivery.state)) return;
+    const key = `${task.id}/${target.id}`;
+    if (this.#deliveryAttempt?.key !== key) this.#deliveryAttempt = { key, requestId: randomUUID() };
+    await call(this.#socket, "delivery.submit", {
+      id: task.id, project: repository.project.id, requestId: this.#deliveryAttempt.requestId, authorizationId: target.id,
+    });
+    this.#deliveryAttempt = undefined;
+    await this.#poll();
+  }
+
   #handleCatalogInput(data: string): void {
     const choosingRepository = this.#page === "repository-picker";
     const entries = choosingRepository ? this.#repositoryPicker : this.#catalog;
@@ -627,14 +699,89 @@ class TaskTerminal implements Component {
     this.#scroll.scrollTo(0, { disableFollow: true });
   }
 
+  async #openManagedCodex(session: CodexSession): Promise<void> {
+    const { dispatchId, repositoryId, runId } = session;
+    if (!dispatchId || !runId || !this.#repositories.some(({ project }) => project.id === repositoryId)) {
+      throw new Error("The selected Codex session no longer has a matching managed run");
+    }
+    await this.#openConversation({ key: dispatchId, label: session.label, repositoryId, agent: { dispatchId, runId } });
+  }
+
+  async #openCodexSessions(): Promise<void> {
+    if (!this.#task || (this.#page !== "conversation" && this.#page !== "project")) return;
+    this.#saveReading();
+    this.#codexOrigin = this.#page;
+    this.#navigating = false;
+    const { sessions } = await call(this.#socket, "codex.sessions", { id: this.#task.id });
+    this.#codexSessions = sessions;
+    this.#codexSelection = 0;
+    this.#codexHistory = undefined;
+    this.#page = "codex";
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
+  #handleCodexInput(data: string): void {
+    const task = this.#task;
+    if (!task || this.#opening) return;
+    if (matchesKey(data, "escape")) {
+      if (this.#codexHistory) {
+        this.#codexHistory = undefined;
+        this.#scroll.scrollTo(0, { disableFollow: true });
+        revealSelection(this.#scroll, this.#codexSelection);
+      } else {
+        this.#page = this.#codexOrigin;
+        if (this.#page === "conversation") this.#restoreReading();
+        else this.#scroll.scrollTo(0, { disableFollow: true });
+      }
+      return;
+    }
+    if (this.#codexHistory) {
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      return;
+    }
+    if (matchesKey(data, "up") || matchesKey(data, "down")) {
+      const change = matchesKey(data, "up") ? -1 : 1;
+      this.#codexSelection = Math.max(0, Math.min(this.#codexSessions.length - 1, this.#codexSelection + change));
+      revealSelection(this.#scroll, this.#codexSelection);
+    } else if (matchesKey(data, "enter")) {
+      const session = this.#codexSessions[this.#codexSelection];
+      if (session) void this.#navigate(async () => {
+        if (session.dispatchId) await this.#openManagedCodex(session);
+        else {
+          this.#codexHistory = await call(this.#socket, "codex.history", { id: task.id, thread: session.threadId });
+          this.#scroll.scrollTo(0, { disableFollow: true });
+        }
+      });
+    } else if (data === "r") {
+      void this.#navigate(async () => {
+        const { sessions } = await call(this.#socket, "codex.sessions", { id: task.id });
+        const selected = this.#codexSessions[this.#codexSelection]?.threadId;
+        this.#codexSessions = sessions;
+        this.#codexSelection = Math.max(0, sessions.findIndex(({ threadId }) => threadId === selected));
+        revealSelection(this.#scroll, this.#codexSelection);
+      });
+    }
+  }
+
+  async #openToolRuns(): Promise<void> {
+    const task = this.#task;
+    if (!task) return;
+    const panel = new TaskToolPanel(this.#socket, task.id, () => {
+      if (this.#toolPanel === panel && this.#page === "tools") this.#render();
+    });
+    await panel.refresh();
+    this.#saveReading();
+    this.#toolPanel = panel;
+    this.#page = "tools";
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && !this.#cuckooView && data === "q")) return this.#exit();
-    if (this.#cuckooView || this.#canOpenCuckoo()) {
-      if (matchesKey(data, "f8")) return this.#toggleCuckoo();
-      if (this.#returnPosition && (matchesKey(data, "f9") || matchesKey(data, "ctrl+b"))) {
-        return this.#returnFromCuckoo();
-      }
-    }
+    if (this.#returnPosition && (this.#cuckooView || this.#canOpenCuckoo() || this.#page === "codex" || this.#page === "tools")
+        && (matchesKey(data, "f9") || matchesKey(data, "ctrl+b"))) return this.#returnFromCuckoo();
+    if ((this.#cuckooView || this.#canOpenCuckoo()) && matchesKey(data, "f8")) return this.#toggleCuckoo();
     if (this.#cuckooView) {
       if (matchesKey(data, "escape")) return this.#toggleCuckoo();
       if (matchesKey(data, "enter")) return this.#visitCuckoo();
@@ -643,7 +790,15 @@ class TaskTerminal implements Component {
       this.#render();
       return;
     }
-    if (this.#page === "dispatch" && this.#dispatch) {
+    if (this.#page === "codex") this.#handleCodexInput(data);
+    else if (this.#page === "tools" && this.#toolPanel) {
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      else if (!this.#toolPanel.handleInput(data)) {
+        this.#page = "conversation";
+        this.#restoreReading();
+      } else if (matchesKey(data, "up") || matchesKey(data, "down")) this.#scroll.scrollTo(0, { disableFollow: true });
+    } else if (this.#page === "dispatch" && this.#dispatch) {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       else if (matchesKey(data, "end") && !this.#dispatch.editing) this.#scroll.scrollToEnd();
@@ -656,6 +811,7 @@ class TaskTerminal implements Component {
       if (matchesKey(data, "escape")) this.#editingScope = false;
       else this.#scopeInput.handleInput(data);
     } else if (matchesKey(data, "f3")) return this.#openHome();
+    else if (matchesKey(data, "f10")) void this.#navigate(() => this.#openCodexSessions());
     else if (matchesKey(data, "f5") && this.#page === "conversation" && !this.#agent) {
       const plan = this.#homePlans.at(-1);
       if (plan) this.#openHome(plan.digest);
@@ -665,6 +821,8 @@ class TaskTerminal implements Component {
       this.#navigating = true;
       const index = this.#groupEntries().findIndex(({ key }) => key === this.#groupSelection);
       if (index >= 0) revealSelection(this.#repositoryNavigation, index + 1);
+    } else if (matchesKey(data, "f11") && this.#page === "conversation" && !this.#agent) {
+      void this.#navigate(() => this.#openToolRuns());
     } else if (matchesKey(data, "f6") && this.#hasGroups()) void this.#navigate(() => this.#openDispatch());
     else if (matchesKey(data, "f4") && this.#hasGroups()) void this.#navigate(() => this.#pickRepository());
     else if (matchesKey(data, "escape")) {
@@ -688,18 +846,23 @@ class TaskTerminal implements Component {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       if (data === "r") void this.#refreshRepositoryView();
+      if (data === "p") void this.#navigate(() => this.#repairConflict());
+      if (data === "d") void this.#navigate(() => this.#deliverRepository());
     }
     this.#render();
   }
 
   #renderBody(width: number): readonly string[] {
-    const labels = this.#page === "catalog" ? this.#catalog.map((entry) => "task" in entry
+    const labels = this.#page === "codex" && !this.#codexHistory ? this.#codexSessions.map(
+      ({ state, label }) => `${state} · ${label.replaceAll("\n", " ")}`)
+      : this.#page === "catalog" ? this.#catalog.map((entry) => "task" in entry
       ? `Resume ${entry.task.project.id} · ${entry.task.id}`
       : `Start · ${entry.project.name} (${entry.project.id})`)
       : this.#page === "repository-picker" ? this.#repositoryPicker.map((project) => `${project.name} (${project.id})`)
       : [];
     if (!labels.length) return this.#body.render(width);
-    return labels.map((label, index) => truncateToWidth(display(`${index === this.#selection ? "›" : " "} ${label}`), width));
+    const selection = this.#page === "codex" ? this.#codexSelection : this.#selection;
+    return labels.map((label, index) => truncateToWidth(display(`${index === selection ? "›" : " "} ${label}`), width));
   }
 
   #groupEntries(): GroupEntry[] {
@@ -740,6 +903,7 @@ class TaskTerminal implements Component {
       const count = this.#cuckoo.count;
       return [truncateToWidth(`Cuckoo · ${count} ${count === 1 ? "reminder" : "reminders"}`, width)];
     }
+    if (this.#page === "codex") return [truncateToWidth("Codex sessions", width)];
     if (!this.#task || this.#page === "catalog") {
       return [truncateToWidth("Agent Lounge · Tasks and registered projects", width)];
     }
@@ -748,6 +912,10 @@ class TaskTerminal implements Component {
     const compactCounts = `${this.#repositories.length} repos · ${this.#pendingApprovals} pending`;
     const combined = `${counts} · ${task}`;
     const lines = combined.length <= width ? [combined] : [counts.length <= width ? counts : compactCounts, task];
+    if (this.#repositories.some(({ delivery }) => delivery?.target || delivery?.receipt)) {
+      const delivered = this.#repositories.filter(({ delivery }) => delivery?.state === "delivered").length;
+      lines.push(`Delivery ${delivered}/${this.#repositories.length}`);
+    }
     if (this.#page === "repository-picker") lines.push("Add registered repository");
     return lines.map((line) => truncateToWidth(display(line), width));
   }
@@ -755,15 +923,27 @@ class TaskTerminal implements Component {
   #render(): void {
     let body: string;
     let help: string;
+    const width = Math.max(1, (process.stdout.columns || 80) - 2);
     if (this.#cuckooView) {
       body = "";
       help = this.#cuckooError || (this.#cuckoo.count ? "Enter Open · ↑/↓ · Esc" : "Esc Close");
     } else if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
+    } else if (this.#page === "tools" && this.#toolPanel) {
+      body = this.#toolPanel.body();
+      help = this.#toolPanel.help();
     } else if (this.#page === "dispatch" && this.#dispatch) {
       body = this.#dispatch.body();
       help = this.#dispatch.help();
+    } else if (this.#page === "codex") {
+      const detail = this.#codexHistory;
+      body = detail ? [
+        `Read-only history · ${detail.session.state}`, detail.session.cwd, detail.session.diagnostic,
+        detail.session.openCommand?.join(" "), detail.diagnostic, "",
+        ...detail.history.map(({ role, text }) => `${role === "user" ? "You" : "Codex"}\n${text}\n`),
+      ].filter((line) => line !== undefined).join("\n") : "No Codex sessions for this task's repositories.";
+      help = detail ? "PgUp/PgDn Scroll · Esc Sessions" : "↑/↓ Choose · Enter Open · R Refresh · Esc Task";
     } else if (this.#page === "repository-picker") {
       body = "All registered repositories are already part of this task.";
       help = "↑/↓ Choose · Enter Add repository · Esc Return";
@@ -779,34 +959,49 @@ class TaskTerminal implements Component {
       const dispatches = repository?.dispatches?.map(({ harness, state, runId, id, worktree }) =>
         `${harness} · ${state} · ${runId ?? id}\nWorktree  ${worktree}`).join("\n\n");
       const integration = repository?.integration;
+      const delivery = repository?.delivery;
       const integrated = integration?.receipts.map(({ sequence, state, source, candidateCommit, candidateWorktree,
-        diagnostic, sourceCheckExits, candidateCheckExits }) => [
+        previousCommit, observedCommit, conflictPaths, repairOf, diagnostic, sourceCheckExits, candidateCheckExits }, index) => [
         `Integration #${sequence} · ${state}`,
+        repairOf !== undefined && `Repairs Integration #${repairOf}`,
         sourceCheckExits && `Source checks  ${sourceCheckExits.map((code) => code ?? "error").join(", ")}`,
         candidateCheckExits && `Candidate checks  ${candidateCheckExits.map((code) => code ?? "error").join(", ")}`,
+        state === "conflict" && `Conflicting target  ${previousCommit ?? "Configured base"}`,
+        conflictPaths?.length && `Conflict paths  ${conflictPaths.join(", ")}`,
         diagnostic,
-        ["blocked", "check-failed", "conflict", "target-moved", "interrupted"].includes(state) &&
-          "Review the saved receipt with lounge task integration-list.",
         `Source  ${source.commit} · Run ${source.runId}`,
+        observedCommit && state !== "integrated" && `Observed target  ${observedCommit}`,
         `Source worktree  ${source.worktree}`,
+        state === "conflict" && (index === 0
+          ? "Prepare the recorded Git merge in the source worktree, then press p to ask the original Agent to repair it."
+          : `Request repair of this conflict with lounge task integration-repair --sequence ${sequence}.`),
         candidateCommit && `Candidate  ${candidateCommit}`,
         candidateWorktree && `Candidate worktree  ${candidateWorktree}`,
       ].filter(Boolean).join("\n"));
       body = project ? [
         `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
+        delivery?.target || delivery?.receipt || integration ? `Delivery  ${delivery?.state ?? "unauthorized"}${
+          delivery?.target ? ` · ${delivery.target.ref.slice("refs/heads/".length)}` : ""}` : undefined,
+        delivery?.diagnostic ?? (delivery?.receipt?.state === delivery?.state ? delivery?.receipt?.diagnostic : undefined),
+        delivery?.target && delivery.receipt && `Delivery receipt  ${delivery.receipt.requestId}`,
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
         `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
-        integration && `\nIntegration\nBranch  ${integration.ref}\n${integrated?.join("\n\n") || "Waiting for a checked result"}`,
+        integration && `\nIntegration\nBranch  ${integration.ref}\nCurrent target  ${
+          integration.current?.commit ?? integration.current?.diagnostic ?? "Unavailable"}\n${
+          integrated?.join("\n\n") || "Waiting for a checked result"}`,
         dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
-      help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
+      const repair = integration?.receipts[0]?.state === "conflict" ? "P Repair conflict · " : "";
+      const deliver = delivery?.target && !["checking", "advancing"].includes(delivery.state) ? "D Deliver · " : "";
+      help = this.#editingScope ? "Enter Link scope · Esc Cancel"
+        : `${repair}${deliver}F10 Codex Sessions · F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation`;
     } else if (this.#agent) {
       const { dispatch, output, runId } = this.#agent;
       const { ref, resolvedRef, worktree } = dispatch.target;
       body = [`${agentName(dispatch.harness)} session · ${dispatch.state}`, `Run ${runId}`,
         `Started from ${resolvedRef || ref}`, `Worktree ${worktree}`, dispatch.diagnostic, output].filter(Boolean).join("\n");
-      help = "Tab Repositories · F6 Dispatches · F2 Details · F3 Home · Esc Tasks";
+      help = "Tab Repositories · F6 Dispatches · F10 Codex Sessions · F2 Details · F3 Home · Esc Tasks";
     } else {
       const messages = [...this.#messages.values()].map(({ role, status, text, diagnostic, at }) => {
         const name = role === "user" ? "You" : "Lounge";
@@ -825,12 +1020,13 @@ class TaskTerminal implements Component {
       const plan = this.#homePlans.at(-1);
       if (plan) body += `\n\nHome Change Plan · ${plan.command}\n${plan.digest}`;
       const review = plan ? " · F5 Review Plan" : "";
-      help = `Tab Repositories${review} · F6 Dispatches · F4 Add · F2 Details · F3 Home · Esc Tasks`;
+      help = width < 90
+        ? `F11 Tool runs · F6 Dispatch${review} · F10 Codex · Tab Repos · F3 Home`
+        : `Tab Repositories${review} · F6 Dispatches · F10 Codex Sessions · F11 Tool runs · F4 Add · F2 Details · F3 Home · Esc Tasks`;
     }
     if (this.#navigating && !this.#cuckooView) help = "↑/↓ Choose · Enter Open · Tab Return";
-    const width = Math.max(1, (process.stdout.columns || 80) - 2);
     this.#body.setText(display(body));
-    if (this.#returnPosition && (this.#cuckooView || this.#canOpenCuckoo())) help = `F9 Return · ${help}`;
+    if (this.#returnPosition && (this.#cuckooView || this.#canOpenCuckoo() || this.#page === "codex" || this.#page === "tools")) help = `F9 Return · ${help}`;
     else if (!this.#cuckooView && this.#canOpenCuckoo()) help = `F8 Cuckoo${this.#cuckoo.count ? ` (${this.#cuckoo.count})` : ""} · ${help}`;
     this.#footer.setText(truncateToWidth(display(this.#notice || (this.#cuckooView ? "" : this.#connectionError) || help), width));
     this.#tui.requestRender();

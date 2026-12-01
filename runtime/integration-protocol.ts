@@ -1,3 +1,5 @@
+import type { DispatchContinuationReceipt } from "./dispatch-protocol.ts";
+
 export type IntegrationTarget = {
   taskId: string;
   projectId: string;
@@ -42,12 +44,17 @@ export type IntegrationReceipt = {
   sourceChecks?: IntegrationCheck[];
   candidateChecks?: IntegrationCheck[];
   conflictPaths?: string[];
+  repairOf?: number;
   diagnostic?: string;
 };
 
+export type IntegrationHead = { projectId: string; commit?: string; diagnostic?: string };
+
 export type IntegrationOverview = {
   ref: string;
-  receipts: (Pick<IntegrationReceipt, "sequence" | "state" | "source" | "candidateCommit" | "candidateWorktree" | "diagnostic">
+  current: IntegrationHead;
+  receipts: (Pick<IntegrationReceipt, "sequence" | "state" | "source" | "candidateCommit" | "candidateWorktree"
+    | "previousCommit" | "observedCommit" | "conflictPaths" | "repairOf" | "diagnostic">
     & { sourceCheckExits?: (number | null)[]; candidateCheckExits?: (number | null)[] })[];
 };
 
@@ -66,6 +73,8 @@ export type IntegrationRequests = {
     result: { target: IntegrationTarget } };
   "integration.submit": { params: { id: string; project: string; result: string; requestId: string };
     result: { receipt: IntegrationReceipt } };
+  "integration.repair": { params: { id: string; project: string; sequence: number; requestId: string };
+    result: { accepted: boolean; receipt: DispatchContinuationReceipt } };
   "integration.list": { params: { id: string; project?: string };
-    result: { targets: IntegrationTarget[]; receipts: IntegrationReceipt[] } };
+    result: { targets: IntegrationTarget[]; receipts: IntegrationReceipt[]; current: IntegrationHead[] } };
 };

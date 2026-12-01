@@ -1,10 +1,15 @@
+from contextlib import closing
+import json
 import os
 from pathlib import Path
-import shutil
 import shlex
+import shutil
+import signal
+import sqlite3
 import subprocess
 import sys
 import unittest
+from uuid import uuid4
 
 import test_codex_dispatch
 from test_task_session import CLI, TaskSessionFixture
@@ -20,8 +25,17 @@ class DispatchHandoffTest(TaskSessionFixture, unittest.TestCase):
         return self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"],
                             "approve")["dispatch"]
 
+    def codex_dispatch(self, instructions):
+        dispatch = self.command("task", "dispatch-propose", "development", "--scope", "codex-ready",
+                                "--harness", "codex", "--role", "minimal-coding", "--instructions", instructions)["dispatch"]
+        return self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"],
+                            "approve")["dispatch"]
+
     def read_dispatch(self, dispatch):
         return self.command("task", "dispatch-show", "development", dispatch["id"])["dispatch"]
+
+    def codex_native(self, method, dispatch, **params):
+        return test_codex_dispatch.CodexDispatchTest.rpc(self, method, id="development", dispatch=dispatch["id"], **params)
 
     def handoff(self, action, dispatch, *args, **kwargs):
         return self.command("task", f"dispatch-handoff-{action}", "development", dispatch["id"], *args, **kwargs)
@@ -186,3 +200,183 @@ class DispatchHandoffTest(TaskSessionFixture, unittest.TestCase):
         self.assertNotIn("writeRevokedAt", self.read_dispatch(source))
         os.kill(pid, 0)
         self.assertEqual(len(self.command("task", "dispatch-list", "development")["dispatches"]), 1)
+
+    @unittest.skipUnless(test_codex_dispatch.supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_codex_waits_for_native_approval_then_hands_dirty_checkout_to_pi(self):
+        patch = "*** Begin Patch\n*** Add File: codex-edit.txt\n+Keep this Codex edit\n*** End Patch"
+        test_codex_dispatch.CodexDispatchTest.configure_endpoint(self, self.root / "outside", patch=patch,
+                                                                followup_approval=True)
+        self.requests = []
+
+        def tools(request):
+            if not any(message["role"] == "tool" for message in request["messages"]):
+                return [("write", {"path": "pi-continuation.txt", "content": "Pi took over the worktree\n"})]
+            return []
+
+        self.model_endpoint(tool_round=tools)
+        self.prepare_dispatch(scope=("read", "write"), role="daily-coding")
+        self.authorize_codex()
+        source = self.codex_dispatch("Keep the source edit and finish the pending change")
+        worktree = Path(source["target"]["worktree"])
+        terminal = self.terminal("task", "connect", "development", height=48)
+        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"\x1b[17~")
+        self.expect(terminal, "c New Codex dispatch")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, ("a Review native requests", "w Pi handoff"), timeout=16)
+        [approval] = self.codex_native("codex.requests", source)["result"]["requests"]
+        self.assertEqual(approval["state"], "pending")
+        source_file = worktree / "codex-edit.txt"
+        self.assertEqual(source_file.read_text(), "Keep this Codex edit\n")
+        os.write(terminal[1], b"w")
+        self.expect(terminal, "Approved writable Pi scope")
+        os.write(terminal[1], b"ready\r")
+        self.expect(terminal, "Approved Pi role")
+        os.write(terminal[1], b"\x01\x0bdaily-coding\r")
+        self.expect(terminal, ("Waiting for the current Codex turn to finish", "s Stop Codex turn"))
+        self.assertEqual(self.handoff("preview", source)["handoff"]["state"], "waiting")
+        self.assertEqual(self.requests, [])
+        os.write(terminal[1], b"s")
+        self.expect(terminal, "Enter Confirm stop")
+        self.assertEqual(self.read_dispatch(source)["state"], "running")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "p Preview handoff")
+        source_after = self.read_dispatch(source)
+        self.assertEqual(source_after["state"], "interrupted", source_after)
+        self.assertEqual(source_after["stopEvidence"], "confirmed", source_after)
+        [expired] = self.codex_native("codex.requests", source)["result"]["requests"]
+        self.assertEqual(expired["id"], approval["id"])
+        self.assertEqual(expired["state"], "expired")
+        self.assertEqual(expired["result"], "declined")
+        reply = self.codex_native("codex.answer", source, request=approval["id"], answer={"decision": "cancel"})
+        self.assertEqual(reply["error"]["code"], 4)
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "a Review native requests")
+        os.write(terminal[1], b"a")
+        self.expect(terminal, "Codex native requests")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "Native request  Expired")
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "Codex native requests")
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "a Review native requests")
+        os.write(terminal[1], b"w")
+        self.expect(terminal, "p Preview handoff")
+        os.write(terminal[1], b"p")
+        self.expect(terminal, ("Handoff brief", "F8 Approve"))
+        preview = self.handoff("show", source)
+        target = preview["dispatch"]
+        self.assertEqual(preview["handoff"]["brief"]["source"]["boundary"], source_after["codex"]["turnId"])
+        self.assertEqual(target["target"]["worktree"], str(worktree))
+        self.assertEqual(target["harness"], "pi")
+        self.assertEqual(target["role"], "daily-coding")
+        self.assertEqual(target["authority"]["scope"], "ready")
+        self.assertNotIn("shell", target["tools"])
+        self.assertEqual(self.requests, [])
+        self.assertNotIn("writeRevokedAt", self.read_dispatch(source))
+        self.release.set()
+        os.write(terminal[1], b"\x1b[19~")
+        self.wait_for(lambda: self.read_dispatch(target)["state"] == "complete")
+        self.assertEqual(source_file.read_text(), "Keep this Codex edit\n")
+        self.assertEqual((worktree / "pi-continuation.txt").read_text(), "Pi took over the worktree\n")
+        self.assertFalse((self.repo / "codex-edit.txt").exists())
+        self.assertIn("Keep the source edit and finish the pending change", str(self.requests[0]["messages"]))
+        self.assertIn("uncommitted changes", str(self.requests[0]["messages"]))
+        self.assertNotIn("Ask before running the fixture command", str(self.requests[0]["messages"]))
+        self.assertNotIn("shell", json.dumps(self.requests[0]["tools"]))
+        self.assertEqual(self.handoff("show", source)["handoff"]["state"], "transferred")
+        self.command("task", "dispatch-continue", "development", source["id"], source["receipt"]["runId"],
+                     "--message", "Try to write again", "--request-id", "revoked-codex", code=4)
+
+    @unittest.skipUnless(test_codex_dispatch.supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_detached_codex_shell_blocks_pi_through_daemon_restart(self):
+        compiler = subprocess.run(["/usr/bin/xcrun", "--find", "clang"], capture_output=True, text=True)
+        if compiler.returncode != 0:
+            self.skipTest("Requires the macOS command line tools to compile the detached child fixture")
+        subprocess.run(["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-x", "c", "-o", self.repo / "detach-fixture", "-"],
+                       input="""#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    pid_t child = fork();
+    if (child != 0) return child < 0;
+    if (setsid() < 0) return 2;
+    close(0);
+    close(1);
+    close(2);
+    FILE *pidfile = fopen("detached.pid", "w");
+    if (!pidfile) return 3;
+    fprintf(pidfile, "%d\\n", getpid());
+    fclose(pidfile);
+    sleep(45);
+    return 0;
+}
+""", text=True, check=True)
+        test_codex_dispatch.CodexDispatchTest.configure_endpoint(self, shell_command="exec ./detach-fixture")
+        self.prepare_dispatch(scope=("read", "write"))
+        self.authorize_codex()
+        source = self.codex_dispatch("Run the background fixture")
+        worktree = Path(source["target"]["worktree"])
+        pidfile = worktree / "detached.pid"
+        self.wait_for(lambda: pidfile.exists() and pidfile.stat().st_size)
+        pid = int(pidfile.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "-KILL", str(pid)], capture_output=True))
+        self.assertEqual(os.getpgid(pid), pid)
+        self.release.set()
+        self.wait_for(lambda: self.read_dispatch(source)["state"] == "complete")
+        stopped = self.read_dispatch(source)
+        self.assertEqual(stopped["stopEvidence"], "tool-processes-unconfirmed")
+        os.kill(pid, 0)
+        self.handoff("request", source, "--scope", "ready", "--role", "minimal-coding")
+        self.command("task", "stop")
+        blocked = self.handoff("preview", source)
+        self.assertEqual(blocked["handoff"]["state"], "blocked")
+        self.assertIn("Shell processes could not be confirmed stopped", blocked["handoff"]["diagnostic"])
+        self.assertIn("Restart this Mac", blocked["handoff"]["recovery"])
+        self.assertNotIn("dispatch", blocked)
+        self.assertNotIn("writeRevokedAt", self.read_dispatch(source))
+        self.assertEqual(len(self.command("task", "dispatch-list", "development")["dispatches"]), 1)
+        os.kill(pid, 0)
+
+        # Only a boot change on the same Mac may substitute for process evidence.
+        self.command("task", "stop")
+        os.kill(pid, signal.SIGKILL)
+        db = next((self.root / "state").rglob("tasks.sqlite"))
+        with closing(sqlite3.connect(db)) as state, state:
+            state.execute("""UPDATE task_dispatch SET record = json_set(record,
+                '$.codexBoot.host', 'different-host', '$.codexBoot.session', ?) WHERE id = ?""",
+                (str(uuid4()), source["id"]))
+        self.assertEqual(self.handoff("preview", source)["handoff"]["state"], "blocked")
+        self.command("task", "stop")
+        with closing(sqlite3.connect(db)) as state, state:
+            state.execute("UPDATE task_dispatch SET record = json_set(record, '$.codexBoot.host', ?) WHERE id = ?",
+                          (stopped["codexBoot"]["host"], source["id"]))
+        review = self.handoff("preview", source)
+        self.assertEqual(review["handoff"]["state"], "review")
+        self.assertEqual(review["dispatch"]["state"], "pending")
+        self.assertEqual(review["dispatch"]["target"]["worktree"], str(worktree))
+        self.assertNotIn("writeRevokedAt", self.read_dispatch(source))
+
+    @unittest.skipUnless(test_codex_dispatch.supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_codex_stops_its_native_background_terminal_after_the_turn(self):
+        test_codex_dispatch.CodexDispatchTest.configure_endpoint(
+            self, shell_command="echo $$ > managed.pid; exec /bin/sleep 45")
+        self.prepare_dispatch(scope=("read", "write"))
+        self.authorize_codex()
+        source = self.codex_dispatch("Run the managed terminal fixture")
+        pidfile = Path(source["target"]["worktree"]) / "managed.pid"
+        self.wait_for(lambda: pidfile.exists() and pidfile.stat().st_size)
+        pid = int(pidfile.read_text())
+        self.addCleanup(lambda: subprocess.run(["kill", "-KILL", str(pid)], capture_output=True))
+        os.kill(pid, 0)
+        self.release.set()
+        self.wait_for(lambda: self.read_dispatch(source)["state"] == "complete")
+        self.wait_for(lambda: not self.process_exists(pid))
+        self.assertEqual(self.read_dispatch(source)["stopEvidence"], "tool-processes-unconfirmed")
+
+    @staticmethod
+    def process_exists(pid):
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        return True

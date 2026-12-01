@@ -1,12 +1,102 @@
 import AppKit
 import CharCore
+import CharObservations
 import Darwin
 import NodeBridge
 
-private struct SessionLocator: Decodable, Equatable {
+private struct SessionLocator: Codable, Equatable {
     let taskId: String
     let repositoryId: String
     let sessionId: String
+    let dispatchId: String?
+    let runId: String?
+    let codexThreadId: String?
+}
+
+private struct CodexStop: Encodable {
+    let thread: String
+    let at: Int64
+    let cwd: String
+    let journal: String
+    let reason: StopReason
+
+    init?(_ event: ObservationEvent) {
+        guard case .stopped(let reason) = event.state,
+              let cwd = event.target.projectPath, let journal = event.target.sourcePath else { return nil }
+        self.thread = event.key.nativeID
+        self.at = Int64(event.timestamp.timeIntervalSince1970 * 1000)
+        self.cwd = cwd
+        self.journal = journal
+        self.reason = reason
+    }
+}
+
+private actor CodexObservationWorker {
+    private struct Request: Encodable {
+        let method = "cuckoo.observe"
+        let params: CodexStop
+    }
+
+    private let poller: LocalObservationPoller
+    private let endpoint: String
+
+    init(endpoint: String) {
+        self.endpoint = endpoint
+        let environment = ProcessInfo.processInfo.environment
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let native = environment["CODEX_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+            ?? home.appendingPathComponent(".codex")
+        poller = LocalObservationPoller(claudeProjectsRoot: home.appendingPathComponent(".claude/projects"),
+                                       codexSessionsRoot: native.resolvingSymlinksInPath().appendingPathComponent("sessions"))
+    }
+
+    func run() async {
+        poller.setEnabledWorkEnds([.codexCLI])
+        poller.start()
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 750_000_000)
+            if Task.isCancelled { return }
+            for stop in poller.poll().compactMap(CodexStop.init) {
+                send(stop)
+            }
+        }
+    }
+
+    private func send(_ stop: CodexStop) {
+        guard let payload = try? JSONEncoder().encode(Request(params: stop)) else { return }
+        let stream = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard stream >= 0 else { return }
+        defer { close(stream) }
+        var enabled: Int32 = 1
+        setsockopt(stream, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
+        var timeout = timeval(tv_sec: 1, tv_usec: 0)
+        setsockopt(stream, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        address.sun_len = UInt8(MemoryLayout<sockaddr_un>.size)
+        let path = endpoint.utf8CString
+        guard path.count <= MemoryLayout.size(ofValue: address.sun_path) else { return }
+        withUnsafeMutableBytes(of: &address.sun_path) { destination in
+            path.withUnsafeBytes { destination.copyBytes(from: $0) }
+        }
+        let connected = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                connect(stream, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        guard connected == 0 else { return }
+        var line = payload
+        line.append(10)
+        line.withUnsafeBytes { bytes in
+            guard let start = bytes.baseAddress else { return }
+            var offset = 0
+            while offset < bytes.count {
+                let written = Darwin.write(stream, start + offset, bytes.count - offset)
+                if written <= 0 { return }
+                offset += written
+            }
+        }
+    }
 }
 
 private struct CuckooNotice: Decodable {
@@ -37,6 +127,7 @@ private func receiveDesktopMessage(_ message: UnsafePointer<CChar>?) {
     private let args = CommandLine.arguments
     var state: URL { URL(fileURLWithPath: args[3], isDirectory: true).appendingPathComponent("cuckoo", isDirectory: true) }
     private var runtime: CompanionRuntime?
+    private var observation: Task<Void, Never>?
     private var notices: [String: CuckooNotice] = [:]
     private var nodeReady = false
     private var nodeStopped = false
@@ -83,6 +174,7 @@ private func receiveDesktopMessage(_ message: UnsafePointer<CChar>?) {
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
     private func didStopNode(_ code: Int32) {
+        observation?.cancel()
         nodeStopped = true
         exitCode = code
         runtime?.capabilityHost?.stopAll()
@@ -99,6 +191,10 @@ private func receiveDesktopMessage(_ message: UnsafePointer<CChar>?) {
             fputs("Cuckoo Node pid=\(pid)\n", stderr)
             nodeReady = true
             if quitRequested { kill(getpid(), SIGTERM) }
+            else if observation == nil {
+                let worker = CodexObservationWorker(endpoint: args[2])
+                observation = Task { await worker.run() }
+            }
         }
         guard let notice = message.notice, let runtime else { return }
         // Char groups successive stops by native session, even when the task
@@ -119,7 +215,8 @@ private func receiveDesktopMessage(_ message: UnsafePointer<CChar>?) {
 
     func visit(_ session: String) async -> NavigationOutcome {
         guard let locator = notices[session]?.locator,
-              let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.terminalID) else { return .unavailable }
+              let terminal = NSWorkspace.shared.urlForApplication(withBundleIdentifier: Self.terminalID),
+              let encoded = try? JSONEncoder().encode(locator) else { return .unavailable }
         let base = state.appendingPathComponent("visit-\(UUID().uuidString)")
         let command = base.appendingPathExtension("command")
         let ack = base.appendingPathExtension("json")
@@ -129,6 +226,7 @@ private func receiveDesktopMessage(_ message: UnsafePointer<CChar>?) {
         let exports = ["PATH", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME"]
             .map { "export \($0)=\(Self.quote(environment[$0] ?? ""))" }
             + ["export LOUNGE_CUCKOO_VISIT=\(Self.quote(ack.path))"]
+            + ["export LOUNGE_CUCKOO_LOCATOR=\(Self.quote(String(decoding: encoded, as: UTF8.self)))"]
         var arguments = [args[4], "--home", args[5]]
         if args[6] == "source" { arguments.append("--source") }
         arguments += ["task", "connect", locator.taskId]

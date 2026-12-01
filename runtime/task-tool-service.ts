@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { compile } from "@earendil-works/pi-schema";
 import { TaskError, taskId } from "./task-protocol.ts";
 import { boundedToolJson, checkToolSource, CodemodeTaskToolExecutor, TOOL_HOST_API_VERSION, toolDiagnostic } from "./task-tool-executor.ts";
@@ -6,7 +7,7 @@ import type { TaskToolMethod, TaskToolRequests, ToolCaller, ToolInvocation, Tool
 import type { TaskStore } from "./task-store.ts";
 
 export const taskToolSkill = readFileSync(new URL("../skills/local/task-tools/SKILL.md", import.meta.url), "utf8");
-const methods = ["tool.interface", "tool.list", "tool.show", "tool.save", "tool.invoke", "tool.receipt"] as const;
+const methods = ["tool.interface", "tool.list", "tool.show", "tool.save", "tool.invoke", "tool.receipt", "tool.continue"] as const;
 
 export function isTaskToolMethod(method: unknown): method is TaskToolMethod {
   return methods.some((allowed) => method === allowed);
@@ -112,6 +113,12 @@ export class TaskToolService {
         return { version: tools.save(id, definition, TOOL_HOST_API_VERSION, base) };
       }
       case "tool.invoke": return { invocation: await this.invoke(id, params, caller, signal) };
+      case "tool.continue": {
+        if (caller.kind !== "user") throw new TaskError(4, "Only the user can continue an interrupted tool invocation");
+        const { continuation, invocation } = tools.continue(id, taskId(params.invocationId), taskId(params.requestId));
+        if (invocation) this.#track(this.#run(tools.show(id, invocation.toolId, invocation.revision), invocation, this.#stop.signal, true));
+        return { continuation };
+      }
       case "tool.receipt": return { invocations: tools.receipts(id, params.invocationId === undefined ? undefined : taskId(params.invocationId)) };
     }
   }
@@ -125,27 +132,59 @@ export class TaskToolService {
     boundedToolJson(params.input, "Tool input");
     const { invocation, accepted } = tools.begin(version, caller, taskId(params.requestId), params.input);
     if (!accepted) return invocation;
-    const execution = this.#execute(version, invocation, active);
+    return this.#track(this.#run(version, invocation, active));
+  }
+
+  #track(execution: Promise<ToolInvocation>): Promise<ToolInvocation> {
     this.#executions.add(execution);
+    void execution.then(() => this.#executions.delete(execution), () => this.#executions.delete(execution));
+    return execution;
+  }
+
+  async #run(version: ToolVersion, invocation: ToolInvocation, signal: AbortSignal, recovering = false): Promise<ToolInvocation> {
+    let receipt: ToolInvocation;
     try {
-      return await execution;
-    } finally {
-      this.#executions.delete(execution);
+      const input = compile(version.inputSchema).validate(invocation.input);
+      if (!input.ok) return this.#finish(invocation, "failed", "input",
+        `Invalid tool input: ${input.errors[0]?.path || "$"} ${input.errors[0]?.message}`);
+      receipt = await this.#executor.execute(version, invocation, signal, this.#store.tools, recovering);
+    } catch (error) {
+      const [current] = this.#store.tools.receipts(invocation.taskId, invocation.id);
+      return signal.aborted ? this.#finish(current, "interrupted", "interrupted", "Task tool invocation was interrupted")
+        : this.#finish(current, "failed", "sandbox", toolDiagnostic(error));
+    }
+    if (receipt.status === "waiting") this.#track(this.#followWait(version, receipt));
+    return receipt;
+  }
+
+  async #followWait(version: ToolVersion, invocation: ToolInvocation): Promise<ToolInvocation> {
+    const signal = this.#stop.signal;
+    const store = this.#store.tools;
+    let receipt = invocation;
+    try {
+      let wait = invocation.wait!;
+      for (;;) {
+        signal.throwIfAborted();
+        const page = this.#executor.pollWait(invocation.taskId, wait);
+        if (page.events.length) {
+          receipt = store.checkpoint({ ...receipt, status: "running" });
+          return this.#run(version, receipt, signal, true);
+        }
+        if (page.lastSeq > wait.cursor) {
+          wait = { ...wait, cursor: page.lastSeq };
+          receipt = store.checkpoint({ ...receipt, wait });
+        }
+        await sleep(100, undefined, { signal });
+      }
+    } catch (error) {
+      return signal.aborted ? this.#finish(receipt, "interrupted", "interrupted", "Task tool event wait was interrupted")
+        : this.#finish(receipt, "failed", "event-wait", toolDiagnostic(error));
     }
   }
 
-  async #execute(version: ToolVersion, invocation: ToolInvocation, signal: AbortSignal): Promise<ToolInvocation> {
-    let outcome: Partial<ToolInvocation>;
-    try {
-      const input = compile(version.inputSchema).validate(invocation.input);
-      outcome = input.ok ? await this.#executor.execute(version, invocation, signal) : {
-        diagnostic: { kind: "input", message: `Invalid tool input: ${input.errors[0]?.path || "$"} ${input.errors[0]?.message}` },
-      };
-    } catch (error) {
-      outcome = { diagnostic: { kind: "sandbox", message: toolDiagnostic(error) } };
-    }
-    return this.#store.tools.finish({ ...invocation, ...outcome, finishedAt: Date.now(),
-      status: signal.aborted ? "interrupted" : outcome.diagnostic ? "failed" : "complete" });
+  #finish(invocation: ToolInvocation, status: "failed" | "interrupted", kind: string, message: string): ToolInvocation {
+    return this.#store.tools.checkpoint({ ...invocation, status, diagnostic: { kind, message }, finishedAt: Date.now(),
+      canContinue: status === "interrupted" || undefined });
   }
 
   #signal(signal?: AbortSignal): AbortSignal {

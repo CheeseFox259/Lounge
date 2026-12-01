@@ -48,6 +48,7 @@ export type DispatchContinuationReceipt = {
   requestId: string;
   clientMessageId: string;
   at: number;
+  repairOf?: number;
 };
 export type PiRunBinding = {
   sessionId: string;
@@ -65,6 +66,7 @@ export type DispatchHistory = {
   continueBlocked?: string;
 };
 export type DispatchWorktreeIdentity = { gitDirectory: string; device: number; inode: number };
+export type DispatchBootIdentity = { host: string; session: string };
 export type Dispatch = DispatchProposal & {
   id: string;
   digest: string;
@@ -76,6 +78,7 @@ export type Dispatch = DispatchProposal & {
   codex?: CodexRunBinding;
   diagnostic?: string;
   stopEvidence?: "confirmed" | "tool-processes-unconfirmed";
+  codexBoot?: DispatchBootIdentity;
   worktreeIdentity?: DispatchWorktreeIdentity;
   writeRevokedAt?: number;
   continuation?: DispatchContinuationReceipt;
@@ -101,7 +104,7 @@ export type DispatchHandoff = {
   projectId: string;
   sourceId: string;
   writerId: string;
-  target: { harness: "codex"; scope: string; role: string };
+  target: { harness: "pi" | "codex"; scope: string; role: string };
   state: "waiting" | "review" | "blocked" | "transferred" | "cancelled";
   stopRequested?: boolean;
   brief?: HandoffBrief;
@@ -110,6 +113,10 @@ export type DispatchHandoff = {
   recovery?: string;
   canRetryTarget?: boolean;
 };
+export function harnessName(harness: string): string {
+  return harness === "codex" ? "Codex" : "Pi";
+}
+
 export type HandoffView = { handoff?: DispatchHandoff; dispatch?: Dispatch };
 
 export type DispatchEvent =

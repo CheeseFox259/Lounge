@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, realpath } from "node:fs/promises";
+import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { TaskError, type Project } from "./task-protocol.ts";
@@ -29,6 +29,14 @@ export async function readGitHead(root: string): Promise<string | undefined> {
   } catch {
     return undefined;
   }
+}
+
+export async function readGitMergeHead(worktree: string): Promise<string | undefined> {
+  const path = await command(worktree, ["rev-parse", "--path-format=absolute", "--git-path", "MERGE_HEAD"]);
+  return readFile(path, "utf8").then((head) => head.trim(), (error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
 }
 
 export async function inspectDispatchTarget(project: Project, ref: string, worktree: string, requireVacant = true,
@@ -70,6 +78,11 @@ async function filterOverrides(root: string): Promise<string[]> {
   return [...drivers].flatMap((name) => ["-c", `filter.${name}.process=`, "-c", `filter.${name}.smudge=`,
     "-c", `filter.${name}.clean=`,
     "-c", `filter.${name}.required=false`]);
+}
+
+export async function gitWorktreeStatus(root: string, submodules: "all" | "none" = "all"): Promise<string> {
+  const flags = await filterOverrides(root);
+  return command(root, [...flags, "status", "--porcelain=v1", "-z", "--untracked-files=all", `--ignore-submodules=${submodules}`]);
 }
 
 export async function verifyDispatchWorktree(target: DispatchTarget): Promise<DispatchWorktreeIdentity> {
@@ -129,14 +142,13 @@ export async function inspectWorkEvidence(target: DispatchTarget): Promise<NonNu
   if (actual !== worktree || top !== worktree || resolve(common) !== resolve(sourceCommon) || !metadata.isFile()) {
     throw new TaskError(4, "Result worktree no longer matches the approved repository");
   }
-  const [headCommit, status] = await Promise.all([
+  const [headCommit, status, merging] = await Promise.all([
     command(worktree, ["rev-parse", "--verify", "HEAD^{commit}"]),
-    filterOverrides(worktree).then((flags) => command(worktree, [
-      ...flags, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all",
-    ])),
+    gitWorktreeStatus(worktree),
+    readGitMergeHead(worktree),
   ]);
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headCommit)) throw new TaskError(4, "Invalid result commit");
-  return { headCommit, clean: status === "" };
+  return { headCommit, clean: status === "" && merging === undefined };
 }
 
 export function gitDiagnostic(error: unknown): string {

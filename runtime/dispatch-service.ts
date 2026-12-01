@@ -2,10 +2,12 @@ import type { CodexRunBinding } from "./codex/types.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
-  Dispatch, DispatchAuthority, DispatchContinuation, DispatchHandoff, DispatchHistory, DispatchProposal, HandoffSummary, HandoffView, PiRunBinding,
+  Dispatch, DispatchAuthority, DispatchBootIdentity, DispatchContinuation, DispatchHandoff, DispatchHistory, DispatchProposal,
+  HandoffSummary, HandoffView, PiRunBinding,
 } from "./dispatch-protocol.ts";
+import { harnessName } from "./dispatch-protocol.ts";
 import { handoffInput, prepareHandoffBrief } from "./dispatch-handoff.ts";
-import type { WorkCheck, WorkEvidence } from "./orchestration-protocol.ts";
+import type { WorkCheck, WorkEvidence, WorkResult } from "./orchestration-protocol.ts";
 import type { DispatchStore } from "./dispatch-store.ts";
 import {
   createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory, verifyDispatchWorktree,
@@ -16,6 +18,7 @@ export type DispatchObservation =
   | { type: "session"; binding: PiRunBinding }
   | { type: "output"; text: string; replace?: boolean }
   | { type: "codex"; binding: CodexRunBinding }
+  | { type: "codex-boot"; identity: DispatchBootIdentity }
   | { type: "report"; outcome: "complete" | "blocked"; summary: string }
   | { type: "check"; check: WorkCheck }
   | { type: "stopped"; evidence: NonNullable<Dispatch["stopEvidence"]> };
@@ -44,6 +47,7 @@ type Options = {
   authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
   resultRecorded: (taskId: string, projectId: string) => void;
   repository: (taskId: string, project?: string) => Project;
+  onResult?: (result: WorkResult) => void;
   validateHandoff: (path: string) => Promise<HandoffSummary>;
 };
 
@@ -65,7 +69,8 @@ export class DispatchService {
     this.#options = options;
   }
 
-  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal,
+    recordProposal?: (dispatch: Dispatch) => void): Promise<unknown> {
     const task = taskId(method === "dispatch.continue" ? params.taskId : params.id);
     const store = this.#options.store;
     if (method === "dispatch.propose") {
@@ -88,7 +93,7 @@ export class DispatchService {
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       signal?.throwIfAborted();
-      return { dispatch: store.propose(id, proposal) };
+      return { dispatch: store.propose(id, proposal, recordProposal) };
     }
     this.#options.repository(task);
     if (method === "dispatch.list") return { dispatches: store.list(task) };
@@ -100,7 +105,7 @@ export class DispatchService {
       const cursor = params.cursor === undefined ? undefined : text(params.cursor, "History cursor", 4096);
       return this.#history(dispatch, cursor);
     }
-    if (method === "dispatch.continue") return this.#continue(store.show(task, id).dispatch, params);
+    if (method === "dispatch.continue") return this.continueRun(store.show(task, id).dispatch, params);
     if (method !== "dispatch.decide") throw new TaskError(2, "Unknown dispatch request");
 
     const { dispatch } = store.show(task, id);
@@ -132,16 +137,18 @@ export class DispatchService {
     if (["waiting", "blocked"].includes(handoff.state) && writer.state !== "running" && writer.stopEvidence !== "confirmed") {
       return { handoff: { ...handoff, state: "blocked", diagnostic: writer.stopEvidence === "tool-processes-unconfirmed"
         ? "Old Shell processes could not be confirmed stopped" : "The old turn and its tools could not be confirmed stopped",
-        recovery: `Inspect the original worktree and history for dispatch ${writer.id}. Cancel to release the handoff request.` } };
+        recovery: writer.codexBoot
+          ? `Restart this Mac to end the old processes for dispatch ${writer.id}, then reopen Lounge and preview again.`
+          : `Inspect the original worktree and history for dispatch ${writer.id}. Cancel to release the handoff request.` } };
     }
     if (handoff.state === "transferred" && ["failed", "interrupted", "unknown"].includes(writer.state)) {
       const canRetryTarget = writer.stopEvidence === "confirmed";
-      return { handoff: { ...handoff, canRetryTarget, diagnostic: writer.diagnostic ?? `Codex run ${writer.state}`,
-        recovery: canRetryTarget ? "Retry the Codex dispatch with a new approval, or inspect its history"
+      return { handoff: { ...handoff, canRetryTarget, diagnostic: writer.diagnostic ?? `${harnessName(writer.harness)} run ${writer.state}`,
+        recovery: canRetryTarget ? `Retry the ${harnessName(writer.harness)} dispatch with a new approval, or inspect its history`
           : `Inspect target history and worktree for dispatch ${writer.id}. Its process stop is unconfirmed.` }, dispatch };
     }
     if (handoff.state === "waiting" && writer.state !== "running") {
-      return { handoff: { ...handoff, diagnostic: "Pi stopped. Preview the brief and review the Codex dispatch." } };
+      return { handoff: { ...handoff, diagnostic: `${harnessName(writer.harness)} stopped. Preview the brief and review the ${harnessName(handoff.target.harness)} dispatch.` } };
     }
     return { handoff, ...(dispatch && { dispatch }) };
   }
@@ -151,19 +158,21 @@ export class DispatchService {
     const existing = store.handoff(source.taskId, source.id);
     if (method === "dispatch.handoff-show") return existing ? this.#handoffView(existing) : {};
     if (method === "dispatch.handoff-request") {
-      if (source.harness !== "pi" || source.receipt?.decision !== "approve" || (source.writeRevokedAt && !existing)) {
-        throw new TaskError(4, "Choose an approved Pi source run for Codex takeover");
+      if (source.receipt?.decision !== "approve" || (source.writeRevokedAt && !existing)) {
+        throw new TaskError(4, "Choose an approved source run for handoff");
       }
-      const scope = text(params.scope, "Approved Codex scope", 128);
-      const role = text(params.role, "Codex role", 200);
+      const harness = source.harness === "pi" ? "codex" : "pi";
+      const recipient = harnessName(harness);
+      const scope = text(params.scope, `Approved ${recipient} scope`, 128);
+      const role = text(params.role, `${recipient} role`, 200);
       const handoff = store.startHandoff({ id: randomUUID(), taskId: source.taskId, projectId: source.target.project.id,
-        sourceId: source.id, writerId: source.id, target: { harness: "codex", scope, role }, state: "waiting" });
+        sourceId: source.id, writerId: source.id, target: { harness, scope, role }, state: "waiting" });
       return this.#handoffView(handoff);
     }
     if (!existing) throw new TaskError(4, "Request a handoff first");
     if (method === "dispatch.handoff-cancel") {
       if (existing.state === "transferred" || existing.writerId !== source.id) {
-        throw new TaskError(4, "Write authority already transferred to Codex");
+        throw new TaskError(4, "Write authority already transferred to the recipient");
       }
       return this.#handoffView(store.updateHandoff(existing, { state: "cancelled", dispatchId: undefined,
         diagnostic: undefined, recovery: undefined }));
@@ -194,21 +203,22 @@ export class DispatchService {
     const signal = this.#stop.signal;
     let brief = handoff.brief;
     let proposal: DispatchProposal;
-    let recovery = "Check the original worktree and Pi history, then preview again";
+    let recovery = `Check the original worktree and ${harnessName(source.harness)} history, then preview again`;
     try {
       await this.#checkWorktree(writer);
       if (!brief) {
         const run = source.receipt!.runId!;
         const result = store.results(source.taskId, run).find(({ id }) => id === (source.continuation?.clientMessageId ?? run));
-        if (!result) throw new Error("No settlement was saved for the Pi boundary");
+        if (!result) throw new Error(`No settlement was saved for the ${harnessName(source.harness)} boundary`);
         brief = await prepareHandoffBrief(source, result, await this.#nativeHistory(source), state, validateHandoff);
       }
-      recovery = "Check the approved Codex scope and role, then preview again";
       const { scope, role, harness } = handoff.target;
+      const recipientName = harnessName(harness);
+      recovery = `Check the approved ${recipientName} scope and role, then preview again`;
       const adapter = this.#adapter(harness);
       await adapter.validate();
       const recipient = await authority(scope, role, source.target.project.id, harness, source.taskId);
-      if (!recipient.operations.includes("write")) throw new Error("Codex requires an approved write scope for takeover");
+      if (!recipient.operations.includes("write")) throw new Error(`${recipientName} requires an approved write scope for takeover`);
       proposal = { taskId: source.taskId, harness, role, instructions: handoffInput(brief),
         target: { ...writer.target, project: recipient.project }, authority: recipient, tools: adapter.tools(recipient.operations),
         handoffId: handoff.id, writeEpoch: (writer.writeEpoch ?? 1) + 1 };
@@ -294,21 +304,35 @@ export class DispatchService {
     return { ...history, ...(continueBlocked && { continueBlocked }) };
   }
 
-  async #continue(dispatch: Dispatch, params: Record<string, unknown>) {
+  async continueRun(dispatch: Dispatch, params: Record<string, unknown>,
+    repair?: { sequence: number; verifyCheckout: () => Promise<void> }) {
     if (taskId(params.runId) !== dispatch.receipt?.runId) throw new TaskError(4, "Continue must match the approved run ID");
     const requestId = taskId(params.requestId);
     const message = params.message === undefined ? undefined : text(params.message, "New message", 65_536);
     const store = this.#options.store;
-    const prior = store.continuation(dispatch, requestId, message);
+    const readPrior = () => {
+      const prior = store.continuation(dispatch, requestId, message);
+      if (prior && message !== undefined && prior.repairOf !== repair?.sequence) {
+        throw new TaskError(4, "This continuation request ID is already bound to a different operation");
+      }
+      return prior;
+    };
+    const prior = readPrior();
     if (prior) return { accepted: false, receipt: prior };
     if (message === undefined) throw new TaskError(2, "Enter a new message to continue this run");
     if (dispatch.state === "running") throw new TaskError(4, "This run is already active");
     const history = await this.#history(dispatch);
     if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
-    const retry = store.continuation(dispatch, requestId, message);
+    const retry = readPrior();
     if (retry) return { accepted: false, receipt: retry };
     if (history.continueBlocked) throw new TaskError(4, history.continueBlocked);
-    const receipt = store.continue(dispatch, requestId, message);
+    if (repair) {
+      await repair.verifyCheckout();
+      if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      const retry = readPrior();
+      if (retry) return { accepted: false, receipt: retry };
+    }
+    const receipt = store.continue(dispatch, requestId, message, repair?.sequence);
     const updated = store.show(dispatch.taskId, dispatch.id).dispatch;
     this.#launch(updated, { instructions: message, clientMessageId: receipt.clientMessageId });
     return { accepted: true, receipt };
@@ -384,6 +408,7 @@ export class DispatchService {
         if (event.type === "session") store.observe(dispatch, { sessionPath: event.binding.path, pi: event.binding });
         else if (event.type === "output") store.output(dispatch, event.text, event.replace);
         else if (event.type === "codex") store.observe(dispatch, { codex: event.binding });
+        else if (event.type === "codex-boot") store.observe(dispatch, { codexBoot: event.identity });
         else if (event.type === "stopped") store.observe(dispatch, { stopEvidence: event.evidence });
         else if (event.type === "report") finalReport = { ...event, summary: event.summary.slice(0, 4_000) };
         else if (event.type === "check" && evidence.checks.length < 64) {
@@ -412,7 +437,10 @@ export class DispatchService {
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
     const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
-    if (result) this.#options.resultRecorded(result.taskId, result.projectId);
+    if (result) {
+      this.#options.resultRecorded(result.taskId, result.projectId);
+      this.#options.onResult?.(result);
+    }
   }
 
   async close(): Promise<void> {

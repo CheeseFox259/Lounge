@@ -1,13 +1,15 @@
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { CODEX_VERSION, type CodexRunBinding } from "./codex/types.ts";
 import { readCodexHistory, verifyCodexHistoryThread } from "./codex/history.ts";
 import { codexThreadParams, initializeCodex, verifyCodexThread } from "./codex/thread.ts";
 import { CodexRpcError, CodexTransport, record } from "./codex/transport.ts";
 import { runCodexTurn } from "./codex/turn.ts";
+import type { DispatchBootIdentity } from "./dispatch-protocol.ts";
 import { DispatchRunError, type DispatchAdapter } from "./dispatch-service.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import { TaskError } from "./task-protocol.ts";
@@ -24,6 +26,24 @@ const args = [
 ];
 
 const nativeHome = () => resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"));
+const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+export async function codexBootIdentity(): Promise<DispatchBootIdentity | undefined> {
+  if (process.platform !== "darwin") return;
+  try {
+    const options = { timeout: 500, maxBuffer: 256 * 1024 };
+    const [platform, boot] = await Promise.all([
+      exec("/usr/sbin/ioreg", ["-rd1", "-c", "IOPlatformExpertDevice"], options),
+      exec("/usr/sbin/sysctl", ["-n", "kern.bootsessionuuid"], options),
+    ]);
+    const host = platform.stdout.match(/"IOPlatformUUID" = "([^"]+)"/)?.[1];
+    const session = boot.stdout.trim();
+    if (!host || !uuid.test(host) || !uuid.test(session)) return;
+    return { host: createHash("sha256").update(host.toLowerCase()).digest("hex"), session: session.toLowerCase() };
+  } catch {
+    // Without an identity, only direct evidence can confirm process exit.
+  }
+}
 
 export type CodexConnectionHook = (connection: {
   transport: CodexTransport;
@@ -32,9 +52,30 @@ export type CodexConnectionHook = (connection: {
   projectId: string;
   dispatchId: string;
   runId: string;
-}) => ((binding: CodexRunBinding) => void) | void;
+}) => { update(binding: CodexRunBinding): void; stop(): Promise<void> | undefined } | void;
 
-export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAdapter {
+async function cleanBackgroundCommands(transport: CodexTransport, threadId: string): Promise<void> {
+  const params = { threadId };
+  const timeout = { timeout: 400 };
+  const remaining = async () => {
+    const page = record(await transport.request("thread/backgroundTerminals/list", { ...params, limit: 1 }, timeout));
+    if (!Array.isArray(page?.data) || (page.nextCursor !== null && typeof page.nextCursor !== "string")) {
+      throw new Error("Codex returned invalid background terminal evidence");
+    }
+    return page.data.length > 0 || page.nextCursor !== null;
+  };
+  try {
+    if (!await remaining()) return;
+    await transport.request("thread/backgroundTerminals/clean", params, timeout);
+    // Clean enqueues a native operation. Wait for the subsequent query to
+    // observe it, but do not use an empty list as proof about descendants.
+    for (let attempt = 0; attempt < 6 && await remaining(); attempt++) await delay(50);
+  } catch {
+    // A dead or incompatible native connection does not prove quiescence.
+  }
+}
+
+export function createCodexDispatch(onConnect: CodexConnectionHook, boot?: DispatchBootIdentity): DispatchAdapter {
   return {
     async validate() {
       try {
@@ -88,16 +129,30 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
         instructions += `\nRegistered project guidance (${guide})\n${guidance.toString("utf8")}`;
       }
       signal.throwIfAborted();
+      if (boot) observe({ type: "codex-boot", identity: boot });
       const child = spawn("codex", args, { cwd, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ["pipe", "pipe", "pipe"] });
       const transport = new CodexTransport(child);
       let binding: CodexRunBinding | undefined;
       let started = false;
       let toolProcessesUnconfirmed: boolean | undefined;
       let stopTimeout: NodeJS.Timeout | undefined;
+      let interruptDelay: NodeJS.Timeout | undefined;
+      let interrupted = false;
+      let nativeRequests: ReturnType<CodexConnectionHook>;
+      const interrupt = () => {
+        if (interrupted || binding?.turnStatus !== "inProgress") return;
+        interrupted = true;
+        clearTimeout(interruptDelay);
+        void transport.request("turn/interrupt", { threadId: binding.threadId, turnId: binding.turnId })
+          .catch(() => { if (binding?.turnStatus === "inProgress") transport.abort(); });
+      };
       const abort = () => {
         if (!binding?.turnId || binding.turnStatus !== "inProgress") return transport.abort();
-        void transport.request("turn/interrupt", { threadId: binding.threadId, turnId: binding.turnId })
-          .catch(() => transport.abort());
+        const cancellations = nativeRequests?.stop();
+        if (cancellations) {
+          void cancellations.then(interrupt);
+          interruptDelay = setTimeout(interrupt, 500);
+        } else interrupt();
         stopTimeout = setTimeout(() => transport.abort(), 1600);
       };
       signal.addEventListener("abort", abort, { once: true });
@@ -139,7 +194,7 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
           }
         }
         observe({ type: "codex", binding });
-        const updateNativeRequests = onConnect?.({ transport, binding, taskId: dispatch.taskId, projectId: dispatch.target.project.id,
+        nativeRequests = onConnect?.({ transport, binding, taskId: dispatch.taskId, projectId: dispatch.target.project.id,
           dispatchId: dispatch.id, runId });
 
         signal.throwIfAborted();
@@ -150,15 +205,18 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
           else {
             binding = { ...binding!, turnId: event.turnId, turnStatus: event.status };
             observe({ type: "codex", binding });
-            updateNativeRequests?.(binding);
+            nativeRequests?.update(binding);
           }
         });
+        clearTimeout(stopTimeout);
         toolProcessesUnconfirmed = turn.toolProcessesUnconfirmed;
+        if (toolProcessesUnconfirmed !== false) await cleanBackgroundCommands(transport, binding.threadId);
         if (turn.state !== "completed") {
           throw new DispatchRunError(turn.state, turn.diagnostic ?? `Codex turn ${turn.state}`);
         }
       } finally {
         signal.removeEventListener("abort", abort);
+        clearTimeout(interruptDelay);
         clearTimeout(stopTimeout);
         await transport.dispose().catch(() => {
           throw new DispatchRunError("unknown", "Could not verify that Codex App Server exited");

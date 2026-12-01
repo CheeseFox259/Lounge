@@ -5,6 +5,7 @@ import type { NativeRequestEvent } from "./codex/native-request-types.ts";
 import { TaskToolStore } from "./task-tool-store.ts";
 import { DispatchStore } from "./dispatch-store.ts";
 import { IntegrationStore } from "./integration-store.ts";
+import { DeliveryStore } from "./delivery-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
   CuckooNotice, HomePlan, MessageReceipt, Project, RepositoryMembership, RepositoryScope, Task, TaskEvent, TaskEventData,
@@ -33,6 +34,7 @@ export class TaskStore {
   readonly #db: DatabaseSync;
   readonly dispatches: DispatchStore;
   readonly integration: IntegrationStore;
+  readonly delivery: DeliveryStore;
   readonly tools: TaskToolStore;
 
   constructor(path: string) {
@@ -83,6 +85,7 @@ export class TaskStore {
     });
     this.tools = new TaskToolStore(this.#db, (run) => this.#transaction(run));
     this.integration = new IntegrationStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
+    this.delivery = new DeliveryStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
     this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event),
       (result) => this.integration.enqueueResult(result));
   }
@@ -212,10 +215,19 @@ export class TaskStore {
       .run(id, Date.now(), JSON.stringify(event));
   }
 
-  events(id: string, after: number): { events: TaskEvent[]; lastSeq: number } {
+  recordNotice(notice: CuckooNotice): boolean {
+    const { taskId } = notice.locator;
+    if (this.#db.prepare(`SELECT 1 FROM task_event WHERE task_id = ?
+      AND json_extract(payload, '$.type') = 'cuckoo.notice' AND json_extract(payload, '$.notice.id') = ?`)
+      .get(taskId, notice.id)) return false;
+    this.append(taskId, { type: "cuckoo.notice", notice });
+    return true;
+  }
+
+  events(id: string, after: number, limit = -1): { events: TaskEvent[]; lastSeq: number } {
     if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
-    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq")
-      .all(id, after) as EventRow[];
+    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(id, after, limit) as EventRow[];
     const events = rows.map(({ seq, at, payload }) => ({
       ...(JSON.parse(payload) as TaskEventData), seq, at, taskId: id,
     }));
