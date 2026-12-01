@@ -10,6 +10,7 @@ import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
 import type { DispatchAuthority, HandoffSummary } from "./dispatch-protocol.ts";
 import { IntegrationService } from "./integration-service.ts";
+import { DeliveryService } from "./delivery-service.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
 import { orchestrationTools } from "./orchestration-tools.ts";
@@ -53,6 +54,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let orchestration: Orchestration;
   let nativeRequests: CodexNativeRequests;
   let integration: IntegrationService;
+  let delivery: DeliveryService;
   let taskTools: TaskToolService;
   let stopping = false;
   let closed = false;
@@ -66,6 +68,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   ]);
   const showRepository = (membership: ReturnType<TaskStore["repository"]>) =>
     repositoryView(membership, readProject, readScope);
+  const readRegisteredRepository = async (id: string, project: string) => {
+    const repository = await showRepository(store.repository(id, project));
+    if (repository.state !== "registered") {
+      throw new TaskError(4, repository.diagnostic ?? "Registered repository changed");
+    }
+    return repository.project;
+  };
 
   const readAuthority = async (scope: string, role: string, project: string, harness: string, task: string) => {
     const authority = await homeQuery("authority", ["task", "dispatch-authority", "--", scope, role, project, harness]);
@@ -102,6 +111,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     }
     if (typeof request.method === "string" && request.method.startsWith("integration.")) {
       return integration.request(request.method, params);
+    }
+    if (typeof request.method === "string" && request.method.startsWith("delivery.")) {
+      return delivery.request(request.method, params);
     }
     if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
       return dispatches.request(request.method, params);
@@ -160,9 +172,11 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         return {
           repositories: await Promise.all(repositories.map(async (repository) => {
             const projectId = repository.project.id;
-            const overview = await integration.overview(id, projectId);
+            const [integrationOverview, deliveryOverview] = await Promise.all([
+              integration.overview(id, projectId), delivery.overview(id, projectId),
+            ]);
             return { ...repository, dispatches: dispatchesByProject.get(projectId) ?? [],
-              ...(overview && { integration: overview }) };
+              integration: integrationOverview, delivery: deliveryOverview };
           })),
           pendingApprovals: pendingApprovals + pendingDispatches + nativeRequests.pending(id),
         };
@@ -357,14 +371,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           resultRecorded: (id, project) => integration.wake(id, project),
         });
         integration = new IntegrationService({
-          state, store, dispatches,
-          readRepository: async (id, project) => {
-            const repository = await showRepository(store.repository(id, project));
-            if (repository.state !== "registered") {
-              throw new TaskError(4, repository.diagnostic ?? "Registered integration repository changed");
-            }
-            return repository.project;
-          },
+          state, store, dispatches, readRepository: readRegisteredRepository,
           checkAuthority: async (dispatch) => {
             const { authority, role, target, harness, taskId } = dispatch;
             const current = await readAuthority(authority.scope, role, target.project.id, harness, taskId);
@@ -374,6 +381,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
             }
           },
         });
+        delivery = new DeliveryService({ state, store, readRepository: readRegisteredRepository });
         orchestration = new Orchestration({
           store, dispatches,
           repositories: (id) => Promise.all(store.repositories(id).map(showRepository)),
@@ -395,7 +403,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     nativeRequests.close();
     server.close();
     await taskTools.close();
-    await Promise.all([dispatches.close(), integration.close()]);
+    await Promise.all([dispatches.close(), integration.close(), delivery.close()]);
     store.close();
   };
   return { close };

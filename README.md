@@ -110,6 +110,18 @@ lounge task integration-repair TASK --project PROJECT --sequence RECEIPT_NUMBER 
 
 守护进程在更新整合引用时中断，重启会先显示观察到的结果。选择用新的整合请求重试后，Lounge 才会再运行检查。
 
+### 交付到已授权的本地分支
+
+为任务的每个仓库显式授权已有的本地分支。之后可在该仓库的 TUI 详情按 `d` 交付，或用 CLI 发起单个仓库的交付。
+
+```sh
+lounge task delivery-authorize TASK --project PROJECT --branch release
+lounge task deliver TASK --project PROJECT --request-id REQUEST_ID
+lounge task delivery-list TASK --json
+```
+
+Lounge 将当前已验收的集成提交与目标分支组合，在独立工作树重新运行项目检查。目标被检出、有未提交的修改、发生冲突或缺少授权时，回执保留阻塞原因。处理阻塞后，用新的请求 ID 重试该仓库。用 `lounge task delivery-revoke TASK --project PROJECT` 可撤销分支授权。
+
 ## 目录
 
 - `AGENTS.md`：轻量入口和跨仓库边界。

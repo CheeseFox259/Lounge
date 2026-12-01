@@ -94,6 +94,7 @@ class TaskTerminal implements Component {
   #pickerOrigin: Page = "conversation";
   #editingScope = false;
   #repairAttempt?: { sequence: number; requestId: string };
+  #deliveryAttempt?: { key: string; requestId: string };
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
@@ -489,7 +490,7 @@ class TaskTerminal implements Component {
       if (this.#connectionError || events.some((event) =>
         event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated" ||
         event.type === "codex.request.updated" || event.type === "dispatch.handoff" ||
-        event.type === "integration.updated")) {
+        event.type === "integration.updated" || event.type === "delivery.updated")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
@@ -643,6 +644,21 @@ class TaskTerminal implements Component {
     }
     await call(this.#socket, "integration.repair", { id: task.id, project: repository.project.id, ...this.#repairAttempt });
     this.#repairAttempt = undefined;
+    await this.#poll();
+  }
+
+  async #deliverRepository(): Promise<void> {
+    const task = this.#task;
+    const repository = this.#selectedRepository();
+    const delivery = repository?.delivery;
+    const target = delivery?.target;
+    if (!task || !repository || !target || ["checking", "advancing"].includes(delivery.state)) return;
+    const key = `${task.id}/${target.id}`;
+    if (this.#deliveryAttempt?.key !== key) this.#deliveryAttempt = { key, requestId: randomUUID() };
+    await call(this.#socket, "delivery.submit", {
+      id: task.id, project: repository.project.id, requestId: this.#deliveryAttempt.requestId, authorizationId: target.id,
+    });
+    this.#deliveryAttempt = undefined;
     await this.#poll();
   }
 
@@ -831,6 +847,7 @@ class TaskTerminal implements Component {
       if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       if (data === "r") void this.#refreshRepositoryView();
       if (data === "p") void this.#navigate(() => this.#repairConflict());
+      if (data === "d") void this.#navigate(() => this.#deliverRepository());
     }
     this.#render();
   }
@@ -895,6 +912,10 @@ class TaskTerminal implements Component {
     const compactCounts = `${this.#repositories.length} repos · ${this.#pendingApprovals} pending`;
     const combined = `${counts} · ${task}`;
     const lines = combined.length <= width ? [combined] : [counts.length <= width ? counts : compactCounts, task];
+    if (this.#repositories.some(({ delivery }) => delivery?.target || delivery?.receipt)) {
+      const delivered = this.#repositories.filter(({ delivery }) => delivery?.state === "delivered").length;
+      lines.push(`Delivery ${delivered}/${this.#repositories.length}`);
+    }
     if (this.#page === "repository-picker") lines.push("Add registered repository");
     return lines.map((line) => truncateToWidth(display(line), width));
   }
@@ -938,6 +959,7 @@ class TaskTerminal implements Component {
       const dispatches = repository?.dispatches?.map(({ harness, state, runId, id, worktree }) =>
         `${harness} · ${state} · ${runId ?? id}\nWorktree  ${worktree}`).join("\n\n");
       const integration = repository?.integration;
+      const delivery = repository?.delivery;
       const integrated = integration?.receipts.map(({ sequence, state, source, candidateCommit, candidateWorktree,
         previousCommit, observedCommit, conflictPaths, repairOf, diagnostic, sourceCheckExits, candidateCheckExits }, index) => [
         `Integration #${sequence} · ${state}`,
@@ -958,6 +980,10 @@ class TaskTerminal implements Component {
       ].filter(Boolean).join("\n"));
       body = project ? [
         `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
+        delivery?.target || delivery?.receipt || integration ? `Delivery  ${delivery?.state ?? "unauthorized"}${
+          delivery?.target ? ` · ${delivery.target.ref.slice("refs/heads/".length)}` : ""}` : undefined,
+        delivery?.diagnostic ?? (delivery?.receipt?.state === delivery?.state ? delivery?.receipt?.diagnostic : undefined),
+        delivery?.target && delivery.receipt && `Delivery receipt  ${delivery.receipt.requestId}`,
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
         `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
@@ -967,8 +993,9 @@ class TaskTerminal implements Component {
         dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
       const repair = integration?.receipts[0]?.state === "conflict" ? "P Repair conflict · " : "";
+      const deliver = delivery?.target && !["checking", "advancing"].includes(delivery.state) ? "D Deliver · " : "";
       help = this.#editingScope ? "Enter Link scope · Esc Cancel"
-        : `${repair}F10 Codex Sessions · F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation`;
+        : `${repair}${deliver}F10 Codex Sessions · F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation`;
     } else if (this.#agent) {
       const { dispatch, output, runId } = this.#agent;
       const { ref, resolvedRef, worktree } = dispatch.target;

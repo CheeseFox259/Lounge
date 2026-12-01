@@ -60,6 +60,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/dispatch-worktree.ts", "runtime/dispatch-codex.ts", "runtime/dispatch-handoff.ts",
     "runtime/integration-protocol.ts", "runtime/integration-store.ts", "runtime/integration-git.ts",
     "runtime/integration-service.ts",
+    "runtime/delivery-protocol.ts", "runtime/delivery-store.ts", "runtime/delivery-service.ts",
     "runtime/codex/line-reader.ts", "runtime/codex/transport.ts", "runtime/codex/thread.ts",
     "runtime/codex/native-request-panel.ts", "runtime/codex/native-requests.ts", "runtime/codex/native-request-types.ts",
     "runtime/codex/turn.ts", "runtime/codex/types.ts", "runtime/codex/PASEO-LICENSE",
