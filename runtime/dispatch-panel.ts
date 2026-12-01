@@ -175,6 +175,7 @@ export class DispatchPanel {
     const name = detail.harness === "codex" ? "Codex" : "Pi";
     return [
       `${name} dispatch · ${detail.state}`, `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
+      ...(detail.retryOf ? [`Replaces dispatch  ${detail.retryOf}`] : []),
       `Starting point  ${target.resolvedRef || target.ref} · ${target.commit}`, `Worktree  ${target.worktree}`,
       `Role  ${detail.role}`, `Preset  ${authority.preset.id} · ${authority.preset.revision}`,
       `Approved scope  ${authority.scope}`, `Device grant  ${authority.grant}`,

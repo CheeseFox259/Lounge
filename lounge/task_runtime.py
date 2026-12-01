@@ -75,11 +75,31 @@ def add_commands(commands, flags):
             parser.add_argument("--ref", default="HEAD")
             parser.add_argument("--project")
             parser.add_argument("--harness", default="pi")
+            parser.add_argument("--retry-of")
         if action in {"dispatch-show", "dispatch-decide"}:
             parser.add_argument("dispatch")
         if action == "dispatch-decide":
             parser.add_argument("digest")
             parser.add_argument("decision", choices=("approve", "deny"))
+
+
+    for action, description in (
+        ("run-status", "Read repositories and dispatch statuses"),
+        ("event-wait", "Read or briefly wait for dispatch and result events"),
+        ("result-read", "Read work evidence returned to the task"),
+        ("result-publish", "Forward an existing result to the task"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        if action == "event-wait":
+            parser.add_argument("--after", type=int, default=0)
+            parser.add_argument("--dispatch")
+            parser.add_argument("--wait-ms", type=int, default=0)
+        if action in {"result-read", "result-publish"}:
+            parser.add_argument("--run", required=action == "result-publish")
+        if action == "result-publish":
+            parser.add_argument("--request-id", required=True)
+            parser.add_argument("--note")
 
 
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
@@ -250,8 +270,15 @@ def run(layout: Layout, args) -> Result | None:
         params["after"] = args.after
     if args.action == "send":
         params.update(message=args.message, requestId=args.request_id or str(uuid4()))
+    if args.action in {"run-status", "event-wait", "result-read", "result-publish"}:
+        keys = {"id": "id", "after": "after", "dispatch": "dispatch", "wait_ms": "waitMs", "run": "run",
+                "request_id": "requestId", "note": "note"}
+        params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
+        return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     if args.action.startswith("dispatch-"):
         keys = ("id", "scope", "role", "instructions", "ref", "project", "harness", "dispatch", "digest", "decision")
         params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
+        if (retry_of := getattr(args, "retry_of", None)) is not None:
+            params["retryOf"] = retry_of
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     return Result(_call(endpoint, args.action, params))

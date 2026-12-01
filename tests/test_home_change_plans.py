@@ -193,7 +193,8 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         self.assertNotEqual(forbidden["status"], "ok")
         self.assertTrue(forbidden["diagnostics"])
         self.assertEqual(self.command("project", "show", "demo")["project"]["name"], "demo")
-        self.assertEqual({tool["function"]["name"] for tool in self.requests[0]["tools"]}, {
+        self.assertEqual({tool["function"]["name"] for tool in self.requests[0]["tools"]
+                          if tool["function"]["name"].startswith("home_")}, {
             "home_project_read", "home_project_preview", "home_knowledge_read", "home_knowledge_preview",
             "home_preset_read", "home_preset_preview",
         })

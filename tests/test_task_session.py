@@ -165,25 +165,24 @@ class TaskSessionFixture:
         self.addCleanup(server.shutdown)
         self.addCleanup(self.release.set)
 
-
-
-@unittest.skipUnless(shutil.which("node") and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
-                     "Install the locked task runtime with npm ci --prefix runtime")
-class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
-    def prepare_dispatch(self, scope=("read", "write", "shell")):
+    def prepare_dispatch(self, scope=("read", "write", "shell"), role="minimal-coding"):
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         commit = ["git", "-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "commit", "-qm"]
         subprocess.run([*commit, "initial"], check=True)
         flags = ("--harness", "pi", "--operation", "read", "--operation", "write", "--operation", "shell")
         scope_flags = ("--harness", "pi", *(part for operation in scope for part in ("--operation", operation)))
         for command in (("project", "grant", "demo", *flags),
-                        ("door", "scope", "ready", "--project", "demo", "--role", "minimal-coding", *scope_flags)):
+                        ("door", "scope", "ready", "--project", "demo", "--role", role, *scope_flags)):
             plan = self.command(*command)["plan"]
             self.command(*command, "--apply", plan["digest"])
         self.addCleanup(lambda: self.command("task", "stop"))
         self.command("task", "start", "demo", "--id", "development")
         return commit
 
+
+@unittest.skipUnless(shutil.which("node") and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
+                     "Install the locked task runtime with npm ci --prefix runtime")
+class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "Managed Pi confinement uses the macOS sandbox")
     def test_dispatch_requires_each_approval_and_rejects_git_drift(self):
         self.model_endpoint()

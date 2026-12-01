@@ -7,6 +7,8 @@ import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
 import type { DispatchAuthority } from "./dispatch-protocol.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
+import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
+import { orchestrationTools } from "./orchestration-tools.ts";
 import { replyTo } from "./task-model.ts";
 import { loungeSessionLocator, TaskError, taskId } from "./task-protocol.ts";
 import type { CuckooNotice, Project, RepositoryScope, Task, TaskEventData } from "./task-protocol.ts";
@@ -38,6 +40,7 @@ export type DaemonOptions = {
 export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop, desktop, onNotice }: DaemonOptions) {
   let store: TaskStore;
   let dispatches: DispatchService;
+  let orchestration: Orchestration;
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
@@ -62,6 +65,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
+    if (isOrchestrationMethod(request.method)) {
+      return orchestration.request(taskId(params.id), request.method, params);
+    }
     if (typeof request.method === "string" && request.method.startsWith("dispatch.")) {
       return dispatches.request(request.method, params);
     }
@@ -159,9 +165,12 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     try {
       answer = await replyTo(snapshot, messageId, text, (delta) => {
         if (!stopping) store.append(id, { type: "message.delta", messageId: assistantId, delta });
-      }, homeTools(runHome, home, state, (plan) => {
-        if (!stopping) store.append(id, { type: "home.plan.previewed", plan });
-      }));
+      }, [
+        ...homeTools(runHome, home, state, (plan) => {
+          if (!stopping) store.append(id, { type: "home.plan.previewed", plan });
+        }),
+        ...orchestrationTools(orchestration, id),
+      ]);
     } catch (error) {
       settleReply(snapshot.task, { type: "message.settled", messageId: assistantId, status: "failed",
         diagnostic: error instanceof Error ? error.message : "Lounge reply failed" });
@@ -251,6 +260,10 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
             return authority;
           },
         });
+        orchestration = new Orchestration({
+          store, dispatches,
+          repositories: (id) => Promise.all(store.repositories(id).map(showRepository)),
+        });
         resolve();
       } catch (error) {
         server.close();
@@ -264,6 +277,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     closed = true;
     stopping = true;
     dispatches.close();
+    orchestration.close();
     store.close();
     server.close();
   };

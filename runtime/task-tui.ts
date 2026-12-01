@@ -5,6 +5,7 @@ import {
   HStack, Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
+import type { ResultDelivery, WorkResult } from "./orchestration-protocol.ts";
 import { DispatchPanel } from "./dispatch-panel.ts";
 import { loungeSessionLocator, updateMessages, type SessionLocator, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
@@ -62,6 +63,8 @@ class TaskTerminal implements Component {
   readonly #scopeInput = new Input({ prompt: "Approved scope ID › " });
   readonly #messages = new Map<string, TaskMessage>();
   #homePlans: HomePlan[] = [];
+  #workResults: WorkResult[] = [];
+  #resultDeliveries: ResultDelivery[] = [];
   #catalog: CatalogEntry[] = [];
   #selection = 0;
   #repositories: RepositoryView[] = [];
@@ -178,7 +181,8 @@ class TaskTerminal implements Component {
   }
 
   async #open(id: string, expected?: SessionLocator): Promise<void> {
-    const { task, messages, lastSeq, homePlans = [] } = await call(this.#socket, "show", { id });
+    const { task, messages, lastSeq, homePlans = [], results = [], resultDeliveries = [] } =
+      await call(this.#socket, "show", { id });
     const destination = loungeSessionLocator(task);
     if (expected && (destination.taskId !== expected.taskId || destination.repositoryId !== expected.repositoryId ||
                      destination.sessionId !== expected.sessionId)) {
@@ -189,6 +193,8 @@ class TaskTerminal implements Component {
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
     this.#homePlans = homePlans;
+    this.#workResults = results;
+    this.#resultDeliveries = resultDeliveries;
     this.#lastSeq = lastSeq;
     this.#page = "conversation";
     this.#navigating = false;
@@ -360,6 +366,8 @@ class TaskTerminal implements Component {
         if (event.seq <= this.#lastSeq) continue;
         updateMessages(this.#messages, event);
         if (event.type === "home.plan.previewed") this.#homePlans.push(event.plan);
+        if (event.type === "result.recorded") this.#workResults.push(event.result);
+        if (event.type === "result.forwarded") this.#resultDeliveries.push(event.delivery);
       }
       this.#lastSeq = lastSeq;
       if (this.#connectionError || events.some((event) =>
@@ -624,11 +632,20 @@ class TaskTerminal implements Component {
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
       help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
     } else {
-      body = [...this.#messages.values()].map(({ role, status, text, diagnostic }) => {
+      const messages = [...this.#messages.values()].map(({ role, status, text, diagnostic, at }) => {
         const name = role === "user" ? "You" : "Lounge";
         const state = status === "complete" ? "" : ` · ${status}`;
-        return `${name}${state}\n${text}${diagnostic ? `\n${diagnostic}` : ""}`;
-      }).join("\n\n");
+        return { at, text: `${name}${state}\n${text}${diagnostic ? `\n${diagnostic}` : ""}` };
+      });
+      const results = this.#workResults.map(({ projectId, outcome, summary, disposition, runId, at }) => {
+        const late = disposition === "late" ? " · late" : "";
+        return { at, text: `Work result · ${projectId} · ${outcome}${late}\nRun ${runId}\n${summary}` };
+      });
+      const deliveries = this.#resultDeliveries.map(({ resultId, note, at }) => ({
+        at, text: `Result forwarded · ${resultId}${note ? `\n${note}` : ""}`,
+      }));
+      body = [...messages, ...results, ...deliveries].sort((left, right) => left.at - right.at)
+        .map(({ text }) => text).join("\n\n");
       const plan = this.#homePlans.at(-1);
       if (plan) body += `\n\nHome Change Plan · ${plan.command}\n${plan.digest}`;
       const review = plan ? " · F5 Review Plan" : "";

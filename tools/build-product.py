@@ -60,6 +60,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/codex/line-reader.ts", "runtime/codex/transport.ts", "runtime/codex/thread.ts",
     "runtime/codex/turn.ts", "runtime/codex/types.ts", "runtime/codex/PASEO-LICENSE",
     "docs/codex-dispatch.md",
+    "runtime/orchestration.ts", "runtime/orchestration-protocol.ts", "runtime/orchestration-tools.ts",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {

@@ -3,13 +3,14 @@ import { lstat, mkdir, realpath } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { TaskError, type Project } from "./task-protocol.ts";
+import type { WorkEvidence } from "./orchestration-protocol.ts";
 import type { DispatchTarget } from "./dispatch-protocol.ts";
 
 const exec = promisify(execFile);
 const git = "/usr/bin/git";
 const gitEnvironment = {
   PATH: "/usr/bin:/bin", LANG: "C", GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1",
-  GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1",
+  GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1", GIT_TERMINAL_PROMPT: "0", GIT_NO_LAZY_FETCH: "1",
 };
 
 async function command(root: string, args: string[]): Promise<string> {
@@ -50,15 +51,20 @@ export async function privateRunDirectory(path: string, reuse = false): Promise<
   }
 }
 
+async function filterOverrides(root: string): Promise<string[]> {
+  const filters = await command(root, ["config", "--list", "--name-only"]);
+  const drivers = new Set(filters.split("\n").map((key) => /^filter\.(.+)\.(?:process|smudge|clean|required)$/.exec(key)?.[1])
+    .filter((name): name is string => Boolean(name)));
+  return [...drivers].flatMap((name) => ["-c", `filter.${name}.process=`, "-c", `filter.${name}.smudge=`,
+    "-c", `filter.${name}.clean=`,
+    "-c", `filter.${name}.required=false`]);
+}
+
 export async function createDispatchWorktree(target: DispatchTarget): Promise<void> {
   const root = target.project.gitRoot!;
   // A checkout may execute configured smudge/process filters. Disable every such driver
   // as well as hooks and fsmonitor. Repository config is consulted for Git itself.
-  const filters = await command(root, ["config", "--list", "--name-only"]);
-  const drivers = new Set(filters.split("\n").map((key) => /^filter\.(.+)\.(?:process|smudge|clean|required)$/.exec(key)?.[1])
-    .filter((name): name is string => Boolean(name)));
-  const overrides = [...drivers].flatMap((name) => ["-c", `filter.${name}.process=`, "-c", `filter.${name}.smudge=`,
-    "-c", `filter.${name}.required=false`]);
+  const overrides = await filterOverrides(root);
   await command(root, [...overrides, "-c", "submodule.recurse=false", "worktree", "add", "--detach", "--",
     target.worktree, target.commit]);
   const [actual, head, common, sourceCommon, metadata] = await Promise.all([
@@ -71,6 +77,29 @@ export async function createDispatchWorktree(target: DispatchTarget): Promise<vo
   if (actual !== target.worktree || head !== target.commit || resolve(common) !== resolve(sourceCommon) || !metadata.isFile()) {
     throw new TaskError(4, "Created worktree did not match the approved checkout and commit");
   }
+}
+
+export async function inspectWorkEvidence(target: DispatchTarget): Promise<NonNullable<WorkEvidence["git"]>> {
+  const { worktree } = target;
+  const root = target.project.gitRoot!;
+  const [actual, top, common, sourceCommon, metadata] = await Promise.all([
+    realpath(worktree),
+    command(worktree, ["rev-parse", "--show-toplevel"]),
+    command(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    command(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    lstat(join(worktree, ".git")),
+  ]);
+  if (actual !== worktree || top !== worktree || resolve(common) !== resolve(sourceCommon) || !metadata.isFile()) {
+    throw new TaskError(4, "Result worktree no longer matches the approved repository");
+  }
+  const [headCommit, status] = await Promise.all([
+    command(worktree, ["rev-parse", "--verify", "HEAD^{commit}"]),
+    filterOverrides(worktree).then((flags) => command(worktree, [
+      ...flags, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all",
+    ])),
+  ]);
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headCommit)) throw new TaskError(4, "Invalid result commit");
+  return { headCommit, clean: status === "" };
 }
 
 export function gitDiagnostic(error: unknown): string {

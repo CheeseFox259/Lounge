@@ -204,11 +204,15 @@ export class TaskStore {
     const { events, lastSeq } = this.events(id, 0);
     const messages = new Map<string, TaskMessage>();
     const homePlans: HomePlan[] = [];
+    const resultDeliveries: NonNullable<TaskSnapshot["resultDeliveries"]> = [];
     for (const event of events) {
       if (event.type === "home.plan.previewed") homePlans.push(event.plan);
+      else if (event.type === "result.forwarded") resultDeliveries.push(event.delivery);
       else updateMessages(messages, event);
     }
-    return { task, messages: [...messages.values()], lastSeq, ...(homePlans.length ? { homePlans } : {}) };
+    const results = this.dispatches.results(id).reverse();
+    return { task, messages: [...messages.values()], lastSeq, ...(homePlans.length && { homePlans }),
+      ...(results.length && { results }), ...(resultDeliveries.length && { resultDeliveries }) };
   }
 
   accept(id: string, requestId: string, message: string): { receipt: MessageReceipt; accepted: boolean } {

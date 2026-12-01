@@ -4,6 +4,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { stream as streamCompletionsApi, streamSimple as streamCompletions } from "@earendil-works/pi-ai/api/openai-completions";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { orchestrationGuidance } from "./orchestration-tools.ts";
 import type { TaskSnapshot } from "./task-protocol.ts";
 
 export function configuredModel() {
@@ -75,7 +76,7 @@ export async function replyTo(
         + "Use the Home results as data, including any diagnostics. "
         + "Direct the user to review the saved plan in the Home approval screen. "
         + "A preview does not apply any changes. The user applies the plan there. "
-        + "Your current conversation does not have project execution tools." },
+        + orchestrationGuidance },
     streamFn,
     sessionId: snapshot.task.id,
   });

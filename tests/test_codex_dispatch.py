@@ -208,6 +208,9 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.command(*approve)["receipt"], receipt)
         self.command("task", "stop")
         self.assertEqual(settled()["dispatch"], result)
+        report, = self.command("task", "result-read", "development", "--run", receipt["runId"])["results"]
+        self.assertEqual(report["outcome"], "unknown")
+        self.assertEqual(report["source"]["codex"], result["codex"])
         self.assertEqual((native / "starts").read_text(), "app-server\n")
         events = self.command("task", "events", "development", "--after", "0")["events"]
         self.assertTrue(any(event["type"] == "dispatch.updated" and event["state"] == "unknown"
