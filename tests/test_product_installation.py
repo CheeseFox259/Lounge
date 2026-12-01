@@ -319,22 +319,22 @@ class ProductInstallationTest(unittest.TestCase):
         self.run_command(*command, "--apply", plan["digest"])
         self.assertEqual(json.loads(self.run_command(*command))["facts"]["plan"]["steps"], [])
 
-    def interrupt_after_replace(self, command, key, path):
-        fault = self.root / "fault injection"
+    def interrupt_after_change(self, command, key, path, method="replace"):
+        fault = self.root / f"interrupt after {method}"
         fault.mkdir()
         (fault / "sitecustomize.py").write_text(
             "import os, signal\n"
-            "replace = os.replace\n"
-            "def interrupt(source, destination):\n"
-            "    result = replace(source, destination)\n"
-            "    if os.fspath(destination) == os.environ['LOUNGE_INTERRUPT_AFTER_REPLACE']:\n"
+            f"change = os.{method}\n"
+            "def interrupt(*args, **kwargs):\n"
+            "    result = change(*args, **kwargs)\n"
+            "    if os.fspath(args[-1]) == os.environ['LOUNGE_INTERRUPT_AFTER_CHANGE']:\n"
             "        os.kill(os.getpid(), signal.SIGKILL)\n"
             "    return result\n"
-            "os.replace = interrupt\n"
+            f"os.{method} = interrupt\n"
         )
         self.run_command(*command, "--apply", key, code=-signal.SIGKILL,
                          env={**self.env, "PYTHONPATH": str(fault),
-                              "LOUNGE_INTERRUPT_AFTER_REPLACE": str(path)})
+                              "LOUNGE_INTERRUPT_AFTER_CHANGE": str(path)})
 
     def test_interrupted_upgrade_resumes_only_when_inputs_still_match(self):
         previous_digest, previous = self.historical_installation()
@@ -345,7 +345,7 @@ class ProductInstallationTest(unittest.TestCase):
         launcher = Path(previous["launcher"])
         old_launcher = launcher.read_bytes()
         key = plan["digest"]
-        self.interrupt_after_replace(upgrade, key, launcher)
+        self.interrupt_after_change(upgrade, key, launcher)
         repair = (*command, "repair", "--operation", key, "--json")
         self.assertNotEqual(launcher.read_bytes(), old_launcher)
         self.assertEqual(self.installed("status")["facts"]["installation"]["manifestDigest"], previous_digest)
@@ -363,7 +363,7 @@ class ProductInstallationTest(unittest.TestCase):
         launcher = Path(previous["launcher"])
         old_launcher = launcher.read_bytes()
         key = plan["digest"]
-        self.interrupt_after_replace(upgrade, key, launcher)
+        self.interrupt_after_change(upgrade, key, launcher)
         bundled_template = bundle / "templates/AGENTS.md"
         bundled_template.write_text("Candidate changed after interruption\n")
         repair = (*command, "repair", "--operation", key, "--json")
@@ -537,8 +537,8 @@ class ProductInstallationTest(unittest.TestCase):
         self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
         self.assertEqual(self.install(bundle)["facts"]["plan"]["steps"], [])
 
-    def test_large_product_keeps_exact_recovery_state_after_file_write(self):
-        bundle = self.extract(self.archive("large-product")[0])
+    def large_bundle(self, name):
+        bundle = self.extract(self.archive(name)[0])
         manifest_path = bundle / "product-manifest.json"
         manifest = json.loads(manifest_path.read_bytes())
         for index in range(260):
@@ -549,11 +549,15 @@ class ProductInstallationTest(unittest.TestCase):
             target.write_bytes(file.content)
             manifest["files"].append({"path": name, "kind": "product", "license": "MIT", **file.state()})
         manifest_path.write_bytes(payload(manifest))
+        return bundle
+
+    def test_large_product_keeps_exact_recovery_state_after_file_write(self):
+        bundle = self.large_bundle("large-product")
         plan = self.install(bundle)["facts"]["plan"]
         fixture = [step for step in plan["steps"] if step["path"].startswith("fixture/")]
         previous, interrupted, pending = (Path(step["target"]) for step in fixture[39:42])
         command = (*self.install_command(bundle), "--json")
-        self.interrupt_after_replace(command, plan["digest"], interrupted)
+        self.interrupt_after_change(command, plan["digest"], interrupted)
         self.assertTrue(previous.is_file())
         self.assertTrue(interrupted.is_file())
         self.assertFalse(pending.exists())
@@ -568,3 +572,36 @@ class ProductInstallationTest(unittest.TestCase):
             stream.write(b"\x00")  # An interruption before a complete journal record.
         self.run_command(*repair, "--apply", plan["digest"])
         self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+
+    def test_incoming_archive_recovers_large_upgrade_without_legacy_launcher_modifying_it(self):
+        _, previous = self.historical_installation()
+        bundle = self.large_bundle("large-upgrade")
+        command = (str(bundle / "bin/lounge"), "--home", str(self.home))
+        upgrade = (*command, "upgrade", "--from", str(bundle), "--json")
+        plan = json.loads(self.run_command(*upgrade))["facts"]["plan"]
+        key = plan["digest"]
+        candidate = Path(plan["intent"]["productRoot"])
+        interrupted = candidate / "fixture/0039.txt"
+        self.interrupt_after_change(upgrade, key, interrupted)
+        self.assertEqual(self.installed("status")["facts"]["installation"], previous)
+        self.assertEqual(interrupted.read_text(), "fixture 39\n")
+
+        legacy = self.installed("repair", "--operation", key, "--rollback", "--apply", key, code=4)
+        self.assertIn("Unsupported operation journal schemaVersion", legacy["diagnostics"][0])
+        repair = (*command, "repair", "--operation", key, "--json")
+        self.assertTrue(json.loads(self.run_command(*repair))["facts"]["canResume"])
+        rollback = json.loads(self.run_command(*repair, "--rollback"))["facts"]["plan"]
+        self.assertIn(str(interrupted), {step["target"] for step in rollback["steps"]})
+        self.interrupt_after_change((*repair, "--rollback"), rollback["digest"], interrupted, method="unlink")
+        recovery = json.loads(self.run_command(*repair))["facts"]
+        self.assertEqual(recovery["operation"]["state"], "rolling-back")
+        self.assertFalse(recovery["canResume"])
+        self.assertTrue(recovery["canRollback"])
+        self.assertFalse(interrupted.exists())
+        self.assertTrue((candidate / "fixture/0038.txt").is_file())
+
+        result = json.loads(self.run_command(*repair, "--rollback", "--apply", rollback["digest"]))["facts"]
+        self.assertEqual(result["operation"]["state"], "rolled-back")
+        self.assertFalse(any(path.is_file() for path in candidate.rglob("*")))
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
+        self.assertEqual(self.installed("status")["facts"]["installation"], previous)

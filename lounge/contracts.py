@@ -30,10 +30,10 @@ PRODUCT_GENERATORS = {
 }
 
 
-def record(value: object, fields: str, label: str, *, code: int = 4) -> dict:
+def record(value: object, fields: str, label: str, *, code: int = 4, schema_versions: tuple[int, ...] = (1,)) -> dict:
     if not isinstance(value, dict) or set(value) != set(fields.split()) | {"schemaVersion"}:
         raise LoungeError(code, f"Invalid {label} fields")
-    if type(value["schemaVersion"]) is not int or value["schemaVersion"] != 1:
+    if type(value["schemaVersion"]) is not int or value["schemaVersion"] not in schema_versions:
         raise LoungeError(code, f"Unsupported {label} schemaVersion")
     return value
 

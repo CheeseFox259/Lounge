@@ -61,5 +61,5 @@ lounge doctor
 - `lounge status --json` 显示回执、版本、清单摘要、Home、入口和已选适配状态。应用后的文件摘要由操作日志逐项记录，适配器或回执被替换前的内容保存在私有 Local State。
 - `lounge doctor` 检查入口和 Product 文件，报告内容漂移或中断操作。查看 `dependency-missing` 项时，先确认对应 CLI 仍安装在回执记录的位置。如果路径改变，使用固定发行物和 `--harness` 生成新计划。
 - 若目标路径被修改、存在同名启动器或经过符号链接，安装报告冲突。先核对报告中的目标和所有者，再从安全路径生成新计划。
-- 中断后使用归档内的 `bin/lounge --home HOME repair --operation DIGEST` 查看状态。显示可续作时，在相同命令中加 `--apply DIGEST`。升级或卸载要回退时，先加 `--rollback` 生成恢复计划，再用 `--rollback --apply RECOVERY_DIGEST` 应用。安装回退使用原操作摘要 `--rollback --apply DIGEST`。诊断会列出已经变化的路径，恢复保留该处的用户内容。
+- 中断后，使用发起操作的归档内 `bin/lounge --home HOME repair --operation DIGEST` 查看状态。升级中断时使用新版本的归档入口，旧版本的已安装入口可能无法读取新写入的日志。显示可续作时，在相同命令中加 `--apply DIGEST`。升级或卸载要回退时，先加 `--rollback` 生成恢复计划，再用 `--rollback --apply RECOVERY_DIGEST` 应用。安装回退使用原操作摘要 `--rollback --apply DIGEST`。诊断会列出已经变化的路径，恢复保留该处的用户内容。
 - 若预检报告归档多了文件或内容、文件模式、摘要有变，重新验证归档，再解压到空目录。

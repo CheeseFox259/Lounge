@@ -14,7 +14,7 @@ from uuid import uuid4
 from .contracts import file_state, record, sha256
 from .dependencies import dependency_state
 from .files import (File, checked_path, digest, digest_file, directory_identity, inspect_file, payload, private_directory,
-                    read_document, relative, sync_directory, write_document, write_file)
+                    read_document, relative, write_document, write_file)
 from .result import LoungeError, Result
 
 
@@ -22,8 +22,8 @@ PLAN_FIELDS = ("operationId scope intent inputDigest createdAt expiresAt steps d
                "externalEffects preconditions")
 JOURNAL_STATES = ("applying", "completed", "rolling-back", "rolled-back", "partial")
 STEP_STATES = ("pending", "writing", "completed", "failed", "rolled-back", "needs-recovery")
-# Large Products use fixed-width journal updates so each file write can keep its
-# recovery checkpoint without serializing the entire inventory each time.
+# Version 2 requires fixed-width progress updates. Older launchers reject it,
+# so recovery cannot mistake the base snapshot for the current state.
 JOURNAL_UPDATE = Struct(">qB")
 LARGE_JOURNAL_STEPS = 256
 
@@ -63,24 +63,25 @@ def read_journal(path: Path, key: str) -> dict | None:
     value = read_document(path)
     if value is None:
         return None
-    journal = record(value, "digest scope state steps", "operation journal")
+    journal = record(value, "digest scope state steps", "operation journal", schema_versions=(1, 2))
     if journal["digest"] != key or journal["state"] not in JOURNAL_STATES or not isinstance(journal["steps"], list):
         raise LoungeError(4, f"Invalid operation journal at {path}")
     for step in journal["steps"]:
         if (not isinstance(step, dict) or set(step) != {"target", "state"}
                 or step["state"] not in STEP_STATES or not isinstance(step["target"], str)):
             raise LoungeError(4, f"Invalid operation journal step at {path}")
-    if journal["state"] in {"applying", "rolling-back", "partial"} and len(journal["steps"]) >= LARGE_JOURNAL_STEPS:
+    if journal["schemaVersion"] == 2:
         update_file = inspect_file(path.with_suffix(".updates"))
-        if update_file:
-            size = len(update_file.content) // JOURNAL_UPDATE.size * JOURNAL_UPDATE.size
-            for position, state in JOURNAL_UPDATE.iter_unpack(update_file.content[:size]):
-                if position == -1 and state < len(JOURNAL_STATES):
-                    journal["state"] = JOURNAL_STATES[state]
-                elif 0 <= position < len(journal["steps"]) and state < len(STEP_STATES):
-                    journal["steps"][position]["state"] = STEP_STATES[state]
-                else:
-                    raise LoungeError(4, f"Invalid operation journal update at {path}")
+        if update_file is None:
+            raise LoungeError(4, f"Missing operation journal progress at {path}")
+        size = len(update_file.content) // JOURNAL_UPDATE.size * JOURNAL_UPDATE.size
+        for position, state in JOURNAL_UPDATE.iter_unpack(update_file.content[:size]):
+            if position == -1 and state < len(JOURNAL_STATES):
+                journal["state"] = JOURNAL_STATES[state]
+            elif 0 <= position < len(journal["steps"]) and state < len(STEP_STATES):
+                journal["steps"][position]["state"] = STEP_STATES[state]
+            else:
+                raise LoungeError(4, f"Invalid operation journal update at {path}")
     return journal
 
 
@@ -176,14 +177,13 @@ class Operations:
         write_document(path, journal)
 
     def write_progress(self, path: Path, journal: dict, position: int = -1) -> None:
-        if len(journal["steps"]) < LARGE_JOURNAL_STEPS:
+        if journal["schemaVersion"] == 1:
             self.write_log(path, journal)
             return
         state = (JOURNAL_STATES.index(journal["state"]) if position == -1
                  else STEP_STATES.index(journal["steps"][position]["state"]))
         file = checked_path(path.parent, path.with_suffix(".updates").name)
-        new = not file.exists()
-        descriptor = os.open(file, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        descriptor = os.open(file, os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW)
         try:
             size = os.fstat(descriptor).st_size
             if trailing := size % JOURNAL_UPDATE.size:
@@ -191,8 +191,6 @@ class Operations:
             if os.write(descriptor, JOURNAL_UPDATE.pack(position, state)) != JOURNAL_UPDATE.size:
                 raise OSError(f"Incomplete operation journal update at {file}")
             os.fsync(descriptor)
-            if new:
-                sync_directory(file.parent)
         finally:
             os.close(descriptor)
 
@@ -382,9 +380,12 @@ class Operations:
             steps.append((target, before, after, observed))
         if journal is None:
             journal = {
-                "schemaVersion": 1, "digest": key, "scope": self.scope, "state": "applying",
+                "schemaVersion": 2 if len(steps) >= LARGE_JOURNAL_STEPS else 1,
+                "digest": key, "scope": self.scope, "state": "applying",
                 "steps": [{"target": str(target), "state": "pending"} for target, _, _, _ in steps],
             }
+            if journal["schemaVersion"] == 2:
+                write_file(log.with_suffix(".updates"), File(b"", 0o600))
             self.write_log(log, journal)
         write_document(self.active_path, {"digest": key})
         for position, (target, _, after, observed) in enumerate(steps):
@@ -410,7 +411,7 @@ class Operations:
             self.check_preconditions(plan["preconditions"])
         except (LoungeError, OSError) as error:
             return self.rollback(targets, journal, log, error)
-        journal["state"] = "completed"
+        journal.update(state="completed", schemaVersion=1)
         self.write_log(log, journal)
         return Result({"operation": journal})
 
@@ -443,6 +444,7 @@ class Operations:
         if partial:
             self.write_progress(log, journal)
         else:
+            journal["schemaVersion"] = 1
             self.write_log(log, journal)
         if partial:
             code = 5
