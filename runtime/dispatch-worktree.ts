@@ -18,6 +18,16 @@ async function command(root: string, args: string[]): Promise<string> {
   return stdout.trimEnd();
 }
 
+export async function readGitHead(root: string): Promise<string | undefined> {
+  try {
+    if (await command(root, ["rev-parse", "--show-toplevel"]) !== root) return;
+    return await command(root, ["symbolic-ref", "--quiet", "--short", "HEAD"]).catch(async () =>
+      `detached ${(await command(root, ["rev-parse", "--short", "--verify", "HEAD"]))}`);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function inspectDispatchTarget(project: Project, ref: string, worktree: string, requireVacant = true,
 ): Promise<DispatchTarget> {
   const root = project.gitRoot;

@@ -3,9 +3,11 @@ import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import {
   HStack, Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
-  truncateToWidth, type Component,
+  truncateToWidth, wrapTextWithAnsi, type Component,
 } from "@earendil-works/pi-tui";
 import { DispatchPanel } from "./dispatch-panel.ts";
+import type { Dispatch } from "./dispatch-protocol.ts";
+import { readGitHead } from "./dispatch-worktree.ts";
 import { loungeSessionLocator, updateMessages, type SessionLocator, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
 import { TerminalCuckoo } from "./terminal-cuckoo.ts";
@@ -23,30 +25,42 @@ function revealSelection(view: ScrollView, index: number): void {
   }
 }
 
-type SendAttempt = { taskId: string; text: string; requestId: string };
+type SendAttempt = { text: string; requestId: string };
+type ReadingPosition = { scrollTop: number; following: boolean };
+type Composer = { input: Input; attempt?: SendAttempt; reading?: ReadingPosition; head?: string };
+type AgentConversation = { dispatch: Dispatch; output: string; runId: string };
+type GroupEntry = { key: string; label: string; repositoryId?: string; agent?: { dispatchId: string; runId: string } };
 type ViewPosition = {
   page: Page;
   taskId?: string;
   selection: number;
-  groupSelection: number;
+  groupSelection: string;
   activeRepository?: string;
   navigating: boolean;
   repositoryScrollTop: number;
-  input: Input;
-  attempt?: SendAttempt;
-  scrollTop: number;
-  following: boolean;
-};
+  composer: Composer;
+  agent?: AgentConversation;
+} & ReadingPosition;
 
 function display(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "�");
+}
+
+function agentName(harness: string): string {
+  if (harness === "pi") return "Pi";
+  if (harness === "codex") return "Codex";
+  return harness;
 }
 
 class TaskTerminal implements Component {
   readonly #socket: string;
   readonly #homeCommand: readonly string[];
   readonly #tui: TuiAltScreen;
-  #input = this.#createInput();
+  readonly #composers = new Map<string, Composer>();
+  #composer = this.#createComposer("Lounge");
+  #agent?: AgentConversation;
+  #agentRead = 0;
+  #lastHeadRead = 0;
   readonly #heading: Component = { invalidate() {}, render: (width) => this.#renderHeading(width) };
   readonly #body = new Text("");
   readonly #footer = new Text("");
@@ -68,7 +82,7 @@ class TaskTerminal implements Component {
   #pendingApprovals = 0;
   #repositoryRead = 0;
   #lastRepositoryRead = 0;
-  #groupSelection = 0;
+  #groupSelection = "lounge";
   #activeRepository?: string;
   #navigating = false;
   #repositoryPicker: Project[] = [];
@@ -93,20 +107,20 @@ class TaskTerminal implements Component {
   #connectionError = "";
   #closed = false;
   #homeOpen = false;
-  #attempt?: SendAttempt;
 
   constructor(socketPath: string, homeCommand: readonly string[]) {
     this.#socket = socketPath;
     this.#homeCommand = homeCommand;
     this.#tui = new TuiAltScreen(new ProcessTerminal(), true);
     const editor: Component = {
-      invalidate: () => { this.#input.invalidate(); this.#scopeInput.invalidate(); this.#dispatch?.invalidate(); },
+      invalidate: () => { this.#composer.input.invalidate(); this.#scopeInput.invalidate(); this.#dispatch?.invalidate(); },
       render: (width) => {
         if (this.#cuckooView) return [];
+        if (this.#page === "conversation") return this.#renderEditor(width);
         if (this.#navigating && width < WIDE_TERMINAL) return [];
         if (this.#editingScope) return this.#scopeInput.render(width);
         if (this.#page === "dispatch") return this.#dispatch?.editor(width) ?? [];
-        return this.#page === "conversation" ? this.#input.render(width) : [];
+        return [];
       },
     };
     const body = new HStack([
@@ -124,11 +138,46 @@ class TaskTerminal implements Component {
     this.#tui.setFocus(this);
   }
 
-  #createInput(): Input {
-    const input = new Input({ prompt: "Send to Lounge › " });
-    input.onSubmit = (text) => void this.#send(text.trim());
+  #createComposer(name: string): Composer {
+    const input = new Input({ prompt: `Send to ${name} › ` });
+    input.onSubmit = (text) => void this.#send(text);
     input.focused = true;
-    return input;
+    return { input };
+  }
+
+  #selectComposer(task: Task): void {
+    const key = `${task.id}/${this.#agent?.runId ?? ""}`;
+    let composer = this.#composers.get(key);
+    if (!composer) {
+      composer = this.#createComposer(this.#agent ? agentName(this.#agent.dispatch.harness) : "Lounge");
+      this.#composers.set(key, composer);
+    }
+    this.#composer = composer;
+    this.#lastHeadRead = 0;
+  }
+
+  async #readRecipientHead(): Promise<void> {
+    const composer = this.#composer;
+    const root = this.#agent?.dispatch.target.worktree ?? this.#task?.project.gitRoot;
+    this.#lastHeadRead = Date.now();
+    const head = root ? await readGitHead(root) : "no Git branch";
+    if (this.#composer === composer) composer.head = head;
+  }
+
+  #saveReading(): void {
+    if (this.#page === "conversation" && !this.#cuckooView) {
+      this.#composer.reading = { scrollTop: this.#scroll.scrollTop, following: this.#scroll.isFollowingEnd };
+    }
+  }
+
+  #restoreReading(reading = this.#composer.reading): void {
+    if (!reading || reading.following) {
+      this.#scroll.scrollToEnd();
+      return;
+    }
+    this.#render();
+    this.#tui.renderNow();
+    this.#scroll.scrollTo(reading.scrollTop, { disableFollow: true });
   }
 
   async run(id: string, project: string): Promise<void> {
@@ -165,6 +214,7 @@ class TaskTerminal implements Component {
     const [{ tasks }, { projects }] = await Promise.all([
       call(this.#socket, "list"), call(this.#socket, "projects"),
     ]);
+    this.#saveReading();
     this.#catalog = [...tasks.map((task) => ({ task })), ...projects.map((project) => ({ project }))];
     this.#selection = 0;
     this.#page = "catalog";
@@ -184,7 +234,9 @@ class TaskTerminal implements Component {
                      destination.sessionId !== expected.sessionId)) {
       throw new Error("The Cuckoo reminder no longer matches this task session");
     }
+    this.#saveReading();
     this.#task = task;
+    this.#agent = undefined;
     this.#dispatch = undefined;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
@@ -193,12 +245,11 @@ class TaskTerminal implements Component {
     this.#page = "conversation";
     this.#navigating = false;
     this.#editingScope = false;
-    this.#groupSelection = 0;
+    this.#groupSelection = "lounge";
     this.#activeRepository = undefined;
-    this.#input = this.#createInput();
-    this.#attempt = undefined;
-    this.#scroll.scrollToEnd();
-    await this.#readRepositories(task);
+    this.#selectComposer(task);
+    await Promise.all([this.#readRepositories(task), this.#readRecipientHead()]);
+    this.#restoreReading();
   }
 
   async #readRepositories(task = this.#task): Promise<void> {
@@ -232,6 +283,7 @@ class TaskTerminal implements Component {
   async #pickRepository(): Promise<void> {
     const { projects } = await call(this.#socket, "projects");
     const current = new Set(this.#repositories.map(({ project }) => project.id));
+    this.#saveReading();
     this.#repositoryPicker = projects.filter((project) => !current.has(project.id));
     this.#pickerOrigin = this.#page;
     this.#page = "repository-picker";
@@ -245,7 +297,7 @@ class TaskTerminal implements Component {
     await call(this.#socket, "add-repository", { id: this.#task.id, project });
     await this.#readRepositories();
     this.#page = this.#pickerOrigin;
-    this.#scroll.scrollToEnd();
+    if (this.#page === "conversation") this.#restoreReading();
   }
 
   async #linkScope(scope: string): Promise<void> {
@@ -291,9 +343,10 @@ class TaskTerminal implements Component {
       this.#closeCuckoo();
       this.#restoreScroll(previous);
     } else {
-      this.#cuckooView = { page: this.#page, taskId: this.#task?.id, selection: this.#selection, input: this.#input,
+      this.#saveReading();
+      this.#cuckooView = { page: this.#page, taskId: this.#task?.id, selection: this.#selection, composer: this.#composer,
         groupSelection: this.#groupSelection, activeRepository: this.#activeRepository, navigating: this.#navigating,
-        repositoryScrollTop: this.#repositoryNavigation.scrollTop, attempt: this.#attempt,
+        repositoryScrollTop: this.#repositoryNavigation.scrollTop, agent: this.#agent,
         scrollTop: this.#scroll.scrollTop, following: this.#scroll.isFollowingEnd };
       this.#scroll.scrollTo(0, { disableFollow: true });
       this.#notice = "";
@@ -332,10 +385,11 @@ class TaskTerminal implements Component {
       this.#groupSelection = origin.groupSelection;
       this.#activeRepository = origin.activeRepository;
       this.#navigating = origin.navigating;
-      this.#input = origin.input;
-      this.#attempt = origin.attempt;
+      this.#composer = origin.composer;
+      this.#agent = origin.agent;
       this.#returnPosition = undefined;
       this.#closeCuckoo();
+      if (this.#agent && this.#task) await Promise.all([this.#refreshAgent(this.#task, this.#agent), this.#readRecipientHead()]);
       this.#restoreScroll(origin);
     });
   }
@@ -347,6 +401,19 @@ class TaskTerminal implements Component {
     this.#repositoryNavigation.scrollTo(position.repositoryScrollTop, { disableFollow: true });
     if (position.following) this.#scroll.scrollToEnd();
     else this.#scroll.scrollTo(position.scrollTop, { disableFollow: true });
+  }
+
+  async #refreshAgent(task: Task, agent: AgentConversation): Promise<void> {
+    const read = ++this.#agentRead;
+    const { id, target } = agent.dispatch;
+    const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: task.id, dispatch: id });
+    if (this.#task !== task || this.#agent !== agent || this.#agentRead !== read) return;
+    if (dispatch.id !== id || dispatch.taskId !== task.id ||
+      dispatch.receipt?.runId !== agent.runId || dispatch.target.project.id !== target.project.id) {
+      throw new Error("The open Agent session no longer matches this run");
+    }
+    agent.dispatch = dispatch;
+    agent.output = output;
   }
 
   async #poll(): Promise<void> {
@@ -362,12 +429,24 @@ class TaskTerminal implements Component {
         if (event.type === "home.plan.previewed") this.#homePlans.push(event.plan);
       }
       this.#lastSeq = lastSeq;
+      const agent = this.#agent;
+      if (agent && (this.#connectionError || events.some((event) =>
+        (event.type === "dispatch.output" || event.type === "dispatch.updated")
+        && event.dispatchId === agent.dispatch.id && event.runId === agent.runId
+        && event.projectId === agent.dispatch.target.project.id))) {
+        await this.#refreshAgent(task, agent);
+      }
       if (this.#connectionError || events.some((event) =>
         event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
         void this.#refreshRepositoryView();
+      }
+      if (this.#task !== task || this.#closed) return;
+      if (this.#page === "conversation" && !this.#cuckooView && Date.now() - this.#lastHeadRead >= REPOSITORY_REFRESH_MS) {
+        await this.#readRecipientHead();
+        this.#render();
       }
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
@@ -399,19 +478,27 @@ class TaskTerminal implements Component {
   }
 
   async #send(text: string): Promise<void> {
-    if (!this.#task || !text || this.#submitting) return;
-    const inputAtSend = this.#input.getValue();
+    const task = this.#task;
+    if (!task || !text.trim() || this.#submitting || this.#opening) return;
+    const composer = this.#composer;
+    const agent = this.#agent;
     this.#submitting = true;
     try {
-      const taskId = this.#task.id;
-      if (this.#attempt?.taskId !== taskId || this.#attempt.text !== text) {
-        this.#attempt = { taskId, text, requestId: randomUUID() };
+      if (composer.attempt?.text !== text) composer.attempt = { text, requestId: randomUUID() };
+      const { requestId } = composer.attempt;
+      if (agent) {
+        await call(this.#socket, "dispatch.continue", {
+          taskId: task.id, dispatchId: agent.dispatch.id, runId: agent.runId, requestId, message: text,
+        });
+      } else {
+        await call(this.#socket, "send", { id: task.id, requestId, message: text });
       }
-      await call(this.#socket, "send", { id: taskId, requestId: this.#attempt.requestId, message: text });
-      this.#attempt = undefined;
-      if (this.#input.getValue() === inputAtSend) this.#input.setValue("");
-      this.#notice = "";
-      this.#scroll.scrollToEnd();
+      composer.attempt = undefined;
+      if (composer.input.getValue() === text) composer.input.setValue("");
+      if (this.#page === "conversation" && this.#composer === composer) {
+        this.#notice = "";
+        this.#scroll.scrollToEnd();
+      }
       await this.#poll();
     } catch (error) {
       this.#notice = error instanceof Error ? error.message : "Message could not be sent";
@@ -427,7 +514,8 @@ class TaskTerminal implements Component {
     if (!cli) return;
     this.#homeOpen = true;
     this.#tui.stop({ preserveScreen: true });
-    const project = this.#hasGroups() ? this.#selectedRepository()?.project.id : undefined;
+    const project = this.#page === "project" ? this.#selectedRepository()?.project.id
+      : this.#page === "conversation" ? this.#agent?.dispatch.target.project.id ?? this.#task?.project.id : undefined;
     const target = approval ? ["--approval", approval] : project ? ["--context-project", project] : [];
     const child = spawn(cli, [...args, "tui", ...target], { stdio: "inherit" });
     child.once("close", (code) => {
@@ -444,18 +532,52 @@ class TaskTerminal implements Component {
 
   #handleGroupInput(data: string): void {
     if (matchesKey(data, "escape") || matchesKey(data, "tab")) this.#navigating = false;
-    if (matchesKey(data, "up")) this.#groupSelection = Math.max(0, this.#groupSelection - 1);
-    if (matchesKey(data, "down")) this.#groupSelection = Math.min(this.#repositories.length, this.#groupSelection + 1);
-    revealSelection(this.#repositoryNavigation, this.#groupSelection + 1);
-    if (matchesKey(data, "enter")) {
-      this.#activeRepository = this.#repositories[this.#groupSelection - 1]?.project.id;
-      this.#page = this.#activeRepository ? "project" : "conversation";
-      this.#navigating = false;
-      if (this.#activeRepository) {
-        this.#scroll.scrollTo(0, { disableFollow: true });
-        void this.#refreshRepositoryView();
-      } else this.#scroll.scrollToEnd();
+    const entries = this.#groupEntries();
+    const index = entries.findIndex(({ key }) => key === this.#groupSelection);
+    const offset = matchesKey(data, "up") ? -1 : matchesKey(data, "down") ? 1 : 0;
+    if (offset) {
+      const next = Math.max(0, Math.min(entries.length - 1, index + offset));
+      this.#groupSelection = entries[next]!.key;
+      revealSelection(this.#repositoryNavigation, next + 1);
     }
+    if (matchesKey(data, "enter") && !this.#opening && !this.#submitting) {
+      const entry = entries[index];
+      if (!entry) return;
+      if (entry.agent || entry.key === "lounge") void this.#navigate(() => this.#openConversation(entry));
+      else this.#openProject(entry.repositoryId);
+    }
+  }
+
+  async #openConversation(entry: GroupEntry): Promise<void> {
+    const task = this.#task;
+    if (!task) return;
+    let agent: AgentConversation | undefined;
+    if (entry.agent) {
+      const { dispatchId, runId } = entry.agent;
+      const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: task.id, dispatch: dispatchId });
+      if (dispatch.id !== dispatchId || dispatch.taskId !== task.id ||
+        dispatch.receipt?.runId !== runId || dispatch.target.project.id !== entry.repositoryId) {
+        throw new Error("The selected Agent session no longer matches this run");
+      }
+      agent = { dispatch, output, runId };
+    }
+    this.#saveReading();
+    this.#activeRepository = entry.repositoryId;
+    this.#agent = agent;
+    this.#page = "conversation";
+    this.#navigating = false;
+    this.#selectComposer(task);
+    await Promise.all([this.#readRecipientHead(), agent && this.#refreshAgent(task, agent)]);
+    this.#restoreReading();
+  }
+
+  #openProject(repositoryId?: string): void {
+    this.#saveReading();
+    this.#activeRepository = repositoryId;
+    this.#page = "project";
+    this.#navigating = false;
+    this.#scroll.scrollTo(0, { disableFollow: true });
+    void this.#refreshRepositoryView();
   }
 
   #handleCatalogInput(data: string): void {
@@ -479,14 +601,16 @@ class TaskTerminal implements Component {
     const task = this.#task;
     if (!task) return;
     const origin = this.#page === "project" ? "project" : "conversation";
-    const project = origin === "project" ? this.#selectedRepository()?.project : task.project;
+    const agent = origin === "conversation" ? this.#agent : undefined;
+    const project = origin === "project" ? this.#selectedRepository()?.project : agent?.dispatch.target.project ?? task.project;
     if (!project) return;
     const panel = new DispatchPanel(this.#socket, { ...task, project }, (scroll) => {
       if (this.#dispatch !== panel) return;
       if (scroll === "top") this.#scroll.scrollTo(0, { disableFollow: true });
       this.#render();
-    }, origin === "project");
+    }, origin === "project" || Boolean(agent));
     await panel.refresh();
+    this.#saveReading();
     this.#dispatch = panel;
     this.#dispatchOrigin = origin;
     this.#page = "dispatch";
@@ -515,35 +639,40 @@ class TaskTerminal implements Component {
       else if (matchesKey(data, "end") && !this.#dispatch.editing) this.#scroll.scrollToEnd();
       else if (!this.#dispatch.handleInput(data)) {
         this.#page = this.#dispatchOrigin;
-        if (this.#page === "conversation") this.#scroll.scrollToEnd();
+        if (this.#page === "conversation") this.#restoreReading();
         else this.#scroll.scrollTo(0, { disableFollow: true });
       }
     } else if (this.#editingScope) {
       if (matchesKey(data, "escape")) this.#editingScope = false;
       else this.#scopeInput.handleInput(data);
     } else if (matchesKey(data, "f3")) return this.#openHome();
-    else if (matchesKey(data, "f5") && this.#page === "conversation") {
+    else if (matchesKey(data, "f5") && this.#page === "conversation" && !this.#agent) {
       const plan = this.#homePlans.at(-1);
       if (plan) this.#openHome(plan.digest);
       return;
     } else if (this.#navigating) this.#handleGroupInput(data);
-    else if (matchesKey(data, "tab") && this.#hasGroups()) this.#navigating = true;
-    else if (matchesKey(data, "f6") && this.#hasGroups()) void this.#navigate(() => this.#openDispatch());
+    else if (matchesKey(data, "tab") && this.#hasGroups()) {
+      this.#navigating = true;
+      const index = this.#groupEntries().findIndex(({ key }) => key === this.#groupSelection);
+      if (index >= 0) revealSelection(this.#repositoryNavigation, index + 1);
+    } else if (matchesKey(data, "f6") && this.#hasGroups()) void this.#navigate(() => this.#openDispatch());
     else if (matchesKey(data, "f4") && this.#hasGroups()) void this.#navigate(() => this.#pickRepository());
     else if (matchesKey(data, "escape")) {
-      if (this.#page === "repository-picker") this.#page = this.#pickerOrigin;
-      else if (this.#page === "project") { this.#page = "conversation"; this.#scroll.scrollToEnd(); }
-      else if (this.#page === "conversation") void this.#navigate(() => this.#loadCatalog());
+      if (this.#page === "repository-picker") {
+        this.#page = this.#pickerOrigin;
+        if (this.#page === "conversation") this.#restoreReading();
+      } else if (this.#page === "project") {
+        this.#page = "conversation";
+        this.#restoreReading();
+      } else if (this.#page === "conversation") void this.#navigate(() => this.#loadCatalog());
     } else if (this.#page === "catalog" || this.#page === "repository-picker") {
       this.#handleCatalogInput(data);
     } else if (this.#page === "conversation") {
       if (matchesKey(data, "f2")) {
-        this.#page = "project";
-        this.#scroll.scrollTo(0, { disableFollow: true });
-        void this.#refreshRepositoryView();
+        this.#openProject(this.#agent?.dispatch.target.project.id ?? this.#task?.project.id);
       } else if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
-      else this.#input.handleInput(data);
+      else this.#composer.input.handleInput(data);
     } else if (this.#page === "project") {
       if (matchesKey(data, "f7")) { this.#editingScope = true; this.#scopeInput.setValue(""); }
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
@@ -563,13 +692,37 @@ class TaskTerminal implements Component {
     return labels.map((label, index) => truncateToWidth(display(`${index === this.#selection ? "›" : " "} ${label}`), width));
   }
 
+  #groupEntries(): GroupEntry[] {
+    const entries: GroupEntry[] = [{ key: "lounge", label: "Task conversation" }];
+    for (const { project, state, dispatches = [] } of this.#repositories) {
+      const pending = dispatches.filter((dispatch) => dispatch.state === "pending").length;
+      entries.push({ key: `repository:${project.id}`, repositoryId: project.id,
+        label: `Repository ${project.id} · ${pending ? `${pending} pending` : state}` });
+      for (const { id, runId, harness, state } of dispatches) {
+        if (!runId) continue;
+        entries.push({ key: `session:${runId}`, repositoryId: project.id, agent: { dispatchId: id, runId },
+          label: `  ${agentName(harness)} ${runId.slice(0, 8)} · ${state}` });
+      }
+    }
+    return entries;
+  }
+
   #renderNavigation(width: number): readonly string[] {
-    const labels = ["Task conversation", ...this.#repositories.map(({ project, state, dispatches }) => {
-      const pending = dispatches?.filter((dispatch) => dispatch.state === "pending").length ?? 0;
-      return `Repository ${project.id} · ${pending ? `${pending} pending` : state}`;
+    const active = this.#page === "project" ? `repository:${this.#activeRepository}`
+      : this.#agent ? `session:${this.#agent.runId}` : "lounge";
+    return ["Repositories", ...this.#groupEntries().map(({ key, label }) => {
+      const highlight = this.#navigating && key === this.#groupSelection ? "›" : " ";
+      const open = key === active ? "•" : " ";
+      return truncateToWidth(display(`${highlight}${open} ${label}`), width);
     })];
-    return ["Repositories", ...labels.map((label, index) =>
-      truncateToWidth(display(`${this.#navigating && index === this.#groupSelection ? "›" : " "} ${label}`), width))];
+  }
+
+  #renderEditor(width: number): readonly string[] {
+    const { head, input } = this.#composer;
+    const repository = this.#agent?.dispatch.target.project.id ?? this.#task?.project.id;
+    const session = this.#agent ? ` · ${this.#agent.runId.slice(0, 8)}` : "";
+    input.focused = !this.#navigating;
+    return [...wrapTextWithAnsi(display(`${repository} · ${head ?? "branch unavailable"}${session}`), width), ...input.render(width)];
   }
 
   #renderHeading(width: number): readonly string[] {
@@ -623,6 +776,12 @@ class TaskTerminal implements Component {
         dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
       help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
+    } else if (this.#agent) {
+      const { dispatch, output, runId } = this.#agent;
+      const { ref, resolvedRef, worktree } = dispatch.target;
+      body = [`${agentName(dispatch.harness)} session · ${dispatch.state}`, `Run ${runId}`,
+        `Started from ${resolvedRef || ref}`, `Worktree ${worktree}`, dispatch.diagnostic, output].filter(Boolean).join("\n");
+      help = "Tab Repositories · F6 Dispatches · F2 Details · F3 Home · Esc Tasks";
     } else {
       body = [...this.#messages.values()].map(({ role, status, text, diagnostic }) => {
         const name = role === "user" ? "You" : "Lounge";
@@ -644,11 +803,11 @@ class TaskTerminal implements Component {
   }
 
   render(width: number): readonly string[] {
-    return this.#input.render(width);
+    return this.#composer.input.render(width);
   }
 
   invalidate(): void {
-    this.#input.invalidate();
+    this.#composer.input.invalidate();
   }
 }
 
