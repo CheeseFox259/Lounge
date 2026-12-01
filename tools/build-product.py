@@ -33,7 +33,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "capabilities/xlsx/README.md", "capabilities/xlsx/capability.json", "capabilities/xlsx/read.py",
     "templates/knowledge/README.md", "templates/repos/README.md",
     "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
-    "docs/quickstart.md", "docs/support-matrix.md", "docs/changelog.md",
+    "docs/quickstart.md", "docs/support-matrix.md", "docs/changelog.md", "docs/tui.md",
     "capabilities/pdf-text/README.md", "capabilities/pdf-text/capability.json", "capabilities/pdf-text/extract.mjs",
     "capabilities/docx/README.md", "capabilities/docx/capability.json", "capabilities/docx/document.py",
     "harnesses/pi/pdf-text.ts", "harnesses/pi/preset-tool-scope.ts", "harnesses/pi/reviewer-scope.ts",

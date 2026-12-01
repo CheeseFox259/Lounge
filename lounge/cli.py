@@ -70,12 +70,19 @@ def build_parser():
     help_command = commands.add_parser("help", parents=[flags], help="show command or module help")
     help_command.add_argument("module", nargs="?")
     commands.add_parser("version", parents=[flags], help="show the product version")
+    tui = commands.add_parser("tui", parents=[flags], help="open the interactive terminal interface")
+    tui.add_argument("module", nargs="?", choices=[name.lower() for name in
+                     ("Door", "Noticeboard", "Wardrobe", "Toolbox", "Workbench", "Bookshelf", "System")])
+    tui.add_argument("--task", help="open an approved task scope")
+    tui.add_argument("--project", help="open a registered project")
+    tui.add_argument("--read-only", action="store_true", help="disable changes and native execution")
     state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
     state.add_argument("--task", metavar="ID", help="look up one task record")
     state.add_argument("--capability", metavar="ID", help="inspect one optional Capability")
     state.add_argument("--harness", choices=status.HARNESSES, help="filter a Capability acquisition")
     state.add_argument("--effective", action="store_true", help="show effective environment evidence")
     state.add_argument("--live", action="store_true", help="explicitly probe installed Harness versions")
+    state.add_argument("--operations", action="store_true", help="list saved Change Plans and operation states")
     commands.add_parser("doctor", parents=[flags], help="diagnose local installation and incomplete changes")
 
     lifecycle = [
@@ -98,6 +105,7 @@ def build_parser():
     for name, parser in operations(project, [
         ("list", "List registered projects", None, False),
         ("show", "Resolve a registered project", "project", False),
+        ("access", "Explain device grants and task scopes", "project", False),
         ("add", "Register a project without changing access", "project", True),
         ("update", "Update a project's navigation and guidance", "project", True),
         ("remove", "Remove a project registration", "project", True),
@@ -163,6 +171,7 @@ def build_parser():
             ("performance-record", "Validate a performance record", "file"),
         ],
         "door": [
+            ("list", "List approved task scopes and recorded environments", None),
             ("scope", "Preview an approved task scope", "task"),
             ("launch", "Open a native task", "harness"), ("restore", "Restore a task", "task"),
             ("review", "Run an independent scoped Reviewer", "harness"),
@@ -306,12 +315,27 @@ def run(args, root, modules, aliases):
         return Result({"help": parser.format_help()}) if getattr(args, "json", False) else parser.print_help()
     if args.command == "version":
         return status.version()
+    if args.command == "tui":
+        if getattr(args, "json", False):
+            raise LoungeError(2, "tui is interactive and does not accept --json; use lounge status --json instead")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise LoungeError(3, "The TUI requires an interactive terminal. Use lounge help for the deterministic CLI.")
+        import os
+        size = os.get_terminal_size(sys.stdout.fileno())
+        if size.columns < 48 or size.lines < 8:
+            raise LoungeError(3, "The TUI requires at least 48 columns and 8 rows. Widen the terminal or use lounge help.")
+        from .tui_app import run_tui
+        return run_tui(Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
+                       module=args.module, task=args.task, project=args.project, read_only=args.read_only)
     layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
     if args.command == "status":
         result = status.status(layout, task=args.task, effective=args.effective, live=args.live)
         if args.capability:
             result.facts["capability"] = capabilities.observation(layout, args.capability, task=args.task, harness=args.harness)
             result.unknowns += ("capability.visibility", "capability.activation", "capability.invocation")
+        if args.operations:
+            from .tui_data import operation_list
+            result.facts["operations"] = operation_list(layout).facts["operations"]
         return result
     if args.command == "doctor":
         return status.doctor(layout)
@@ -339,6 +363,9 @@ def run(args, root, modules, aliases):
             return Result({"project": projects.describe(project),
                            "managedProjectProjection": projects.projection_status(layout, project)},
                           ("independentNativeProjectDiscovery",))
+        if args.action == "access":
+            from .tui_data import project_access
+            return project_access(layout, args.project)
         if args.action == "permissions":
             return access.evaluate(layout, args.project, args.harness, args.task, args.role)
         if args.action in ("grant", "revoke"):
@@ -348,6 +375,9 @@ def run(args, root, modules, aliases):
                              name=getattr(args, "name", None), category=getattr(args, "category", None),
                              lifecycle=getattr(args, "lifecycle", None), guidance=getattr(args, "guidance", None),
                              approved=args.apply, dry_run=args.dry_run)
+    if args.command == "door" and args.action == "list":
+        from .tui_data import task_list
+        return task_list(layout)
     if args.command == "door" and args.action == "scope":
         return access.scope(layout, args.task, args.project, args.harness, args.role, args.operation,
                             approved=args.apply, dry_run=args.dry_run)

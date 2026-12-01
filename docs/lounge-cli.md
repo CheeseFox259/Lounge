@@ -2,6 +2,12 @@
 
 `lounge help` 列出 Bookshelf、Noticeboard、Workbench、Toolbox、Wardrobe、Door。用 `lounge help Noticeboard` 或 `lounge project add --help` 查看下一层。全局参数 `--home`、`--json`、`--non-interactive`、`--verbose` 可写在命令前或末尾。使用 `--non-interactive` 时，`door launch` 要求非空 `--prompt`，并关闭原生子进程的标准输入。
 
+## 终端 TUI
+
+`lounge tui` 进入 Door；可指定模块、`--task TASK`、`--project PROJECT` 或 `--read-only`。TUI 需要交互 TTY 和至少 48×8 的终端，普通启动不执行 live 探测或完整 doctor。Quick start 复用原生配置，受管任务与所有模块写操作继续使用精确 Change Plan。完整按键和交互见 [TUI 指南](tui.md)。
+
+TUI 和脚本共用三个只读聚合：`door list` 列出已批准任务范围与已有环境摘要，`project access PROJECT` 显示设备授权与任务范围，`status --operations` 显式列出已保存计划和操作状态。默认 `status` 不扫描计划，任务列表不扫描原生聊天历史。
+
 ## 开发版安装
 
 需要 macOS 和 Python 3.11 或更高版本。下面的例子把 bundle、Home、可执行入口和 Local State 放在一个临时目录。在项目根目录运行。

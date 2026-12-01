@@ -11,7 +11,7 @@ Agent Lounge 将项目导航、公共知识、任务环境和按需能力放在�
   --bin-dir "$HOME/.local/bin" --harness codex --dry-run
 ```
 
-核对计划路径与依赖。去掉 `--dry-run` 生成可应用的计划，随后给同一命令加 `--apply PLAN_DIGEST`，用预览中的完整摘要替换 `PLAN_DIGEST`。让 `$HOME/.local/bin` 位于 PATH 中，运行 `lounge doctor` 和 `lounge help`。已有 Home 的接入见 [安装指南](install.md)。
+核对计划路径与依赖。去掉 `--dry-run` 生成可应用的计划，随后给同一命令加 `--apply PLAN_DIGEST`，用预览中的完整摘要替换 `PLAN_DIGEST`。让 `$HOME/.local/bin` 位于 PATH 中，运行 `lounge doctor` 和 `lounge help`。交互终端也可运行 `lounge tui`，按 [TUI 指南](tui.md) 完成项目登记、任务准备和审批。已有 Home 的接入见 [安装指南](install.md)。
 
 ## 登记项目并启动第一次开发
 
