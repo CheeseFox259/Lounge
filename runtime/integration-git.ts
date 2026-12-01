@@ -38,7 +38,7 @@ export async function readIntegrationRef({ repository, ref }: GitRef): Promise<s
     if (exitCode(error) === 1) return false;
     throw error;
   });
-  if (symbolic) throw new TaskError(4, "The task integration branch became a symbolic reference");
+  if (symbolic) throw new TaskError(4, `Git branch is a symbolic reference: ${ref}`);
   return oid(await gitCommand(repository, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]));
 }
 
@@ -81,7 +81,7 @@ export async function combineCommits(repository: string, targetCommit: string, s
 }
 
 export async function advanceIntegrationRef({ repository, ref }: GitRef, old: string | null,
-  candidate: string): Promise<void> {
-  await gitCommand(repository, ["update-ref", "--no-deref", "-m", "Lounge checked integration", ref, oid(candidate),
+  candidate: string, message = "Lounge checked integration"): Promise<void> {
+  await gitCommand(repository, ["update-ref", "--no-deref", "-m", message, ref, oid(candidate),
     old === null ? "0".repeat(candidate.length) : oid(old)]);
 }
