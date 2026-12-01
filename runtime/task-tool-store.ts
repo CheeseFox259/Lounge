@@ -3,14 +3,17 @@ import type { DatabaseSync } from "node:sqlite";
 import type { CodemodeDeclaredTool, CodemodeHostCall, CodemodeOutcome } from "@earendil-works/pi-codemode";
 import { equal } from "@earendil-works/pi-schema";
 import { TaskError } from "./task-protocol.ts";
-import type { ToolCaller, ToolContinuation, ToolDefinition, ToolInvocation, ToolReference, ToolVersion } from "./task-tool-protocol.ts";
+import type { ToolCaller, ToolCapability, ToolCapabilityReceipt, ToolCatalogEntry, ToolContinuation, ToolDefinition, ToolInvocation,
+  ToolReference, ToolVersion } from "./task-tool-protocol.ts";
 
 export type ToolCallLog = Pick<CodemodeHostCall, "id" | "name" | "args"> & {
   outcome?: CodemodeOutcome;
   deliveredAt?: number;
   effect?: boolean;
+  capability?: ToolCapabilityReceipt;
 };
-export type ToolReplay = { seed: number; declarations?: CodemodeDeclaredTool[]; interface?: string; fingerprint?: string; calls: ToolCallLog[] };
+export type ToolReplay = { seed: number; declarations?: CodemodeDeclaredTool[]; interface?: string; fingerprint?: string;
+  capabilities?: ToolCapability[]; calls: ToolCallLog[] };
 
 type Stored = { value: string };
 
@@ -42,6 +45,12 @@ export class TaskToolStore {
         PRIMARY KEY(task_id, request_id),
         FOREIGN KEY(task_id, invocation_id) REFERENCES task_tool_invocation(task_id, id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS task_tool_capability (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL, tool_id TEXT NOT NULL, revision INTEGER NOT NULL,
+        name TEXT NOT NULL, value TEXT NOT NULL,
+        FOREIGN KEY(task_id, tool_id, revision) REFERENCES task_tool_version(task_id, tool_id, revision)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS task_tool_capability_revision ON task_tool_capability(task_id, tool_id, revision, name);
       UPDATE task_tool_invocation SET status = 'interrupted', value = json_set(value,
         '$.status', 'interrupted', '$.finishedAt', unixepoch() * 1000,
         '$.diagnostic', json_object('kind', 'interrupted', 'message', 'Daemon stopped during this invocation.'))
@@ -49,11 +58,46 @@ export class TaskToolStore {
     `);
   }
 
+  capabilities({ taskId, toolId, revision }: ToolVersion): ToolCapability[] {
+    const rows = this.#db.prepare(`SELECT value FROM task_tool_capability
+      WHERE rowid IN (SELECT MAX(rowid) FROM task_tool_capability
+        WHERE task_id = ? AND tool_id = ? AND revision = ? GROUP BY name)
+      ORDER BY name`).all(taskId, toolId, revision) as Stored[];
+    return rows.map(({ value }) => JSON.parse(value) as ToolCapability);
+  }
+
+  grant(version: ToolVersion, capability: ToolCapability): void {
+    this.#transaction(() => {
+      const current = this.capabilities(version);
+      const sameName = current.find(({ name }) => name === capability.name);
+      if (sameName && !sameName.revokedAt) throw new TaskError(4, "Revoke the current capability before replacing it");
+      if (!sameName && current.length >= 12) throw new TaskError(4, "This revision has reached its 12 capability names");
+      this.#db.prepare("INSERT INTO task_tool_capability VALUES (?, ?, ?, ?, ?, ?)")
+        .run(capability.id, version.taskId, version.toolId, version.revision, capability.name, JSON.stringify(capability));
+    });
+  }
+
+  revoke(version: ToolVersion, name: string): ToolCapability {
+    return this.#transaction(() => {
+      const capability = this.capabilities(version).find((entry) => entry.name === name);
+      if (!capability) throw new TaskError(3, `Unknown capability: ${name}`);
+      if (capability.revokedAt) return capability;
+      const revoked = { ...capability, revokedAt: Date.now() };
+      this.#db.prepare("UPDATE task_tool_capability SET value = ? WHERE id = ?").run(JSON.stringify(revoked), capability.id);
+      return revoked;
+    });
+  }
+
   list(taskId: string): ToolVersion[] {
     const rows = this.#db.prepare(`SELECT value FROM task_tool_version AS version WHERE task_id = ? AND revision = (
       SELECT MAX(revision) FROM task_tool_version WHERE task_id = version.task_id AND tool_id = version.tool_id
     ) ORDER BY rowid DESC`).all(taskId) as Stored[];
     return rows.map(({ value }) => JSON.parse(value) as ToolVersion);
+  }
+
+  catalog(taskId: string): ToolCatalogEntry[] {
+    return this.#db.prepare(`SELECT tool_id AS toolId, revision, json_extract(value, '$.name') AS name
+      FROM task_tool_version WHERE task_id = ? ORDER BY rowid DESC`).all(taskId) as ToolCatalogEntry[];
   }
 
   show(taskId: string, toolId: string, revision?: number): ToolVersion {
@@ -101,8 +145,10 @@ export class TaskToolStore {
       };
       this.#db.prepare("INSERT INTO task_tool_invocation VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .run(taskId, invocation.id, callerKey, requestId, toolId, revision, invocation.status, JSON.stringify(invocation));
-      this.#db.prepare("INSERT INTO task_tool_replay VALUES (?, ?, ?)")
-        .run(taskId, invocation.id, JSON.stringify({ seed: randomBytes(4).readUInt32LE(), calls: [] }));
+      // A dispatch selecting only a revision does not approve any extra grants.
+      const capabilities = caller.kind === "user" || caller.kind === "task-model" ? this.capabilities(version) : [];
+      const replay: ToolReplay = { seed: randomBytes(4).readUInt32LE(), capabilities, calls: [] };
+      this.#db.prepare("INSERT INTO task_tool_replay VALUES (?, ?, ?)").run(taskId, invocation.id, JSON.stringify(replay));
       return { invocation, accepted: true };
     });
   }

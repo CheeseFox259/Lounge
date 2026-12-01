@@ -13,6 +13,7 @@ from .result import LoungeError, Result
 
 
 PERMISSIONS = {"read", "write", "shell"}
+TASK_SCOPE_OPERATIONS = PERMISSIONS | {"service"}
 ROLES = {
     "minimal-coding": PERMISSIONS,
     "daily-coding": PERMISSIONS,
@@ -61,7 +62,7 @@ def document_at(layout: Layout, path: str) -> tuple[File | None, dict | None]:
 
 
 def operations_list(value: object) -> set[str]:
-    if not isinstance(value, list) or not all(isinstance(item, str) and item in PERMISSIONS for item in value):
+    if not isinstance(value, list) or not all(isinstance(item, str) and item in TASK_SCOPE_OPERATIONS for item in value):
         raise LoungeError(4, "Invalid operation in permission scope")
     if len(set(value)) != len(value):
         raise LoungeError(4, "Duplicate operation in permission scope")
@@ -235,6 +236,9 @@ def permission_facts(layout: Layout, project: Project, harness: str, task: str, 
             task_scope = operations_list(recorded["operations"])
             preset_revision = recorded.get("presetRevision")
     role_scope = role_permissions(layout, role, preset_revision)
+    if "read" in role_scope and "service" in (task_scope | device):
+        # Service is a managed task tool permission. It never installs a native tool.
+        role_scope = role_scope | {"service"}
     effective = device & task_scope & role_scope if binding != "drift" and Path(project.path).is_dir() else set()
     # These entries constrain managed launch requests. They provide no native enforcement observation.
     state = "advisory" if effective else "unknown"

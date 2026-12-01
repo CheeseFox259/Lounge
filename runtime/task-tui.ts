@@ -797,7 +797,7 @@ class TaskTerminal implements Component {
       else if (!this.#toolPanel.handleInput(data)) {
         this.#page = "conversation";
         this.#restoreReading();
-      } else if (matchesKey(data, "up") || matchesKey(data, "down")) this.#scroll.scrollTo(0, { disableFollow: true });
+      } else if (data === "c" || matchesKey(data, "up") || matchesKey(data, "down")) this.#scroll.scrollTo(0, { disableFollow: true });
     } else if (this.#page === "dispatch" && this.#dispatch) {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);

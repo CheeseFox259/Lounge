@@ -95,7 +95,7 @@ class BackendPresetTest(unittest.TestCase):
 
     def test_backend_needs_the_full_device_task_and_role_permission_intersection(self):
         self.approve("project", "add", "api", "--path", str(self.project), "--category", "applications")
-        self.approve("project", "grant", "api", "--harness", "codex", *PERMISSIONS)
+        self.approve("project", "grant", "api", "--harness", "codex", *PERMISSIONS, "--operation", "service")
         self.approve("preset", "install", "backend", "--harness", "codex")
         self.approve("door", "scope", "read-task", "--project", "api", "--harness", "codex", "--role", "backend",
                      "--operation", "read")
@@ -106,4 +106,10 @@ class BackendPresetTest(unittest.TestCase):
                      *PERMISSIONS)
         self.command("preset", "use", "backend", "--task", "wrong-role", "--harness", "codex", "--allow-fallback",
                      code=3)
+        self.assertFalse(self.invocations.exists())
+        self.approve("door", "scope", "service-task", "--project", "api", "--harness", "codex", "--role", "backend",
+                     *PERMISSIONS, "--operation", "service")
+        selected = self.approve("preset", "use", "backend", "--task", "service-task", "--harness", "codex",
+                                "--allow-fallback")["environment"]
+        self.assertEqual(selected["permissions"]["operations"], ["read", "shell", "write"])
         self.assertFalse(self.invocations.exists())

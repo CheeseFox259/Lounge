@@ -6,9 +6,11 @@ import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
 import { arr, compile, equal, int, obj, opt, str } from "@earendil-works/pi-schema";
 import type { OrchestrationMethod } from "./orchestration-protocol.ts";
 import type { Orchestration } from "./orchestration.ts";
-import { TaskError } from "./task-protocol.ts";
+import { TaskError, taskId } from "./task-protocol.ts";
+import { capabilityOperations, capabilityReceipt } from "./task-tool-capabilities.ts";
+import type { TaskToolCapabilities } from "./task-tool-capabilities.ts";
 import type { TaskToolStore, ToolCallLog, ToolReplay } from "./task-tool-store.ts";
-import type { ToolEventWait, ToolInvocation, ToolVersion } from "./task-tool-protocol.ts";
+import type { ToolCapability, ToolEventWait, ToolInvocation, ToolVersion } from "./task-tool-protocol.ts";
 
 export const TOOL_HOST_API_VERSION = 1;
 const ATOMIC_HOST_EFFECTS = new Set<OrchestrationMethod>(["dispatch.request", "result.publish"]);
@@ -40,6 +42,10 @@ const hostOperations = [
     inputSchema: obj({ project: opt(str()), scope: str(), role: str(), instructions: str(), ref: opt(str()),
       harness: opt(str()), retryOf: opt(str()) }), outputSchema: obj({ dispatch: dispatchSummary }) },
 ] satisfies (Omit<CodemodeTool, "execute"> & { method: OrchestrationMethod })[];
+
+function declaredOperations(capabilities: ToolCapability[]) {
+  return [...hostOperations, ...capabilityOperations.filter(({ kind }) => capabilities.some((entry) => entry.target.kind === kind))];
+}
 
 export function boundedToolJson(value: unknown, label: string, maximum = MAX_VALUE_BYTES): void {
   function check(part: unknown, depth: number): void {
@@ -75,14 +81,16 @@ export function checkToolSource(source: string): void {
 
 export class CodemodeTaskToolExecutor {
   readonly #orchestration: Orchestration;
+  readonly #capabilities: TaskToolCapabilities;
   #workers = 0;
 
-  constructor(orchestration: Orchestration) {
+  constructor(orchestration: Orchestration, capabilities: TaskToolCapabilities) {
     this.#orchestration = orchestration;
+    this.#capabilities = capabilities;
   }
 
-  declarations(): string {
-    return renderDeclarations({ tools: hostOperations.map((operation) => ({ ...operation, execute: () => undefined })) });
+  declarations(capabilities: ToolCapability[] = []): string {
+    return renderDeclarations({ tools: declaredOperations(capabilities).map((operation) => ({ ...operation, execute: () => undefined })) });
   }
 
   pollWait(taskId: string, wait: ToolEventWait) {
@@ -93,8 +101,11 @@ export class CodemodeTaskToolExecutor {
     const replay = store.replay(initial);
     if (!replay) throw new TaskError(4, "This invocation has no deterministic call record");
     const execution = new ToolExecution(initial, replay, store);
-    const declarations = hostOperations.map(({ name, description }) => ({ name, jsName: name, description }));
-    const hostInterface = this.declarations();
+    // Retaining revoked grant names in the VM's call map gives the receipt a precise refusal.
+    // Each live call must still pass the current grant check before it touches a resource.
+    const capabilities = replay.capabilities ?? [];
+    const declarations = declaredOperations(capabilities).map(({ name, description }) => ({ name, jsName: name, description }));
+    const hostInterface = this.declarations(capabilities);
     if (replay.declarations && (!equal(replay.declarations, declarations) || replay.interface !== hostInterface)) {
       return execution.finish("failed", { kind: "replay", message: "The tool host declarations changed since invocation" });
     }
@@ -159,7 +170,7 @@ export class CodemodeTaskToolExecutor {
               fail("effect-unknown", `The outcome of ${call.name} call ${call.id} is unknown. Inspect task history.`);
               return;
             }
-            if (!log.outcome && await this.#answerCall(log, execution, active)) {
+            if (!log.outcome && await this.#answerCall(log, execution, active, version, capabilities)) {
               abort.abort();
               return;
             }
@@ -194,8 +205,9 @@ export class CodemodeTaskToolExecutor {
     }
   }
 
-  async #answerCall(log: ToolCallLog, execution: ToolExecution, signal: AbortSignal): Promise<boolean> {
-    const { taskId } = execution.invocation;
+  async #answerCall(log: ToolCallLog, execution: ToolExecution, signal: AbortSignal, version: ToolVersion,
+    capabilities: ToolCapability[]): Promise<boolean> {
+    const { taskId: task } = execution.invocation;
     const { name, args } = log;
     const started = performance.now();
     const complete = (value: unknown, atomic = false) => {
@@ -205,16 +217,26 @@ export class CodemodeTaskToolExecutor {
       execution.record(log, { ok: true, value: normalized }, started, atomic);
     };
     try {
-      const operation = hostOperations.find((operation) => operation.name === name);
+      const operation = declaredOperations(capabilities).find((operation) => operation.name === name);
       if (!operation) throw new Error(`Unknown task tool operation: ${name}`);
       const parsed = compile(operation.inputSchema).validate(args);
       if (!parsed.ok) throw new TaskError(2, `Invalid ${name} arguments: ${parsed.errors[0]?.message}`);
       const input = parsed.value;
+      if ("kind" in operation) {
+        const wanted = "name" in input && taskId(input.name);
+        const capability = capabilities.find((entry) => entry.name === wanted);
+        if (!capability) throw new TaskError(4, `Capability ${wanted || "(unnamed)"} was not granted to this invocation`);
+        log.capability = capabilityReceipt(capability);
+        const text = await this.#capabilities.run(version, capability, operation.kind, "path" in input ? input.path : undefined,
+          signal, () => execution.beginEffect(log));
+        complete({ text });
+        return false;
+      }
       if (operation.method === "event.wait") {
         if ("type" in input && typeof input.type === "string") {
           if (input.waitMs !== undefined) throw new TaskError(2, "Use either type or waitMs to select event wait behavior");
-          const query = execution.invocation.wait ?? this.#orchestration.prepareToolWait(taskId, { ...input, type: input.type });
-          const page = this.pollWait(taskId, query);
+          const query = execution.invocation.wait ?? this.#orchestration.prepareToolWait(task, { ...input, type: input.type });
+          const page = this.pollWait(task, query);
           if (page.events.length) complete(page);
           else execution.wait(log, { ...query, cursor: page.lastSeq });
           return !page.events.length;
@@ -224,7 +246,7 @@ export class CodemodeTaskToolExecutor {
       // Local effect writes and successful answers share the same SQLite transaction.
       const effect = ATOMIC_HOST_EFFECTS.has(operation.method);
       if (effect) execution.beginEffect(log);
-      const value = await this.#orchestration.request(taskId, operation.method, input, signal,
+      const value = await this.#orchestration.request(task, operation.method, input, signal,
         effect ? (result) => complete(result, true) : undefined);
       if (!effect) complete(value);
     } catch (error) {
@@ -275,7 +297,7 @@ class ToolExecution {
 
   #call(log: ToolCallLog, status: ToolInvocation["calls"][number]["status"], durationMs: number, diagnostic?: string): void {
     const calls = [...this.invocation.calls];
-    calls[log.id - 1] = { name: log.name, status, durationMs, diagnostic };
+    calls[log.id - 1] = { name: log.name, status, durationMs, diagnostic, capability: log.capability };
     this.invocation = { ...this.invocation, calls };
   }
 

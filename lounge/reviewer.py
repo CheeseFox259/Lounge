@@ -7,7 +7,7 @@ import subprocess
 
 from tools.reviewer import MAX_FILES, MODEL_ID, checked_result, git, require, review_instructions, scoped_sources
 
-from .access import (document_at, grant_binding, grants, local_path, location_condition, permission_facts,
+from .access import (PERMISSIONS, document_at, grant_binding, grants, local_path, location_condition, permission_facts,
                      safe_grant_project, task_scope_record)
 from .changes import file_record
 from .contracts import environment_receipt, identifier
@@ -31,7 +31,7 @@ def review_permissions(layout, project, task, preset, requested_harness, harness
             or scope.get("presetRevision", revision) != preset.revision):
         raise LoungeError(3, "The Reviewer Preset and exact revision must match the approved task scope")
     permissions = permission_facts(layout, project, requested_harness, task, scope["role"])
-    if permissions["deviceBinding"] != "current" or permissions["effectiveOperations"] != ["read"]:
+    if permissions["deviceBinding"] != "current" or PERMISSIONS.intersection(permissions["effectiveOperations"]) != {"read"}:
         raise LoungeError(3, "Reviewer requires an approved current device grant and a matching Reviewer task scope")
     grant_path, grant_file, device = grants(layout, project)
     grant = device.get(harness)

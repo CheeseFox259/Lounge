@@ -15,6 +15,7 @@ import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
 import { orchestrationTools } from "./orchestration-tools.ts";
 import type { WorkResult } from "./orchestration-protocol.ts";
+import { TaskToolCapabilities } from "./task-tool-capabilities.ts";
 import { CodemodeTaskToolExecutor } from "./task-tool-executor.ts";
 import { taskToolModelTools } from "./task-tool-model.ts";
 import { isTaskToolMethod, TaskToolService } from "./task-tool-service.ts";
@@ -60,13 +61,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
-  const homeQuery = async <K extends keyof HomeResult>(fact: K, command: string[]): Promise<HomeResult[K]> =>
-    readHomeFact<HomeResult[K]>(await runHome(command), fact);
+  const homeQuery = async <K extends keyof HomeResult>(fact: K, command: string[], signal?: AbortSignal): Promise<HomeResult[K]> =>
+    readHomeFact<HomeResult[K]>(await runHome(command, signal), fact);
 
-  const readProject = (id: string) => homeQuery("project", ["project", "show", "--by-id", "--", id]);
-  const readScope = (projectId: string, id: string) => homeQuery("scopeEvidence", [
+  const readProject = (id: string, signal?: AbortSignal) => homeQuery("project", ["project", "show", "--by-id", "--", id], signal);
+  const readScope = (projectId: string, id: string, signal?: AbortSignal) => homeQuery("scopeEvidence", [
     "task", "scope-evidence", `--scope=${id}`, "--", projectId,
-  ]);
+  ], signal);
   const showRepository = (membership: ReturnType<TaskStore["repository"]>) =>
     repositoryView(membership, readProject, readScope);
   const readRegisteredRepository = async (id: string, project: string) => {
@@ -389,7 +390,23 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           store, dispatches,
           repositories: (id) => Promise.all(store.repositories(id).map(showRepository)),
         });
-        taskTools = new TaskToolService(store, new CodemodeTaskToolExecutor(orchestration));
+        const toolCapabilities = new TaskToolCapabilities(store.tools, async (task, projectId, scopeId, signal) => {
+          const registration = store.repository(task, projectId).project;
+          const linked = store.repositoryScope(task, registration.id, scopeId);
+          if (!linked) throw new TaskError(4, "Link the approved scope to this task and repository before granting a capability");
+          const [project, scope] = await Promise.all([readProject(registration.id, signal), readScope(registration.id, scopeId, signal)]);
+          if (!project.gitRoot || project.path !== registration.path || project.gitRoot !== registration.gitRoot
+              || project.worktree?.commonGitDirectory !== registration.worktree?.commonGitDirectory) {
+            throw new TaskError(4, "The registered repository location changed since it joined the task");
+          }
+          requireCurrentScope(scope);
+          if (scope.recordDigest !== linked.recordDigest
+              || scope.recordDigest !== store.repositoryScope(task, registration.id, scopeId)?.recordDigest) {
+            throw new TaskError(4, "The approved scope changed. Review and relink it before using a capability.");
+          }
+          return { root: project.gitRoot, scope };
+        });
+        taskTools = new TaskToolService(store, new CodemodeTaskToolExecutor(orchestration, toolCapabilities), toolCapabilities);
         resolve();
       } catch (error) {
         server.close();
