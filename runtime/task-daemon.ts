@@ -158,18 +158,12 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           if (state === "pending") pendingDispatches++;
         }
         return {
-          repositories: repositories.map((repository) => {
+          repositories: await Promise.all(repositories.map(async (repository) => {
             const projectId = repository.project.id;
-            const target = store.integration.target(id, projectId);
-            const receipts = target ? store.integration.receipts(id, projectId, 5).map(({
-              sequence, state, source, candidateCommit, candidateWorktree, diagnostic, sourceChecks, candidateChecks,
-            }) => ({ sequence, state, source, candidateCommit, candidateWorktree, diagnostic,
-              sourceCheckExits: sourceChecks?.map(({ exitCode }) => exitCode),
-              candidateCheckExits: candidateChecks?.map(({ exitCode }) => exitCode),
-            })) : [];
+            const overview = await integration.overview(id, projectId);
             return { ...repository, dispatches: dispatchesByProject.get(projectId) ?? [],
-              ...(target && { integration: { ref: target.ref, receipts } }) };
-          }),
+              ...(overview && { integration: overview }) };
+          })),
           pendingApprovals: pendingApprovals + pendingDispatches + nativeRequests.pending(id),
         };
       }
@@ -363,7 +357,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           resultRecorded: (id, project) => integration.wake(id, project),
         });
         integration = new IntegrationService({
-          state, store,
+          state, store, dispatches,
           readRepository: async (id, project) => {
             const repository = await showRepository(store.repository(id, project));
             if (repository.state !== "registered") {

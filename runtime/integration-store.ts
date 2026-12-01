@@ -91,6 +91,12 @@ export class IntegrationStore {
     return row && receiptRow(row);
   }
 
+  receipt(taskId: string, project: string, sequence: number): IntegrationReceipt | undefined {
+    const row = this.#db.prepare(`SELECT record FROM task_integration_receipt
+      WHERE task_id = ? AND project_id = ? AND sequence = ?`).get(taskId, project, sequence) as Row | undefined;
+    return row && receiptRow(row);
+  }
+
   next(target: IntegrationTarget): IntegrationReceipt | undefined {
     const row = this.#db.prepare(`SELECT record FROM task_integration_receipt
       WHERE task_id = ? AND project_id = ? AND state = 'queued' ORDER BY sequence LIMIT 1`)
@@ -144,8 +150,9 @@ export class IntegrationStore {
     const row = this.#db.prepare(`INSERT INTO task_integration_receipt
       (task_id, project_id, request_id, result_id, state, record) VALUES (?, ?, ?, ?, 'queued', '{}')`)
       .run(taskId, projectId, requestId, result.id);
+    const repairOf = result.continuation?.repairOf;
     const receipt: IntegrationReceipt = { sequence: Number(row.lastInsertRowid), requestId, target, source,
-      state: "queued", at: Date.now() };
+      state: "queued", at: Date.now(), ...(repairOf !== undefined && { repairOf }) };
     this.#bind(taskId, requestId, receipt.sequence);
     return this.#write(receipt);
   }

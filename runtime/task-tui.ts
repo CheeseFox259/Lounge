@@ -92,6 +92,7 @@ class TaskTerminal implements Component {
   #repositoryPicker: Project[] = [];
   #pickerOrigin: Page = "conversation";
   #editingScope = false;
+  #repairAttempt?: { sequence: number; requestId: string };
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
@@ -628,6 +629,19 @@ class TaskTerminal implements Component {
     void this.#refreshRepositoryView();
   }
 
+  async #repairConflict(): Promise<void> {
+    const task = this.#task;
+    const repository = this.#selectedRepository();
+    const conflict = repository?.integration?.receipts[0];
+    if (!task || !repository || conflict?.state !== "conflict") return;
+    if (this.#repairAttempt?.sequence !== conflict.sequence) {
+      this.#repairAttempt = { sequence: conflict.sequence, requestId: randomUUID() };
+    }
+    await call(this.#socket, "integration.repair", { id: task.id, project: repository.project.id, ...this.#repairAttempt });
+    this.#repairAttempt = undefined;
+    await this.#poll();
+  }
+
   #handleCatalogInput(data: string): void {
     const choosingRepository = this.#page === "repository-picker";
     const entries = choosingRepository ? this.#repositoryPicker : this.#catalog;
@@ -790,6 +804,7 @@ class TaskTerminal implements Component {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       if (data === "r") void this.#refreshRepositoryView();
+      if (data === "p") void this.#navigate(() => this.#repairConflict());
     }
     this.#render();
   }
@@ -894,15 +909,20 @@ class TaskTerminal implements Component {
         `${harness} · ${state} · ${runId ?? id}\nWorktree  ${worktree}`).join("\n\n");
       const integration = repository?.integration;
       const integrated = integration?.receipts.map(({ sequence, state, source, candidateCommit, candidateWorktree,
-        diagnostic, sourceCheckExits, candidateCheckExits }) => [
+        previousCommit, observedCommit, conflictPaths, repairOf, diagnostic, sourceCheckExits, candidateCheckExits }, index) => [
         `Integration #${sequence} · ${state}`,
+        repairOf !== undefined && `Repairs Integration #${repairOf}`,
         sourceCheckExits && `Source checks  ${sourceCheckExits.map((code) => code ?? "error").join(", ")}`,
         candidateCheckExits && `Candidate checks  ${candidateCheckExits.map((code) => code ?? "error").join(", ")}`,
+        state === "conflict" && `Conflicting target  ${previousCommit ?? "Configured base"}`,
+        conflictPaths?.length && `Conflict paths  ${conflictPaths.join(", ")}`,
         diagnostic,
-        ["blocked", "check-failed", "conflict", "target-moved", "interrupted"].includes(state) &&
-          "Review the saved receipt with lounge task integration-list.",
         `Source  ${source.commit} · Run ${source.runId}`,
+        observedCommit && state !== "integrated" && `Observed target  ${observedCommit}`,
         `Source worktree  ${source.worktree}`,
+        state === "conflict" && (index === 0
+          ? "Prepare the recorded Git merge in the source worktree, then press p to ask the original Agent to repair it."
+          : `Request repair of this conflict with lounge task integration-repair --sequence ${sequence}.`),
         candidateCommit && `Candidate  ${candidateCommit}`,
         candidateWorktree && `Candidate worktree  ${candidateWorktree}`,
       ].filter(Boolean).join("\n"));
@@ -911,10 +931,14 @@ class TaskTerminal implements Component {
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
         `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
-        integration && `\nIntegration\nBranch  ${integration.ref}\n${integrated?.join("\n\n") || "Waiting for a checked result"}`,
+        integration && `\nIntegration\nBranch  ${integration.ref}\nCurrent target  ${
+          integration.current?.commit ?? integration.current?.diagnostic ?? "Unavailable"}\n${
+          integrated?.join("\n\n") || "Waiting for a checked result"}`,
         dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
-      help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F10 Codex Sessions · F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
+      const repair = integration?.receipts[0]?.state === "conflict" ? "P Repair conflict · " : "";
+      help = this.#editingScope ? "Enter Link scope · Esc Cancel"
+        : `${repair}F10 Codex Sessions · F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation`;
     } else if (this.#agent) {
       const { dispatch, output, runId } = this.#agent;
       const { ref, resolvedRef, worktree } = dispatch.target;

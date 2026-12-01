@@ -139,6 +139,7 @@ def add_commands(commands, flags):
     for action, description in (
         ("integration-configure", "Set a repository integration base and check commands"),
         ("integrate", "Queue a recorded dispatch result for integration"),
+        ("integration-repair", "Continue the original Agent to repair a saved merge conflict"),
         ("integration-list", "Read task repository integration receipts"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=description)
@@ -149,6 +150,9 @@ def add_commands(commands, flags):
             parser.add_argument("--check", action="append", required=True)
         if action == "integrate":
             parser.add_argument("--result", required=True)
+        if action == "integration-repair":
+            parser.add_argument("--sequence", required=True, type=int)
+        if action in {"integrate", "integration-repair"}:
             parser.add_argument("--request-id", required=True)
 
 
@@ -359,11 +363,11 @@ def run(layout: Layout, args) -> Result | None:
                 "request_id": "requestId", "note": "note"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
-    if args.action in {"integration-configure", "integrate", "integration-list"}:
+    if args.action in {"integration-configure", "integrate", "integration-repair", "integration-list"}:
         methods = {"integration-configure": "integration.configure", "integrate": "integration.submit",
-                   "integration-list": "integration.list"}
+                   "integration-repair": "integration.repair", "integration-list": "integration.list"}
         keys = {"id": "id", "project": "project", "base": "base", "check": "checks",
-                "result": "result", "request_id": "requestId"}
+                "result": "result", "sequence": "sequence", "request_id": "requestId"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, methods[args.action], params))
     if args.action.startswith("tool-"):

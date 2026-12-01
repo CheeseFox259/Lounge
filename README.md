@@ -100,6 +100,16 @@ lounge task integration-list TASK --project PROJECT --json
 
 Lounge 分别在独立只读 Git 工作树检查源提交和组合提交。命令使用 macOS 系统工具、当前工作树和 `/usr/bin:/bin`，没有网络、Git 元数据或其他项目目录访问。检查通过后，Lounge 以检查开始时的旧值推进 `refs/heads/lounge/integration/…`，并保留派遣工作树、检查工作树和回执供审阅。
 
+冲突回执保留来源、冲突时的目标提交和文件路径。先在回执指定的派遣工作树查看状态，然后用 `git merge --no-commit TARGET_COMMIT` 准备合并。仓库详情中的 `p` 可以让原 Agent 在同一会话修复最近的冲突。也可以指定回执编号。
+
+```sh
+lounge task integration-repair TASK --project PROJECT --sequence RECEIPT_NUMBER --request-id REQUEST_ID
+```
+
+审阅 Agent 的修改，显式暂存解决的文件并提交合并。再按一次 `p` 或用新的请求 ID 继续同一冲突，让 Agent 报告已提交的修复。Lounge 分别检查保留双方提交的修复和它与当前目标的组合。需要新 Agent 时，可以从回执中的来源提交发起派遣并单独批准，再在新派遣的工作树准备和解决同一合并。
+
+守护进程在更新整合引用时中断，重启会先显示观察到的结果。选择用新的整合请求重试后，Lounge 才会再运行检查。
+
 ## 目录
 
 - `AGENTS.md`：轻量入口和跨仓库边界。
