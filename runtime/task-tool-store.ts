@@ -215,6 +215,6 @@ export class TaskToolStore {
     const unknown = replay?.calls.find((call) => call.effect && call.outcome === undefined);
     if (unknown) return { ...invocation, canContinue: false, diagnostic: { kind: "effect-unknown",
       message: `The outcome of ${unknown.name} call ${unknown.id} is unknown. Inspect task history.` } };
-    return { ...invocation, canContinue: Boolean(replay) };
+    return { ...invocation, canContinue: invocation.caller.kind !== "dispatch" && Boolean(replay) };
   }
 }

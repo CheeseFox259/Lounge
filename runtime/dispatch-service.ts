@@ -1,5 +1,5 @@
 import type { CodexRunBinding } from "./codex/types.ts";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
   Dispatch, DispatchAuthority, DispatchBootIdentity, DispatchContinuation, DispatchHandoff, DispatchHistory, DispatchProposal,
@@ -13,6 +13,8 @@ import {
   createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory, verifyDispatchWorktree,
 } from "./dispatch-worktree.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
+import type { ToolInvocation } from "./task-tool-protocol.ts";
+import type { TaskToolService } from "./task-tool-service.ts";
 
 export type DispatchObservation =
   | { type: "session"; binding: PiRunBinding }
@@ -32,12 +34,14 @@ export class DispatchRunError extends Error {
   }
 }
 
+export type DispatchToolInvocation = (name: string, callId: string, input: unknown) => Promise<ToolInvocation>;
+
 export type DispatchAdapter = {
   validate(): Promise<void>;
   tools(operations: string[]): string[];
   history?(dispatch: Dispatch, directory: string, signal: AbortSignal, cursor?: string): Promise<DispatchHistory>;
   run(dispatch: Dispatch, directory: string, observe: (event: DispatchObservation) => void, signal: AbortSignal,
-    continuation?: DispatchContinuation): Promise<void>;
+    continuation?: DispatchContinuation, invokeTool?: DispatchToolInvocation): Promise<void>;
 };
 
 type Options = {
@@ -49,6 +53,7 @@ type Options = {
   repository: (taskId: string, project?: string) => Project;
   onResult?: (result: WorkResult) => void;
   validateHandoff: (path: string) => Promise<HandoffSummary>;
+  taskTools: () => Pick<TaskToolService, "dispatchRevisions" | "invoke">;
 };
 
 function text(value: unknown, label: string, max: number): string {
@@ -83,13 +88,16 @@ export class DispatchService {
       const ref = text(params.ref ?? "HEAD", "Git starting point", 255);
       const harness = text(params.harness ?? "pi", "Harness", 64);
       const retryOf = params.retryOf === undefined ? undefined : taskId(params.retryOf);
+      const toolRevisions = this.#options.taskTools().dispatchRevisions(task, params.toolRevisions);
+      if (toolRevisions.length && harness !== "pi") throw new TaskError(4, "Task tool sharing is available for Pi dispatches");
       const adapter = this.#adapter(harness);
       await adapter.validate();
       const authority = await this.#options.authority(scope, role, project.id, harness, task);
       const worktree = join(this.#options.state, "dispatch", id, "checkout");
       const target = await inspectDispatchTarget(authority.project, ref, worktree);
       const proposal: DispatchProposal = { taskId: task, harness, role, instructions, target, authority,
-        tools: adapter.tools(authority.operations), ...(retryOf && { retryOf }) };
+        tools: [...adapter.tools(authority.operations), ...toolRevisions.map(({ agentName }) => agentName)],
+        ...(toolRevisions.length && { toolRevisions }), ...(retryOf && { retryOf }) };
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       signal?.throwIfAborted();
@@ -252,8 +260,11 @@ export class DispatchService {
     const current = await authority(dispatch.authority.scope, dispatch.role, project.id, dispatch.harness, dispatch.taskId);
     const adapter = this.#adapter(dispatch.harness);
     await adapter.validate();
+    const revisions = this.#options.taskTools().dispatchRevisions(dispatch.taskId, dispatch.toolRevisions);
+    const tools = [...adapter.tools(current.operations), ...revisions.map(({ agentName }) => agentName)];
     if (JSON.stringify(current) !== JSON.stringify(dispatch.authority)
-        || JSON.stringify(adapter.tools(current.operations)) !== JSON.stringify(dispatch.tools)) {
+        || JSON.stringify(tools) !== JSON.stringify(dispatch.tools)
+        || JSON.stringify(revisions) !== JSON.stringify(dispatch.toolRevisions ?? [])) {
       throw new Error("Repository, role, Preset or permission evidence changed");
     }
     return current.project;
@@ -375,6 +386,31 @@ export class DispatchService {
     });
   }
 
+  #toolInvoker(dispatch: Dispatch, signal: AbortSignal): DispatchToolInvocation {
+    const { taskId, id: dispatchId, target, receipt, continuation } = dispatch;
+    const runId = receipt!.runId!;
+    const projectId = target.project.id;
+    return async (name, callId, input) => {
+      signal.throwIfAborted();
+      const selected = dispatch.toolRevisions?.find(({ agentName }) => agentName === name);
+      if (!selected) throw new TaskError(4, "This task tool revision is outside the approved dispatch");
+      const { dispatch: current } = this.#options.store.show(taskId, dispatchId);
+      if (current.state !== "running" || current.receipt?.runId !== runId || current.writeRevokedAt
+          || current.continuation?.clientMessageId !== continuation?.clientMessageId) {
+        throw new TaskError(4, "The approved dispatch turn is no longer active");
+      }
+      await this.#checkWorktree(current);
+      await this.#checkAuthority(current);
+      signal.throwIfAborted();
+      const requestId = createHash("sha256").update(JSON.stringify([
+        continuation?.clientMessageId ?? runId, text(callId, "Pi tool call ID", 512),
+      ])).digest("hex");
+      const { toolId, revision } = selected;
+      return this.#options.taskTools().invoke(taskId, { toolId, revision, input, requestId },
+        { kind: "dispatch", projectId, dispatchId, runId }, signal);
+    };
+  }
+
   async #run(dispatch: Dispatch, cancel: AbortSignal, continuation?: DispatchContinuation): Promise<void> {
     const signal = AbortSignal.any([this.#stop.signal, cancel]);
     const directory = this.#directory(dispatch);
@@ -386,6 +422,7 @@ export class DispatchService {
     let failure: DispatchRunError["state"] | undefined;
     let checkoutReady = false;
     let adapterStarted = false;
+    const toolLifetime = new AbortController();
     try {
       await privateRunDirectory(parent, true);
       await privateRunDirectory(directory, Boolean(continuation));
@@ -403,6 +440,8 @@ export class DispatchService {
       if (this.#stop.signal.aborted) return;
       signal.throwIfAborted();
       const adapter = this.#adapter(dispatch.harness);
+      const invokeTool = dispatch.toolRevisions?.length
+        ? this.#toolInvoker(dispatch, AbortSignal.any([signal, toolLifetime.signal])) : undefined;
       adapterStarted = true;
       await adapter.run(dispatch, directory, (event) => {
         if (event.type === "session") store.observe(dispatch, { sessionPath: event.binding.path, pi: event.binding });
@@ -414,10 +453,12 @@ export class DispatchService {
         else if (event.type === "check" && evidence.checks.length < 64) {
           evidence.checks.push({ ...event.check, command: event.check.command.slice(0, 2_000) });
         }
-      }, signal, continuation);
+      }, signal, continuation, invokeTool);
     } catch (error) {
       diagnostic = gitDiagnostic(error);
       failure = error instanceof DispatchRunError ? error.state : "failed";
+    } finally {
+      toolLifetime.abort();
     }
     if (!adapterStarted) store.observe(dispatch, { stopEvidence: "confirmed" });
     if (cancel.aborted) {

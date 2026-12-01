@@ -207,7 +207,8 @@ export class CodemodeTaskToolExecutor {
 
   async #answerCall(log: ToolCallLog, execution: ToolExecution, signal: AbortSignal, version: ToolVersion,
     capabilities: ToolCapability[]): Promise<boolean> {
-    const { taskId: task } = execution.invocation;
+    const { taskId: task, caller } = execution.invocation;
+    const project = caller.kind === "dispatch" ? caller.projectId : undefined;
     const { name, args } = log;
     const started = performance.now();
     const complete = (value: unknown, atomic = false) => {
@@ -235,7 +236,7 @@ export class CodemodeTaskToolExecutor {
       if (operation.method === "event.wait") {
         if ("type" in input && typeof input.type === "string") {
           if (input.waitMs !== undefined) throw new TaskError(2, "Use either type or waitMs to select event wait behavior");
-          const query = execution.invocation.wait ?? this.#orchestration.prepareToolWait(task, { ...input, type: input.type });
+          const query = execution.invocation.wait ?? this.#orchestration.prepareToolWait(task, { ...input, type: input.type }, project);
           const page = this.pollWait(task, query);
           if (page.events.length) complete(page);
           else execution.wait(log, { ...query, cursor: page.lastSeq });
@@ -247,7 +248,7 @@ export class CodemodeTaskToolExecutor {
       const effect = ATOMIC_HOST_EFFECTS.has(operation.method);
       if (effect) execution.beginEffect(log);
       const value = await this.#orchestration.request(task, operation.method, input, signal,
-        effect ? (result) => complete(result, true) : undefined);
+        effect ? (result) => complete(result, true) : undefined, project);
       if (!effect) complete(value);
     } catch (error) {
       if (!signal.aborted) execution.record(log, { ok: false, message: toolDiagnostic(error) }, started);

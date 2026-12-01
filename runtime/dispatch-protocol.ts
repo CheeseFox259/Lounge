@@ -1,5 +1,6 @@
 import type { CodexRunBinding } from "./codex/types.ts";
 import type { Project } from "./task-protocol.ts";
+import type { ToolReference, ToolVersion } from "./task-tool-protocol.ts";
 
 export type DispatchTarget = {
   project: Project;
@@ -19,6 +20,11 @@ export type DispatchAuthority = {
   conditions: unknown[];
 };
 
+export type DispatchToolRevision = Pick<ToolVersion, "toolId" | "revision" | "name" | "description" | "inputSchema"
+  | "sourceHash" | "hostApiVersion"> & { agentName: string };
+
+export const MAX_DISPATCH_TOOL_REVISIONS = 8;
+
 export type DispatchProposal = {
   taskId: string;
   harness: string;
@@ -27,6 +33,7 @@ export type DispatchProposal = {
   target: DispatchTarget;
   authority: DispatchAuthority;
   tools: string[];
+  toolRevisions?: DispatchToolRevision[];
   retryOf?: string;
   handoffId?: string;
   writeEpoch?: number;
@@ -133,7 +140,8 @@ export type DispatchRequests = {
   "dispatch.handoff-stop": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.handoff-retry": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.propose": { params: { id: string; project?: string; scope: string; role: string;
-    instructions: string; ref?: string; harness?: string; retryOf?: string }; result: { dispatch: Dispatch } };
+    instructions: string; ref?: string; harness?: string; retryOf?: string;
+    toolRevisions?: ToolReference[] }; result: { dispatch: Dispatch } };
   "dispatch.list": { params: { id: string }; result: { dispatches: Dispatch[] } };
   "dispatch.show": { params: { id: string; dispatch: string }; result: { dispatch: Dispatch; output: string } };
   "dispatch.history": { params: { id: string; dispatch: string; cursor?: string }; result: DispatchHistory };

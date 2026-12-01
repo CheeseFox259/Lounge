@@ -7,7 +7,7 @@ def authority(layout, scope, role, project_id, harness):
     operations = projects.home_operations(layout)
     if not operations.directory.is_dir():
         raise LoungeError(3, "Approve a device grant and task scope in Home before dispatching")
-    with operations.locked({operations.scope}):
+    with operations.locked({operations.scope}, read_only=True):
         pending = operations.interrupted()
         if pending and pending["state"] not in {"completed", "rolled-back"}:
             raise LoungeError(3, "Recover the outstanding Home operation before dispatching")

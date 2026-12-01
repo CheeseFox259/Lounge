@@ -5,9 +5,13 @@ import { fileURLToPath } from "node:url";
 import { piDispatchHistory } from "./dispatch-pi-history.ts";
 import type { DispatchAdapter, DispatchObservation } from "./dispatch-service.ts";
 import { TaskError } from "./task-protocol.ts";
+import type { ToolInvocation } from "./task-tool-protocol.ts";
 
 export type PiWorkerEvent = Exclude<DispatchObservation, { type: "stopped" }>
-  | { type: "done"; diagnostic?: string; shellStarted: boolean };
+  | { type: "done"; diagnostic?: string; shellStarted: boolean }
+  | { type: "task-tool"; requestId: string; name: string; callId: string; input: unknown };
+export type PiWorkerReply = { type: "task-tool-result"; requestId: string } &
+  ({ invocation: ToolInvocation } | { error: string });
 
 export const piDispatch: DispatchAdapter = {
   async validate() {
@@ -26,8 +30,11 @@ export const piDispatch: DispatchAdapter = {
 
   history: (dispatch, directory, _signal, cursor) => piDispatchHistory(dispatch, directory, cursor),
 
-  run(dispatch, directory, observe, signal, continuation) {
+  run(dispatch, directory, observe, signal, continuation, invokeTool) {
     signal.throwIfAborted();
+    if (dispatch.toolRevisions?.length && !invokeTool) {
+      throw new Error("The approved Pi task tools have no invocation handler");
+    }
     return new Promise((resolve, reject) => {
       // The desktop daemon's process executable is Lounge.app, so its worker needs the Node CLI.
       const child = fork(fileURLToPath(new URL("./dispatch-pi-worker.ts", import.meta.url)), [], {
@@ -43,7 +50,16 @@ export const piDispatch: DispatchAdapter = {
       signal.addEventListener("abort", stop, { once: true });
       child.on("message", (event: PiWorkerEvent) => {
         if (event.type === "done") result = event;
-        else observe(event);
+        else if (event.type === "task-tool") {
+          const { requestId, name, callId, input } = event;
+          const send = (reply: PiWorkerReply) => {
+            if (child.connected) child.send(reply, () => {});
+          };
+          const rejection = (error: unknown) => send({ type: "task-tool-result", requestId,
+            error: error instanceof Error ? error.message.slice(0, 1_000) : "Task tool invocation failed" });
+          if (!invokeTool) rejection(new Error("This dispatch has no approved task tools"));
+          else void invokeTool(name, callId, input).then((invocation) => send({ type: "task-tool-result", requestId, invocation }), rejection);
+        } else observe(event);
       });
       child.once("error", (error) => {
         clearTimeout(stopTimeout);

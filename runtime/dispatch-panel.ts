@@ -6,6 +6,7 @@ import type { NativeRequest } from "./codex/native-request-types.ts";
 import { call } from "./task-rpc.ts";
 import type { Dispatch, DispatchHandoff, DispatchHistory } from "./dispatch-protocol.ts";
 import type { Task } from "./task-protocol.ts";
+import type { ToolReference, ToolVersion } from "./task-tool-protocol.ts";
 
 const fields = [
   { name: "scope", label: "Approved scope" },
@@ -40,6 +41,8 @@ export class DispatchPanel {
   #field = -1;
   #harness = "pi";
   #values = { scope: "", role: "minimal-coding", ref: "HEAD", instructions: "" };
+  #toolChoices: ToolVersion[] = [];
+  #choosingTools = false;
   #busy = false;
   #notice = "";
 
@@ -52,6 +55,7 @@ export class DispatchPanel {
     this.#input.onSubmit = (value) => {
       if (this.#handoffField) void this.#enterHandoff(value);
       else if (this.#continuing) void this.#sendContinuation(value);
+      else if (this.#choosingTools) void this.#confirmTools(value);
       else void this.#nextField(value);
     };
   }
@@ -232,12 +236,38 @@ export class DispatchPanel {
       return;
     }
     await this.#operate(async () => {
-      const { dispatch } = await call(this.#socket, "dispatch.propose", {
-        id: this.#task.id, project: this.#task.project.id, harness: this.#harness, ...this.#values,
-      });
-      this.#field = -1;
-      await this.#choose(dispatch);
+      if (this.#harness === "pi") {
+        const { tools } = await call(this.#socket, "tool.list", { id: this.#task.id });
+        if (tools.length) {
+          this.#toolChoices = tools;
+          this.#choosingTools = true;
+          this.#input.setValue("");
+          this.#render("top");
+          return;
+        }
+      }
+      await this.#propose();
     });
+  }
+
+  async #confirmTools(value: string): Promise<void> {
+    await this.#operate(async () => {
+      const references = value.trim() ? value.trim().split(/[,\s]+/).map((entry) => {
+        const reference = /^([a-zA-Z0-9_-]+)@([1-9][0-9]*)$/.exec(entry);
+        if (!reference) throw new Error("Enter each tool as TOOL_ID@REVISION");
+        return { toolId: reference[1]!, revision: Number(reference[2]) };
+      }) : [];
+      await this.#propose(references);
+    });
+  }
+
+  async #propose(toolRevisions?: ToolReference[]): Promise<void> {
+    const { dispatch } = await call(this.#socket, "dispatch.propose", {
+      id: this.#task.id, project: this.#task.project.id, harness: this.#harness, ...this.#values, toolRevisions,
+    });
+    this.#choosingTools = false;
+    this.#field = -1;
+    await this.#choose(dispatch);
   }
 
   handleInput(data: string): boolean {
@@ -257,6 +287,9 @@ export class DispatchPanel {
       } else if (this.#continuing) {
         this.#continuing = false;
         this.#continueAttempt = undefined;
+      } else if (this.#choosingTools) {
+        this.#choosingTools = false;
+        this.#input.setValue(this.#values.instructions);
       } else if (this.#field >= 0) this.#field = -1;
       else if (this.#history) this.#history = undefined;
       else if (this.#detail) this.#detail = undefined;
@@ -328,6 +361,11 @@ export class DispatchPanel {
   }
 
   body(): string {
+    if (this.#choosingTools) {
+      return [`Propose Pi dispatch`, `Repository  ${this.#task.project.id}`, "", "Task tool revisions",
+        ...this.#toolChoices.map(({ name, toolId, revision }) => `${name}  ${toolId}@${revision}`),
+        "", "Enter exact TOOL_ID@REVISION references, separated by commas. Leave blank to share no tools."].join("\n");
+    }
     const field = fields[this.#field];
     if (field) {
       const name = this.#harness === "codex" ? "Codex" : "Pi";
@@ -348,6 +386,8 @@ export class DispatchPanel {
     if (this.#native) return this.#native.body(detail);
     if (this.#handoffOpen) return this.#handoffBody(detail);
     const { target, authority, receipt, codex } = detail;
+    const shares = detail.toolRevisions ?? [];
+    const nativeTools = detail.tools.filter((name) => !shares.some(({ agentName }) => agentName === name));
     const nativePending = this.#nativeRequests.filter(({ state }) => state === "pending").length;
     const name = detail.harness === "codex" ? "Codex" : "Pi";
     if (this.#continuing) return `Continue ${name} run\nRun  ${receipt?.runId}\nWorktree  ${target.worktree}\n\nNew message to ${name}`;
@@ -371,7 +411,10 @@ export class DispatchPanel {
       `Starting point  ${target.resolvedRef || target.ref} · ${target.commit}`, `Worktree  ${target.worktree}`,
       `Role  ${detail.role}`, `Preset  ${authority.preset.id} · ${authority.preset.revision}`,
       `Approved scope  ${authority.scope}`, `Device grant  ${authority.grant}`,
-      `Operations  ${authority.operations.join(", ")} · Tools  ${detail.tools.join(", ")}`,
+      `Operations  ${authority.operations.join(", ")} · Tools  ${nativeTools.join(", ")}`,
+      ...shares.flatMap(({ name, toolId, revision, sourceHash }) => [
+        `Shared task tool  ${name} @${revision}`, `Tool revision  ${toolId}@${revision}`, `Tool source  ${sourceHash}`,
+      ]),
       detail.handoffId ? "Handoff brief" : "Instructions", detail.instructions, `Digest  ${detail.digest}`, ...(receipt ? [`Receipt  ${receipt.id}`] : []),
       ...(receipt?.runId ? [`Run  ${receipt.runId}`] : []), ...(detail.diagnostic ? [detail.diagnostic] : []),
       ...(detail.pi ? [`Pi session  ${detail.pi.sessionId}`, `Model  ${detail.pi.provider}/${detail.pi.model}`] : []),
@@ -424,6 +467,7 @@ export class DispatchPanel {
         handoff?.sourceId === handoff?.writerId ? "x Cancel handoff" : "", "Esc Dispatch"].filter(Boolean).join(" · ");
     }
     if (this.#continuing) return "Enter Continue with new input · Esc Cancel";
+    if (this.#choosingTools) return "Enter Preview dispatch · Esc Instructions";
     if (this.#field >= 0) return "Enter Continue · Esc Cancel";
     if (this.#detail?.state === "pending") return "F8 Approve · F9 Deny · PgUp/PgDn Review · Esc Dispatches";
     if (this.#history) return [
