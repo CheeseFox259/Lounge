@@ -45,7 +45,8 @@ def read_key(screen):
     return ord(key) if ord(key) < 256 else key
 
 
-def run_tui(layout, module=None, task=None, project=None, read_only=False) -> Result:
+def run_tui(layout, module=None, task=None, project=None, read_only=False, approval=None,
+            context_project=None) -> Result:
     from .tui_client import quick_starts
     from .tui_data import task_list
     tasks = task_list(layout).facts["tasks"]
@@ -57,12 +58,15 @@ def run_tui(layout, module=None, task=None, project=None, read_only=False) -> Re
         if not matches:
             raise LoungeError(3, f"Unknown approved task scope: {task}")
         selected, cursor = 0, len(quick) + matches[0]
-    if project:
+    if project or context_project:
         from .projects import find, indexes, projects
         catalog = indexes(layout.home)
-        selected_project = find(catalog, project)
+        project_id = find(catalog, project).id if project else context_project
         selected = 1
-        cursor = [item.id for item in projects(catalog)].index(selected_project.id)
+        cursor = next((index for index, item in enumerate(projects(catalog)) if item.id == project_id), 0)
+    if approval is not None:
+        from .tui_data import home_approval
+        operation = home_approval(layout, approval)
     import tempfile
     state = {
         "layout": layout, "selected": selected, "cursor": cursor, "tasks": tasks,
@@ -70,6 +74,8 @@ def run_tui(layout, module=None, task=None, project=None, read_only=False) -> Re
         "overlay": None, "operations": [], "operation_cursor": 0, "current_operation": None, "scroll": 0,
         "temporary": tempfile.TemporaryDirectory(prefix="lounge-tui-"),
     }
+    if approval is not None:
+        state.update(overlay="approval", current_operation=operation, operations=[operation])
     while True:
         try:
             action = curses.wrapper(lambda screen: screen_loop(screen, state))
@@ -147,7 +153,7 @@ def approval_key(state, key) -> bool:
         return True
     if key == 27:
         if state["overlay"] == "approval":
-            state["overlay"] = "approvals"
+            open_approvals(state)
         else:
             state["overlay"] = None
         return False
@@ -401,9 +407,11 @@ def draw(screen, state) -> None:
         draw_door(screen, state, column, content_width)
     else:
         draw_catalog(screen, state, entries, column, content_width)
-    footer = " a Apply exact plan  Esc Back  q Quit" if state["overlay"] == "approval" else \
+    footer = " j/k Scroll  Esc Back  q Quit" if state["overlay"] == "approval" else \
              " Enter Review  Esc Close  q Quit" if state["overlay"] == "approvals" else \
              " 1–7 Modules  Enter Open  A Approvals  ? Help  q Quit"
+    if state["overlay"] == "approval" and state["current_operation"]["state"] == "awaiting" and not state["read_only"]:
+        footer = f" a Apply exact plan{footer}"
     put(screen, height - 2, 0, f" {footer}", width - 1, curses.A_REVERSE)
     screen.refresh()
 
@@ -461,6 +469,13 @@ def draw_approval(screen, state, column, width) -> None:
                 curses.A_REVERSE if selected else 0)
         return
     operation = state["current_operation"]
+    if "diff" not in operation:
+        from .tui_data import home_plan_diff
+        try:
+            operation["diff"] = home_plan_diff(state["layout"], operation)
+        except (LoungeError, OSError) as error:
+            operation["diff"] = [f"Could not read saved changes: {error}"]
+            operation["state"] = "unavailable"
     plan = operation["plan"]
     labels = {"project-directory": "Project identity", "file": "File", "absolute-file": "Absolute file",
               "dependency": "Dependency", "markdown-index": "Index"}
@@ -470,7 +485,9 @@ def draw_approval(screen, state, column, width) -> None:
              f" Expires       {plan.get('expiresAt', 'not applicable')}", " Preconditions"]
     for condition in plan.get("preconditions", []):
         label = labels.get(condition["kind"], condition["kind"])
-        lines.append(f"   ✓ {label}  {condition.get('path', condition.get('name', ''))}")
+        lines.append(f"   {label}  {condition.get('path', condition.get('name', ''))}")
+        if "expected" in condition:
+            lines.append(f"     Expected  {json.dumps(condition['expected'], ensure_ascii=False)}")
     lines.append(" Changes")
     for step in plan["steps"]:
         action = "CREATE" if step["before"] is None else "DELETE" if step["after"] is None else "UPDATE"
@@ -478,6 +495,8 @@ def draw_approval(screen, state, column, width) -> None:
     lines.extend([f" Permissions    {json.dumps(plan.get('permissions', []), ensure_ascii=False)}",
                   f" External       {json.dumps(plan.get('externalEffects', []), ensure_ascii=False)}",
                   f" Recovery       {json.dumps([step.get('rollback') for step in plan['steps']])}"])
+    if operation["diff"]:
+        lines.extend([" File diff", *operation["diff"]])
     wrapped = []
     for line in lines:
         wrapped.extend(textwrap.wrap(line, max(20, width - 2), replace_whitespace=False,

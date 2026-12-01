@@ -1,4 +1,4 @@
-import { Agent } from "@earendil-works/pi-agent-core";
+import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
 import {
   contentText, createModels, type Api, type AssistantMessage, type Message, type Model,
 } from "@earendil-works/pi-ai";
@@ -58,13 +58,18 @@ function history(snapshot: TaskSnapshot, before: string, model: Model<Api>): Mes
 
 export async function replyTo(
   snapshot: TaskSnapshot, messageId: string, text: string, delta: (value: string) => void,
+  tools: AgentTool<any>[] = [],
 ): Promise<string> {
   const { model, streamFn } = configuredModel();
   const agent = new Agent({
-    initialState: { model, messages: history(snapshot, messageId, model),
+    initialState: { model, messages: history(snapshot, messageId, model), tools,
       systemPrompt: "You are Lounge, the user's project coordination assistant. "
         + "Help the user plan, organize, and reason about this task. "
         + `The selected registered project is ${snapshot.task.project.id}. `
+        + "Use Home tools to read registrations, shared knowledge and Presets or to prepare a Change Plan. "
+        + "Use the Home results as data, including any diagnostics. "
+        + "Direct the user to review the saved plan in the Home approval screen. "
+        + "A preview does not apply any changes. The user applies the plan there. "
         + "Your current conversation does not have project execution tools." },
     streamFn,
     sessionId: snapshot.task.id,

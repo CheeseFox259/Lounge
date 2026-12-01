@@ -54,17 +54,20 @@ export type TaskMessage = {
   diagnostic?: string;
 };
 
+export type HomePlan = { digest: string; command: string };
+
 export type TaskEventData =
   | { type: "task.opened" }
   | { type: "repository.added"; projectId: string }
   | { type: "repository.scope-linked"; projectId: string; scopeId: string }
+  | { type: "home.plan.previewed"; plan: HomePlan }
   | { type: "message.opened"; message: TaskMessage }
   | { type: "message.delta"; messageId: string; delta: string }
   | { type: "message.settled"; messageId: string; status: Exclude<MessageStatus, "streaming">; text?: string; diagnostic?: string }
   | { type: "cuckoo.notice"; notice: CuckooNotice };
 
 export type TaskEvent = TaskEventData & { seq: number; taskId: string; at: number };
-export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number };
+export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number; homePlans?: HomePlan[] };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
 export type Requests = {

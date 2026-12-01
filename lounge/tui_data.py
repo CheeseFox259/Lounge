@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+from difflib import unified_diff
+import json
+import time
+
 from . import access, preset_sessions
-from .changes import Operations, read_journal
+from .changes import Operations, read_journal, restore_file
+from .contracts import sha256
 from .files import checked_path, read_document
 from .result import LoungeError, Result
-import time
 
 
 def task_list(layout) -> Result:
@@ -32,6 +36,60 @@ def task_list(layout) -> Result:
     return Result({"tasks": tasks})
 
 
+def operation_record(directory, digest: str, plan: dict) -> dict:
+    log = read_journal(directory / f"{digest}.log.json", digest)
+    state = log["state"] if log else "expired" if plan["expiresAt"] < time.time() else "awaiting"
+    return {
+        "digest": digest, "command": plan["intent"].get("command", "unknown"),
+        "state": state, "expiresAt": plan["expiresAt"], "plan": plan,
+    }
+
+
+def home_approval(layout, digest: str) -> dict:
+    from .projects import home_operations
+    digest = sha256(digest, code=2)
+    operations = home_operations(layout)
+    plan, _ = operations.saved_plan(digest)
+    if plan["scope"] != operations.scope:
+        raise LoungeError(4, "This Change Plan belongs to a different scope")
+    return operation_record(operations.directory, digest, plan)
+
+
+def review_lines(file, name: str) -> list[str]:
+    if file is None:
+        return []
+    text = file.content.decode(errors="replace")
+    if name.endswith(".json"):
+        try:
+            text = json.dumps(json.loads(text), ensure_ascii=False, sort_keys=True, indent=2)
+        except ValueError:
+            pass
+    return [line.replace("\r", "␍") for line in text.split("\n")]
+
+
+def home_plan_diff(layout, operation: dict) -> list[str]:
+    from .projects import home_operations
+    operations = home_operations(layout)
+    command, _, action = operation["command"].partition(" ")
+    editable = {"project": {"add", "update", "remove"}, "bookshelf": {"add", "update", "remove"},
+                "preset": {"create", "edit", "update", "save", "rollback"}}
+    if operation["plan"].get("scope") != operations.scope or action not in editable.get(command, ()):
+        return []
+    plan, contents = operations.saved_plan(operation["digest"])
+    lines = []
+    for step, (before, after) in zip(plan["steps"], contents, strict=True):
+        if step["owner"] != "home":
+            continue
+        old = restore_file(step["before"], before)
+        new = restore_file(step["after"], after)
+        name = step["path"]
+        lines.extend(unified_diff(
+            review_lines(old, name), review_lines(new, name),
+            fromfile=name if old else "/dev/null", tofile=name if new else "/dev/null", lineterm="",
+        ))
+    return lines
+
+
 def operation_list(layout) -> Result:
     directory = layout.state / "operations"
     operations = []
@@ -44,13 +102,7 @@ def operation_list(layout) -> Result:
         if not isinstance(scope, str):
             raise LoungeError(4, f"Saved Change Plan has no scope: {path}")
         plan, _ = Operations(layout.state, scope, {}).saved_plan(digest)
-        log_path = directory / f"{digest}.log.json"
-        log = read_journal(log_path, digest) if log_path.exists() else None
-        state = log["state"] if log else "expired" if plan["expiresAt"] < time.time() else "awaiting"
-        operations.append({
-            "digest": digest, "command": plan["intent"].get("command", "unknown"),
-            "state": state, "expiresAt": plan["expiresAt"], "plan": plan,
-        })
+        operations.append(operation_record(directory, digest, plan))
     return Result({"operations": operations})
 
 
