@@ -22,3 +22,9 @@
 - `Dispatch.codex` 和 `dispatch.updated` 持久保存 Native State、线程、会话、回合、连接代次、模型和权限。若结果为 `unknown`，核实原生历史后再决定是否继续。`initializeCodex` 和 `verifyCodexThread` 提供启动及显式恢复时需要的检查。
 - `runCodexTurn` 绑定回合并投影流式文本。消费者遇到 `dispatch.output.replace` 应使用该文本替换前一份输出，普通事件追加内容。
 - `CodexTransport.request` 可发送原生中断等操作。匹配回合的终态及 `exited` 确认 App Server 状态。转移写入权还需核实子进程和后台写入。
+
+## 在 TUI 回答原生请求
+
+按 F6 打开派遣并进入 Codex 运行详情。在出现原生请求时按 `a` 查看，使用方向键选择请求和选项，按 Enter 发送。请求标明原生线程、回合、连接及工作树。命令和文件更改的原生升级提示可按 Codex 提供的选项拒绝或取消，已批准的 Lounge 范围仍然有效。
+
+详情分别显示已发出的决定、原生请求的状态，以及 Codex 报告的工具结果。用户输入的内容不会复制到 Lounge 任务事件。退出并重新打开 TUI 后，可继续回答守护进程仍持有的请求。原生连接结束后，详情显示请求的失效原因。

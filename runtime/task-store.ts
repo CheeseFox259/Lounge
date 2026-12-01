@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
+import type { NativeRequestEvent } from "./codex/native-request-types.ts";
 import { DispatchStore } from "./dispatch-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
@@ -45,6 +46,8 @@ export class TaskStore {
         at INTEGER NOT NULL, payload TEXT NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS task_events ON task_event(task_id, seq);
+      CREATE INDEX IF NOT EXISTS native_request_events ON task_event(task_id, seq DESC)
+        WHERE json_extract(payload, '$.type') = 'codex.request.updated';
       CREATE INDEX IF NOT EXISTS cuckoo_events ON task_event(task_id, seq DESC)
         WHERE json_extract(payload, '$.type') = 'cuckoo.notice';
       CREATE TABLE IF NOT EXISTS task_request (
@@ -181,6 +184,20 @@ export class TaskStore {
       SELECT payload FROM notices WHERE recent = 1 ORDER BY seq DESC LIMIT 100
     `).all() as { payload: string }[];
     return rows.map(({ payload }) => (JSON.parse(payload) as Extract<TaskEventData, { type: "cuckoo.notice" }>).notice);
+  }
+
+  nativeRequests(taskId?: string, dispatchId?: string): (NativeRequestEvent & { taskId: string })[] {
+    const filter = taskId === undefined ? "" : "AND task_id = ?";
+    const dispatch = dispatchId === undefined ? "" : "AND json_extract(payload, '$.request.dispatchId') = ?";
+    const rows = this.#db.prepare(`
+      WITH native AS (
+        SELECT task_id, seq, payload, row_number() OVER (
+          PARTITION BY task_id, json_extract(payload, '$.request.id') ORDER BY seq DESC
+        ) AS recent FROM task_event WHERE json_extract(payload, '$.type') = 'codex.request.updated' ${filter} ${dispatch}
+      )
+      SELECT task_id, payload FROM native WHERE recent = 1 ORDER BY seq DESC
+    `).all(...[taskId, dispatchId].filter((value) => value !== undefined)) as { task_id: string; payload: string }[];
+    return rows.map(({ task_id, payload }) => ({ ...(JSON.parse(payload) as NativeRequestEvent), taskId: task_id }));
   }
 
   append(id: string, event: TaskEventData): void {

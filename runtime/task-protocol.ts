@@ -1,3 +1,4 @@
+import type { NativeRequestEvent, NativeRequestRequests } from "./codex/native-request-types.ts";
 import type { Dispatch, DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
 
 import type { OrchestrationEvent, OrchestrationRequests, ResultDelivery, WorkResult } from "./orchestration-protocol.ts";
@@ -69,6 +70,7 @@ export type HomePlan = { digest: string; command: string };
 export type TaskEventData =
   | DispatchEvent
   | OrchestrationEvent
+  | NativeRequestEvent
   | { type: "task.opened" }
   | { type: "repository.added"; projectId: string }
   | { type: "repository.scope-linked"; projectId: string; scopeId: string }
@@ -89,7 +91,7 @@ export type TaskSnapshot = {
 };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = DispatchRequests & OrchestrationRequests & {
+export type Requests = DispatchRequests & OrchestrationRequests & NativeRequestRequests & {
   ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

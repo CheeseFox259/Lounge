@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { Input, matchesKey } from "@earendil-works/pi-tui";
+import { NativeRequestPanel } from "./codex/native-request-panel.ts";
+import type { NativeRequest } from "./codex/native-request-types.ts";
 import { call } from "./task-rpc.ts";
 import type { Dispatch, DispatchHistory } from "./dispatch-protocol.ts";
 import type { Task } from "./task-protocol.ts";
@@ -24,6 +26,9 @@ export class DispatchPanel {
   #history?: DispatchHistory;
   #continuing = false;
   #continueAttempt?: { message: string; requestId: string };
+  #nativeRequests: NativeRequest[] = [];
+  #awaitingNative = new Map<string, number>();
+  #native?: NativeRequestPanel;
   #output = "";
   #selection = 0;
   #field = -1;
@@ -47,14 +52,17 @@ export class DispatchPanel {
   async refresh(): Promise<void> {
     const id = this.#task.id;
     if (this.#detail) {
-      const prior = this.#detail;
-      const { dispatch, output } = await call(this.#socket, "dispatch.show", { id, dispatch: prior.id });
-      if (this.#detail?.id === prior.id) {
-        this.#detail = dispatch;
-        this.#output = output;
-      }
+      await this.#readDetail(this.#detail, "refresh");
     } else {
-      const { dispatches } = await call(this.#socket, "dispatch.list", { id });
+      const [{ dispatches }, { requests }] = await Promise.all([
+        call(this.#socket, "dispatch.list", { id }), call(this.#socket, "codex.requests", { id }),
+      ]);
+      this.#awaitingNative.clear();
+      for (const request of requests) {
+        if (request.state === "pending") {
+          this.#awaitingNative.set(request.dispatchId, (this.#awaitingNative.get(request.dispatchId) ?? 0) + 1);
+        }
+      }
       const selected = this.#dispatches[this.#selection]?.id;
       this.#dispatches = this.#onlyProject
         ? dispatches.filter((dispatch) => dispatch.target.project.id === this.#task.project.id) : dispatches;
@@ -76,11 +84,34 @@ export class DispatchPanel {
     }
   }
 
-  async #choose(selected: Dispatch): Promise<void> {
-    const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: this.#task.id, dispatch: selected.id });
+  async #readDetail(selected: Dispatch, mode: "open" | "refresh"): Promise<void> {
+    const params = { id: this.#task.id, dispatch: selected.id };
+    const [{ dispatch, output }, native] = await Promise.all([
+      call(this.#socket, "dispatch.show", params),
+      selected.harness === "codex" ? call(this.#socket, "codex.requests", params) : undefined,
+    ]);
+    if (mode === "refresh" && this.#detail?.id !== selected.id) return;
     this.#detail = dispatch;
     this.#output = output;
+    this.#nativeRequests = native?.requests ?? [];
+    this.#native?.update(this.#nativeRequests);
+  }
+
+  async #choose(selected: Dispatch): Promise<void> {
+    await this.#readDetail(selected, "open");
     this.#history = undefined;
+    this.#render("top");
+  }
+
+  #openNative(detail: Dispatch): void {
+    this.#native = new NativeRequestPanel((request, answer) => void this.#operate(async () => {
+      try {
+        await call(this.#socket, "codex.answer", { id: this.#task.id, dispatch: detail.id, request, answer });
+      } finally {
+        await this.refresh();
+      }
+    }));
+    this.#native.update(this.#nativeRequests);
     this.#render("top");
   }
 
@@ -138,6 +169,13 @@ export class DispatchPanel {
   }
 
   handleInput(data: string): boolean {
+    if (this.#native) {
+      if (this.#busy) return true;
+      const navigation = this.#native.handleInput(data);
+      if (navigation === "close") this.#native = undefined;
+      if (navigation) this.#render("top");
+      return true;
+    }
     if (matchesKey(data, "escape")) {
       if (this.#busy) return true;
       if (this.#continuing) {
@@ -156,7 +194,9 @@ export class DispatchPanel {
     } else if (this.#detail) {
       const choice = matchesKey(data, "f8") ? "approve" : matchesKey(data, "f9") ? "deny" : undefined;
       const detail = this.#detail;
-      if (data === "h" && detail.receipt?.runId) {
+      if (data === "a" && this.#nativeRequests.length > 0 && !this.#busy) {
+        this.#openNative(detail);
+      } else if (data === "h" && detail.receipt?.runId) {
         void this.#operate(() => this.#readHistory());
       } else if (data === "o" && this.#history?.nextCursor) {
         void this.#operate(() => this.#readHistory(true));
@@ -196,15 +236,16 @@ export class DispatchPanel {
   }
 
   get editing(): boolean {
-    return this.#field >= 0 || this.#continuing;
+    return this.#field >= 0 || this.#continuing || Boolean(this.#native?.editing);
   }
 
   editor(width: number): string[] {
-    return this.editing ? this.#input.render(width) : [];
+    return this.#native?.editor(width) ?? (this.editing ? this.#input.render(width) : []);
   }
 
   invalidate(): void {
     this.#input.invalidate();
+    this.#native?.invalidate();
   }
 
   body(): string {
@@ -217,12 +258,17 @@ export class DispatchPanel {
     }
     const detail = this.#detail;
     if (!detail) {
-      return ["Task dispatches", "", ...this.#dispatches.map((dispatch, index) =>
-        `${index === this.#selection ? "›" : " "} ${dispatch.state} · ${dispatch.target.project.id} · ${dispatch.instructions.split("\n")[0]}`),
+      return ["Task dispatches", "", ...this.#dispatches.map((dispatch, index) => {
+        const awaiting = this.#awaitingNative.get(dispatch.id);
+        const state = awaiting ? `${awaiting} Codex native ${awaiting === 1 ? "request" : "requests"} awaiting answer` : dispatch.state;
+        return `${index === this.#selection ? "›" : " "} ${state} · ${dispatch.target.project.id} · ${dispatch.instructions.split("\n")[0]}`;
+      }),
         ...(this.#dispatches.length ? [] : ["No dispatch requests."])].join("\n");
     }
 
+    if (this.#native) return this.#native.body(detail);
     const { target, authority, receipt, codex } = detail;
+    const nativePending = this.#nativeRequests.filter(({ state }) => state === "pending").length;
     const name = detail.harness === "codex" ? "Codex" : "Pi";
     if (this.#continuing) return `Continue ${name} run\nRun  ${receipt?.runId}\nWorktree  ${target.worktree}\n\nNew message to ${name}`;
     if (this.#history) {
@@ -238,7 +284,9 @@ export class DispatchPanel {
       ].join("\n");
     }
     return [
-      `${name} dispatch · ${detail.state}`, `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
+      `${name} dispatch · ${detail.state}`, ...(detail.state === "pending" ? ["Lounge dispatch confirmation"] : []),
+      ...(this.#nativeRequests.length ? [`Codex native requests · ${nativePending} awaiting answer`] : []),
+      `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
       ...(detail.retryOf ? [`Replaces dispatch  ${detail.retryOf}`] : []),
       `Starting point  ${target.resolvedRef || target.ref} · ${target.commit}`, `Worktree  ${target.worktree}`,
       `Role  ${detail.role}`, `Preset  ${authority.preset.id} · ${authority.preset.revision}`,
@@ -250,7 +298,7 @@ export class DispatchPanel {
       ...(codex ? [
         `Codex thread  ${codex.threadId}`, `Codex session  ${codex.sessionId}`,
         ...(codex.turnId ? [`Codex turn  ${codex.turnId} · ${codex.turnStatus}`] : []),
-        `Native permissions  ${codex.sandbox} · approvals ${codex.approvalPolicy}`,
+        `Native permissions  ${codex.sandbox} · ${codex.approvalPolicy === "never" ? "no escalation prompts" : "sandbox refusals and user input"}`,
         `Model  ${codex.modelProvider}/${codex.model}`,
       ] : []),
       ...(this.#output ? ["", `${name} output`, this.#output] : []),
@@ -260,14 +308,17 @@ export class DispatchPanel {
   help(): string {
     if (this.#notice) return this.#notice;
     if (this.#busy) return "Contacting the Lounge daemon…";
+    if (this.#native) return this.#native.help();
     if (this.#continuing) return "Enter Continue with new input · Esc Cancel";
     if (this.#field >= 0) return "Enter Continue · Esc Cancel";
     if (this.#detail?.state === "pending") return "F8 Approve · F9 Deny · PgUp/PgDn Review · Esc Dispatches";
     if (this.#history) return [
       "h Latest history", this.#history.nextCursor ? "o Older" : "", this.#history.continueBlocked ? "" : "r Continue",
+      this.#nativeRequests.length ? "a Review native requests" : "",
       "PgUp/PgDn Scroll", "Esc Dispatch",
     ].filter(Boolean).join(" · ");
     if (this.#detail) return [
+      this.#nativeRequests.length ? "a Review native requests" : "",
       this.#detail.receipt?.runId ? "h History" : "",
       this.#detail.receipt?.runId && this.#detail.state !== "running" ? "r Continue" : "",
       "PgUp/PgDn Scroll", "End Latest output", "Esc Dispatches",
