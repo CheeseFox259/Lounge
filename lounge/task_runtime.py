@@ -87,6 +87,8 @@ def add_commands(commands, flags):
             parser.add_argument("--project")
             parser.add_argument("--harness", default="pi")
             parser.add_argument("--retry-of")
+            parser.add_argument("--tool-revision", metavar="TOOL_ID@REVISION", action="append",
+                                help="Share an exact saved task tool revision with this Pi dispatch")
         if action in {"dispatch-show", "dispatch-decide", "dispatch-history", "dispatch-continue"}:
             parser.add_argument("dispatch")
         if action == "dispatch-history":
@@ -386,6 +388,14 @@ def run(layout: Layout, args) -> Result | None:
         params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
         if (retry_of := getattr(args, "retry_of", None)) is not None:
             params["retryOf"] = retry_of
+        if selections := getattr(args, "tool_revision", None):
+            references = []
+            for selection in selections:
+                tool_id, separator, revision = selection.partition("@")
+                if not separator or not tool_id or not revision.isascii() or not revision.isdecimal() or len(revision) > 16:
+                    raise LoungeError(2, "Choose each task tool as TOOL_ID@REVISION")
+                references.append({"toolId": tool_id, "revision": int(revision)})
+            params["toolRevisions"] = references
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     return Result(_call(endpoint, args.action, params))
 

@@ -68,13 +68,15 @@ export class TaskToolPanel {
   body(): string {
     const selected = this.#rows[this.#selection];
     if (!selected) return "Task tool runs\n\nNo invocations";
-    const { id, toolId, revision, status, wait, diagnostic, calls } = selected;
+    const { id, toolId, revision, caller, status, wait, diagnostic, calls } = selected;
     const waitDetails = wait && [
       `Wait for ${wait.type} after ${wait.cursor}`, wait.dispatch && `Dispatch ${wait.dispatch}`, wait.run && `Run ${wait.run}`,
       wait.resultId && `Result ${wait.resultId}`, wait.outcome && `Outcome ${wait.outcome}`,
     ].filter(Boolean).join("\n");
     return ["Task tool runs", `Invocation ${this.#selection + 1} of ${this.#rows.length}`, `Invocation ${id} · ${status}`,
-      `Tool ${toolId}@${revision}`, waitDetails, diagnostic?.message, ...calls.map(({ name, status, diagnostic }, i) =>
+      `Tool ${toolId}@${revision}`,
+      caller.kind === "dispatch" && `Repository ${caller.projectId} · Dispatch ${caller.dispatchId} · Run ${caller.runId}`,
+      waitDetails, diagnostic?.message, ...calls.map(({ name, status, diagnostic }, i) =>
         `${i + 1} ${name} · ${status}${diagnostic ? `\n${diagnostic}` : ""}`), this.#notice].filter(Boolean).join("\n");
   }
 

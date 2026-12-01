@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import {
@@ -6,11 +7,13 @@ import {
   type BashOperations, type ResourceLoader, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
+import { obj, str } from "@earendil-works/pi-schema";
 import { configuredModel } from "./task-model.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import { piModelBinding, readPiDispatchSession, verifyPiModel } from "./dispatch-pi-history.ts";
-import type { Dispatch, DispatchContinuation } from "./dispatch-protocol.ts";
-import type { PiWorkerEvent } from "./dispatch-pi.ts";
+import type { Dispatch, DispatchContinuation, DispatchToolRevision } from "./dispatch-protocol.ts";
+import type { PiWorkerEvent, PiWorkerReply } from "./dispatch-pi.ts";
+import type { ToolInvocation } from "./task-tool-protocol.ts";
 
 process.umask(0o077);
 const stop = new AbortController();
@@ -19,6 +22,54 @@ let shellStarted = false;
 
 function send(event: PiWorkerEvent): void {
   if (process.connected) process.send?.(event);
+}
+
+const pendingTools = new Map<string, (reply: PiWorkerReply) => void>();
+
+function invokeTaskTool(name: string, callId: string, input: unknown, signal?: AbortSignal): Promise<ToolInvocation> {
+  const active = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  active.throwIfAborted();
+  if (!process.connected) throw new Error("Lounge daemon disconnected");
+  const requestId = randomUUID();
+  return new Promise((resolve, reject) => {
+    const cleanup = () => {
+      pendingTools.delete(requestId);
+      active.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      cleanup();
+      reject(active.reason);
+    };
+    active.addEventListener("abort", abort, { once: true });
+    pendingTools.set(requestId, (reply) => {
+      cleanup();
+      if ("error" in reply) reject(new Error(reply.error));
+      else resolve(reply.invocation);
+    });
+    process.send?.({ type: "task-tool", requestId, name, callId, input }, undefined, {}, (error) => {
+      if (!error) return;
+      cleanup();
+      reject(error);
+    });
+  });
+}
+
+function approvedTaskTool({ agentName, name, revision, description, inputSchema }: DispatchToolRevision): ToolDefinition {
+  return headless({
+    name: agentName,
+    label: `${name} @${revision}`,
+    description: `${name} @${revision}: ${description}\nInput JSON schema: ${JSON.stringify(inputSchema)}`,
+    parameters: obj({ input: str({ description: "JSON-encoded input matching the tool's schema" }) }),
+    async execute(callId, { input }, signal) {
+      let value: unknown;
+      try { value = JSON.parse(input); }
+      catch { throw new Error("Task tool input must be valid JSON"); }
+      const invocation = await invokeTaskTool(agentName, callId, value, signal);
+      const { id, status, output, diagnostic } = invocation;
+      const details = { invocationId: id, status, output, diagnostic };
+      return { content: [{ type: "text", text: JSON.stringify(details) }], details };
+    },
+  });
 }
 
 function headless<Params extends ToolDefinition["parameters"], Details, State>(
@@ -110,6 +161,7 @@ async function run(dispatch: Dispatch, directory: string, continuation?: Dispatc
     headless(createEditToolDefinition(worktree, { operations: sandbox.edit })),
     headless(createWriteToolDefinition(worktree, { operations: sandbox.write })),
     headless(createBashToolDefinition(worktree, { operations: bash, exposeSessionEnvironment: false })),
+    ...(dispatch.toolRevisions ?? []).map(approvedTaskTool),
   ].filter((tool) => dispatch.tools.includes(tool.name));
   const { session } = await createAgentSession({
     cwd: worktree, agentDir: directory, model, modelRuntime, thinkingLevel: "off", settingsManager,
@@ -149,8 +201,9 @@ async function run(dispatch: Dispatch, directory: string, continuation?: Dispatc
 
 process.once("message", async ({ dispatch, directory, continuation }:
   { dispatch: Dispatch; directory: string; continuation?: DispatchContinuation }) => {
-  process.on("message", (message: { type?: string }) => {
+  process.on("message", (message: { type: "stop" } | PiWorkerReply) => {
     if (message.type === "stop") stop.abort(new Error("Lounge daemon is stopping"));
+    if (message.type === "task-tool-result") pendingTools.get(message.requestId)?.(message);
   });
   try {
     await run(dispatch, directory, continuation);

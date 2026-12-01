@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { compile } from "@earendil-works/pi-schema";
+import { MAX_DISPATCH_TOOL_REVISIONS, type DispatchToolRevision } from "./dispatch-protocol.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
 import { boundedToolJson, checkToolSource, CodemodeTaskToolExecutor, TOOL_HOST_API_VERSION, toolDiagnostic } from "./task-tool-executor.ts";
 import type { TaskToolMethod, TaskToolRequests, ToolCaller, ToolInvocation, ToolSchema, ToolVersion } from "./task-tool-protocol.ts";
@@ -135,6 +136,26 @@ export class TaskToolService {
     return this.#track(this.#run(version, invocation, active));
   }
 
+  dispatchRevisions(id: string, references: unknown): DispatchToolRevision[] {
+    if (references === undefined) return [];
+    if (!Array.isArray(references) || references.length > MAX_DISPATCH_TOOL_REVISIONS) {
+      throw new TaskError(2, `Choose up to ${MAX_DISPATCH_TOOL_REVISIONS} exact task tool revisions`);
+    }
+    const names = new Set<string>();
+    return references.map((reference: unknown) => {
+      if (!reference || typeof reference !== "object" || !("toolId" in reference) || !("revision" in reference)) {
+        throw new TaskError(2, "Each shared task tool needs an ID and an exact revision");
+      }
+      const { toolId, revision: selectedRevision, name, description, inputSchema, sourceHash, hostApiVersion } =
+        this.#store.tools.show(id, taskId(reference.toolId), revision(reference.revision));
+      if (hostApiVersion !== TOOL_HOST_API_VERSION) throw new TaskError(4, "Unsupported task tool host API version");
+      const agentName = `lounge_tool_${toolId.replaceAll("-", "")}_${selectedRevision}`;
+      if (names.has(agentName)) throw new TaskError(2, "Choose each task tool revision only once");
+      names.add(agentName);
+      return { toolId, revision: selectedRevision, name, description, inputSchema, sourceHash, hostApiVersion, agentName };
+    });
+  }
+
   #track(execution: Promise<ToolInvocation>): Promise<ToolInvocation> {
     this.#executions.add(execution);
     void execution.then(() => this.#executions.delete(execution), () => this.#executions.delete(execution));
@@ -153,12 +174,12 @@ export class TaskToolService {
       return signal.aborted ? this.#finish(current, "interrupted", "interrupted", "Task tool invocation was interrupted")
         : this.#finish(current, "failed", "sandbox", toolDiagnostic(error));
     }
-    if (receipt.status === "waiting") this.#track(this.#followWait(version, receipt));
+    if (receipt.status === "waiting") this.#track(this.#followWait(version, receipt,
+      invocation.caller.kind === "dispatch" ? signal : this.#stop.signal));
     return receipt;
   }
 
-  async #followWait(version: ToolVersion, invocation: ToolInvocation): Promise<ToolInvocation> {
-    const signal = this.#stop.signal;
+  async #followWait(version: ToolVersion, invocation: ToolInvocation, signal: AbortSignal): Promise<ToolInvocation> {
     const store = this.#store.tools;
     let receipt = invocation;
     try {
@@ -184,7 +205,7 @@ export class TaskToolService {
 
   #finish(invocation: ToolInvocation, status: "failed" | "interrupted", kind: string, message: string): ToolInvocation {
     return this.#store.tools.checkpoint({ ...invocation, status, diagnostic: { kind, message }, finishedAt: Date.now(),
-      canContinue: status === "interrupted" || undefined });
+      canContinue: status === "interrupted" ? invocation.caller.kind !== "dispatch" : undefined });
   }
 
   #signal(signal?: AbortSignal): AbortSignal {

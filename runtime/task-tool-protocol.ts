@@ -13,10 +13,12 @@ export type ToolVersion = ToolReference & ToolDefinition & {
   hostApiVersion: number;
   createdAt: number;
 };
-export type ToolCaller = { kind: "user" } | { kind: "task-model" };
+export type ToolCaller = { kind: "user" } | { kind: "task-model" }
+  | { kind: "dispatch"; projectId: string; dispatchId: string; runId: string };
 export type ToolEventWait = {
   cursor: number;
   type: string;
+  project?: string;
   dispatch?: string;
   run?: string;
   resultId?: string;

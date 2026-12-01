@@ -346,6 +346,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         nativeRequests = new CodexNativeRequests(store);
         dispatches = new DispatchService({
           state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect)]]),
+          taskTools: () => taskTools,
           onResult: settledDispatch,
           validateHandoff: (path) => homeQuery("summary", ["task", "handoff-summary", "--", path]),
           repository: (id, project) => {
