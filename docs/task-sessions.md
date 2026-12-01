@@ -34,3 +34,17 @@ lounge task connect plan-1
 ```
 
 `show` 返回快照和 `lastSeq`。随后用 `events --after` 从该游标补读，处理完事件后保存新的 `lastSeq`。同一任务内，使用相同的 `--request-id` 和正文重试会返回原回执。相同请求 ID 搭配不同正文时返回冲突。回执表示消息已持久接收，完整回复通过快照或事件读取。
+
+## 在同一任务中管理多个仓库
+
+F4 把另一个已登记的仓库加入当前任务。宽屏左侧常驻任务对话和仓库分组。窄屏按 Tab 打开导航，方向键移动高亮，Enter 打开选中的对话或仓库详情。标题显示当前任务的仓库数和待确认数。
+
+用原有的 `project grant` 和 `door scope` 按各自的摘要批准设备授权和任务范围。打开对应仓库的详情，按 F7 输入该范围的 ID，也可通过 CLI 关联已有批准。
+
+```sh
+lounge task add-repository plan-1 docs --json
+lounge task link-scope plan-1 --project docs --scope docs-read --json
+lounge task repositories plan-1 --json
+```
+
+仓库详情显示 Git 根、工作位置、指导入口、已关联的 Harness 和角色范围，以及当前有效操作。按 R 重新查询。授权撤销或位置漂移后，对应仓库的有效操作收紧，其他仓库的范围继续依据自己的批准。显式重新关联已核验的范围可接受同一仓库更新后的批准。

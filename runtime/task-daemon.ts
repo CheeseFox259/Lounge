@@ -6,14 +6,15 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { replyTo } from "./task-model.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
-import type { Project } from "./task-protocol.ts";
+import type { Project, RepositoryScope } from "./task-protocol.ts";
+import { repositoryView, requireCurrentScope } from "./task-repositories.ts";
 import { TaskStore } from "./task-store.ts";
 
 const exec = promisify(execFile);
 const MAX_TEXT_BYTES = 65_536;
 const MAX_REQUEST_BYTES = 6 * MAX_TEXT_BYTES + 4096;
 
-type HomeResult = { project: Project; projects: Project[] };
+type HomeResult = { project: Project; projects: Project[]; scopeEvidence: RepositoryScope };
 export type DaemonOptions = {
   socketPath: string;
   state: string;
@@ -45,6 +46,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     return (JSON.parse(output) as { facts: HomeResult }).facts[fact];
   }
 
+  const readProject = (id: string) => homeQuery("project", ["project", "show", "--by-id", "--", id]);
+  const readScope = (projectId: string, id: string) => homeQuery("scopeEvidence", [
+    "task", "scope-evidence", `--scope=${id}`, "--", projectId,
+  ]);
+  const showRepository = (membership: ReturnType<TaskStore["repository"]>) =>
+    repositoryView(membership, readProject, readScope);
+
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
@@ -57,12 +65,41 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           throw new TaskError(2, "Choose a registered project");
         }
         const id = params.id === undefined ? randomUUID() : taskId(params.id);
-        const project = await homeQuery("project", ["project", "show", "--by-id", "--", params.project]);
+        const project = await readProject(params.project);
         if (stopping) throw new TaskError(3, "Lounge daemon is stopping");
         if (project.kind === "missing") throw new TaskError(3, `Registered project is missing: ${project.path}`);
         return { task: store.create(project, id) };
       }
       case "list": return { tasks: store.list() };
+      case "repositories": {
+        const memberships = store.repositories(taskId(params.id));
+        return { repositories: await Promise.all(memberships.map(showRepository)), pendingApprovals: 0 };
+      }
+      case "add-repository": {
+        const id = taskId(params.id);
+        if (typeof params.project !== "string" || !params.project.trim()) {
+          throw new TaskError(2, "Choose a registered project");
+        }
+        const project = await readProject(params.project);
+        if (stopping) throw new TaskError(3, "Lounge daemon is stopping");
+        if (project.kind === "missing") throw new TaskError(3, `Registered project is missing: ${project.path}`);
+        return { repository: await showRepository(store.addRepository(id, project)) };
+      }
+      case "link-scope": {
+        const id = taskId(params.id);
+        if (typeof params.project !== "string" || !params.project.trim() || typeof params.scope !== "string") {
+          throw new TaskError(2, "Choose a repository and an approved scope ID");
+        }
+        const repository = await showRepository(store.repository(id, params.project));
+        if (repository.state !== "registered") {
+          throw new TaskError(4, repository.diagnostic ?? "The registered repository has changed");
+        }
+        const scope = await readScope(repository.project.id, params.scope);
+        if (stopping) throw new TaskError(3, "Lounge daemon is stopping");
+        requireCurrentScope(scope);
+        store.linkRepositoryScope(id, scope);
+        return { scope };
+      }
       case "show": return store.snapshot(taskId(params.id));
       case "events": {
         if (typeof params.after !== "number" || !Number.isSafeInteger(params.after) || params.after < 0) {

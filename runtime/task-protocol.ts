@@ -5,6 +5,7 @@ export type Project = {
   guidance: string | null;
   gitRoot?: string | null;
   kind?: string;
+  worktree?: { path: string; commonGitDirectory: string } | null;
 };
 
 export type Task = {
@@ -12,6 +13,25 @@ export type Task = {
   project: Project;
   createdAt: number;
 };
+
+export type RepositoryScope = {
+  id: string;
+  projectId: string;
+  harness: string;
+  role: string;
+  operations: string[];
+  recordDigest: string;
+  state: "current" | "blocked" | "drifted";
+  effectiveOperations: string[];
+  diagnostic?: string;
+};
+
+export type RepositoryMembership = { project: Project; scopes: RepositoryScope[] };
+export type RepositoryView = RepositoryMembership & {
+  state: "registered" | "unavailable" | "drifted";
+  diagnostic?: string;
+};
+export type TaskRepositoriesView = { repositories: RepositoryView[]; pendingApprovals: number };
 
 export type MessageStatus = "streaming" | "complete" | "failed" | "interrupted";
 export type TaskMessage = {
@@ -25,6 +45,8 @@ export type TaskMessage = {
 
 export type TaskEventData =
   | { type: "task.opened" }
+  | { type: "repository.added"; projectId: string }
+  | { type: "repository.scope-linked"; projectId: string; scopeId: string }
   | { type: "message.opened"; message: TaskMessage }
   | { type: "message.delta"; messageId: string; delta: string }
   | { type: "message.settled"; messageId: string; status: Exclude<MessageStatus, "streaming">; text?: string; diagnostic?: string };
@@ -39,6 +61,9 @@ export type Requests = {
   projects: { params: undefined; result: { projects: Project[] } };
   start: { params: { project: string; id?: string }; result: { task: Task } };
   list: { params: undefined; result: { tasks: Task[] } };
+  repositories: { params: { id: string }; result: TaskRepositoriesView };
+  "add-repository": { params: { id: string; project: string }; result: { repository: RepositoryView } };
+  "link-scope": { params: { id: string; project: string; scope: string }; result: { scope: RepositoryScope } };
   show: { params: { id: string }; result: TaskSnapshot };
   events: { params: { id: string; after: number }; result: { events: TaskEvent[]; lastSeq: number } };
   send: { params: { id: string; message: string; requestId: string }; result: MessageReceipt };

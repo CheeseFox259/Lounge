@@ -27,13 +27,22 @@ def add_commands(commands, flags):
         ("show", "Read a saved conversation"), ("events", "Read events after a cursor"),
         ("send", "Send a message to Lounge"), ("connect", "Open the task conversation TUI"),
         ("stop", "Stop this Home's task daemon"),
+        ("repositories", "List repositories and effective task scope"),
+        ("add-repository", "Add a registered repository to an existing task"),
+        ("link-scope", "Link an approved scope to one repository in a task"),
+        ("scope-evidence", "Read the current evidence for an approved project scope"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=help_text)
-        if action == "start":
-            parser.add_argument("project")
-            parser.add_argument("--id")
-        if action in {"show", "events", "send", "connect"}:
+        if action in {"show", "events", "send", "connect", "repositories", "add-repository", "link-scope"}:
             parser.add_argument("id", nargs="?" if action == "connect" else None)
+        if action in {"start", "add-repository", "scope-evidence"}:
+            parser.add_argument("project")
+        if action == "start":
+            parser.add_argument("--id")
+        if action in {"link-scope", "scope-evidence"}:
+            parser.add_argument("--scope", required=True)
+        if action == "link-scope":
+            parser.add_argument("--project", required=True)
         if action == "events":
             parser.add_argument("--after", type=int, default=0)
         if action == "send":
@@ -175,6 +184,9 @@ def connect(layout: Layout, identity: str | None, project: str | None, *, as_jso
 
 
 def run(layout: Layout, args) -> Result | None:
+    if args.action == "scope-evidence":
+        from .task_repository import scope_evidence
+        return scope_evidence(layout, args.project, args.scope)
     if args.action == "connect":
         connect(layout, args.id, args.project, as_json=getattr(args, "json", False))
         return None
@@ -185,8 +197,12 @@ def run(layout: Layout, args) -> Result | None:
     params = {}
     if args.action == "start":
         params = {"project": args.project, **({"id": args.id} if args.id is not None else {})}
-    elif args.action in {"show", "events", "send"}:
+    elif args.action in {"show", "events", "send", "repositories", "add-repository", "link-scope"}:
         params = {"id": args.id}
+    if args.action in {"add-repository", "link-scope"}:
+        params["project"] = args.project
+    if args.action == "link-scope":
+        params["scope"] = args.scope
     if args.action == "events":
         params["after"] = args.after
     if args.action == "send":
