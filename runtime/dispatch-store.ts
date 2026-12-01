@@ -66,6 +66,12 @@ export class DispatchStore {
       .all(taskId) as DispatchRow[]).map(decode);
   }
 
+  ownsCodexThread(codexHome: string, threadId: string): boolean {
+    return Boolean(this.#db.prepare(`SELECT 1 FROM task_dispatch
+      WHERE json_extract(record, '$.codex.codexHome') = ? AND json_extract(record, '$.codex.threadId') = ?`)
+      .get(codexHome, threadId));
+  }
+
   show(taskId: string, id: string): { dispatch: Dispatch; output: string } {
     const row = this.#db.prepare("SELECT record, output FROM task_dispatch WHERE task_id = ? AND id = ?")
       .get(taskId, id) as DispatchRow | undefined;

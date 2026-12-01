@@ -59,6 +59,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/dispatch-worktree.ts", "runtime/dispatch-codex.ts",
     "runtime/codex/line-reader.ts", "runtime/codex/transport.ts", "runtime/codex/thread.ts",
     "runtime/codex/turn.ts", "runtime/codex/types.ts", "runtime/codex/PASEO-LICENSE",
+    "runtime/codex/manual-sessions.ts",
     "docs/codex-dispatch.md",
     "runtime/orchestration.ts", "runtime/orchestration-protocol.ts", "runtime/orchestration-tools.ts",
 }

@@ -23,6 +23,15 @@ from .result import LoungeError, Result
 def add_commands(commands, flags):
     task = commands.add_parser("task", parents=[flags], help="open and manage Lounge task sessions")
     actions = task.add_subparsers(dest="action", required=True, metavar="ACTION")
+    for action, description in (
+        ("codex-sessions", "List Codex sessions for the task's registered repositories"),
+        ("codex-history", "Read saved Codex history without loading an executable thread"),
+        ("codex-attach", "Check whether a native Codex session can be attached to this task"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        if action != "codex-sessions":
+            parser.add_argument("thread")
     for action, help_text in (
         ("start", "Open a task for a registered project"), ("list", "List Lounge task sessions"),
         ("show", "Read a saved conversation"), ("events", "Read events after a cursor"),
@@ -258,6 +267,11 @@ def run(layout: Layout, args) -> Result | None:
         return Result(_daemon(layout, endpoint, state, stop=False, desktop=True) or {})
     _daemon(layout, endpoint, state, stop=False)
     params = {}
+    if args.action.startswith("codex-"):
+        params = {"id": args.id}
+        if args.action != "codex-sessions":
+            params["thread"] = args.thread
+        return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     if args.action == "start":
         params = {"project": args.project, **({"id": args.id} if args.id is not None else {})}
     elif args.action in {"show", "events", "send", "repositories", "add-repository", "link-scope"}:

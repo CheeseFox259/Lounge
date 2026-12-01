@@ -69,8 +69,8 @@ export class DispatchPanel {
     }
   }
 
-  async #choose(selected: Dispatch): Promise<void> {
-    const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: this.#task.id, dispatch: selected.id });
+  async open(dispatchId: string): Promise<void> {
+    const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: this.#task.id, dispatch: dispatchId });
     this.#detail = dispatch;
     this.#output = output;
     this.#render("top");
@@ -98,7 +98,7 @@ export class DispatchPanel {
         id: this.#task.id, project: this.#task.project.id, harness: this.#harness, ...this.#values,
       });
       this.#field = -1;
-      await this.#choose(dispatch);
+      await this.open(dispatch.id);
     });
   }
 
@@ -139,7 +139,7 @@ export class DispatchPanel {
       this.#selection = Math.min(Math.max(0, this.#dispatches.length - 1), Math.max(0, this.#selection + offset));
     } else if (matchesKey(data, "enter")) {
       const selected = this.#dispatches[this.#selection];
-      if (selected) void this.#operate(() => this.#choose(selected));
+      if (selected) void this.#operate(() => this.open(selected.id));
     }
     return true;
   }

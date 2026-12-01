@@ -25,6 +25,38 @@ def supported_codex():
                      and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
                      "Requires macOS and the locked Lounge runtime")
 class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_manual_codex_history_is_observed_in_lounge_without_starting_a_turn(self):
+        native = self.configure_endpoint(self.root / "outside.txt")
+        self.release.set()
+        self.addCleanup(lambda: self.command("task", "stop"))
+        self.command("task", "start", "demo", "--id", "development")
+        turn = subprocess.run(["codex", "exec", "--sandbox", "read-only", "Manual session marker"],
+                              cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(turn.returncode, 0, turn.stderr)
+        journal, = (native / "sessions").rglob("rollout-*.jsonl")
+        metadata = json.loads(journal.read_bytes().splitlines()[0])["payload"]
+        before = journal.read_bytes()
+
+        session, = self.command("task", "codex-sessions", "development")["sessions"]
+        self.assertEqual((session["threadId"], session["state"]), (metadata["id"], "observed"))
+        self.assertEqual(session["openCommand"], ["codex", "resume", metadata["id"]])
+        history = self.command("task", "codex-history", "development", session["threadId"])
+        self.assertIn("Manual session marker", str(history["history"]))
+        self.assertIn("Codex stream ready and finished.", str(history["history"]))
+        self.command("task", "codex-attach", "development", session["threadId"], code=4)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(self.command("task", "dispatch-list", "development")["dispatches"], [])
+
+        terminal = self.terminal("task", "connect", "development", height=32)
+        self.expect(terminal, "F10 Codex Sessions")
+        os.write(terminal[1], b"\x1b[21~")
+        self.expect(terminal, ("Codex sessions", "observed", "Manual session marker"))
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, ("Read-only history", "codex resume", "Codex stream ready and finished."))
+        self.assertEqual(len(self.requests), 2)
+
     def prepare_dispatch(self):
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         subprocess.run(["git", "-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",

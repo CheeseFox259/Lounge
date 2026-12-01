@@ -2,7 +2,7 @@ import type { CodexRunBinding } from "./codex/types.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Dispatch, DispatchAuthority, DispatchProposal } from "./dispatch-protocol.ts";
-import type { WorkCheck, WorkEvidence } from "./orchestration-protocol.ts";
+import type { WorkCheck, WorkEvidence, WorkResult } from "./orchestration-protocol.ts";
 import type { DispatchStore } from "./dispatch-store.ts";
 import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory } from "./dispatch-worktree.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
@@ -35,6 +35,7 @@ type Options = {
   adapters: ReadonlyMap<string, DispatchAdapter>;
   authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
   repository: (taskId: string, project?: string) => Project;
+  onResult?: (result: WorkResult) => void;
 };
 
 function text(value: unknown, label: string, max: number): string {
@@ -186,7 +187,8 @@ export class DispatchService {
     const output = store.show(dispatch.taskId, dispatch.id).output;
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
-    store.finish(dispatch, { outcome, summary, evidence, diagnostic });
+    const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
+    if (result) this.#options.onResult?.(result);
   }
 
   close(): void {
