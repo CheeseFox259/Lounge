@@ -4,10 +4,10 @@ import type { Dispatch } from "./dispatch-protocol.ts";
 import type { Task } from "./task-protocol.ts";
 
 const fields = [
-  { name: "scope", label: "Approved Pi scope" },
+  { name: "scope", label: "Approved scope" },
   { name: "role", label: "Approved role" },
   { name: "ref", label: "Git starting point" },
-  { name: "instructions", label: "Instructions to Pi" },
+  { name: "instructions", label: "Instructions" },
 ] as const;
 
 type RenderPanel = (scroll?: "top") => void;
@@ -23,6 +23,7 @@ export class DispatchPanel {
   #output = "";
   #selection = 0;
   #field = -1;
+  #harness = "pi";
   #values = { scope: "", role: "minimal-coding", ref: "HEAD", instructions: "" };
   #busy = false;
   #notice = "";
@@ -94,7 +95,7 @@ export class DispatchPanel {
     }
     await this.#operate(async () => {
       const { dispatch } = await call(this.#socket, "dispatch.propose", {
-        id: this.#task.id, project: this.#task.project.id, ...this.#values,
+        id: this.#task.id, project: this.#task.project.id, harness: this.#harness, ...this.#values,
       });
       this.#field = -1;
       await this.#choose(dispatch);
@@ -127,7 +128,8 @@ export class DispatchPanel {
           }
         });
       }
-    } else if (data === "n") {
+    } else if (data === "n" || data === "c") {
+      this.#harness = data === "c" ? "codex" : "pi";
       this.#values = { scope: "", role: "minimal-coding", ref: "HEAD", instructions: "" };
       this.#field = 0;
       this.#input.setValue("");
@@ -157,7 +159,10 @@ export class DispatchPanel {
   body(): string {
     const field = fields[this.#field];
     if (field) {
-      return `Propose Pi dispatch\nRepository  ${this.#task.project.id}\n\n${field.label}`;
+      const name = this.#harness === "codex" ? "Codex" : "Pi";
+      const label = field.name === "scope" ? `Approved ${name} scope`
+        : field.name === "instructions" ? `Instructions to ${name}` : field.label;
+      return `Propose ${name} dispatch\nRepository  ${this.#task.project.id}\n\n${label}`;
     }
     const detail = this.#detail;
     if (!detail) {
@@ -166,16 +171,23 @@ export class DispatchPanel {
         ...(this.#dispatches.length ? [] : ["No dispatch requests."])].join("\n");
     }
 
-    const { target, authority, receipt } = detail;
+    const { target, authority, receipt, codex } = detail;
+    const name = detail.harness === "codex" ? "Codex" : "Pi";
     return [
-      `Pi dispatch · ${detail.state}`, `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
+      `${name} dispatch · ${detail.state}`, `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
       `Starting point  ${target.resolvedRef || target.ref} · ${target.commit}`, `Worktree  ${target.worktree}`,
       `Role  ${detail.role}`, `Preset  ${authority.preset.id} · ${authority.preset.revision}`,
       `Approved scope  ${authority.scope}`, `Device grant  ${authority.grant}`,
       `Operations  ${authority.operations.join(", ")} · Tools  ${detail.tools.join(", ")}`,
       "Instructions", detail.instructions, `Digest  ${detail.digest}`, ...(receipt ? [`Receipt  ${receipt.id}`] : []),
       ...(receipt?.runId ? [`Run  ${receipt.runId}`] : []), ...(detail.diagnostic ? [detail.diagnostic] : []),
-      ...(this.#output ? ["", "Pi output", this.#output] : []),
+      ...(codex ? [
+        `Codex thread  ${codex.threadId}`, `Codex session  ${codex.sessionId}`,
+        ...(codex.turnId ? [`Codex turn  ${codex.turnId} · ${codex.turnStatus}`] : []),
+        `Native permissions  ${codex.sandbox} · approvals ${codex.approvalPolicy}`,
+        `Model  ${codex.modelProvider}/${codex.model}`,
+      ] : []),
+      ...(this.#output ? ["", `${name} output`, this.#output] : []),
     ].join("\n");
   }
 
@@ -185,6 +197,6 @@ export class DispatchPanel {
     if (this.#field >= 0) return "Enter Continue · Esc Cancel";
     if (this.#detail?.state === "pending") return "F8 Approve · F9 Deny · PgUp/PgDn Review · Esc Dispatches";
     if (this.#detail) return "PgUp/PgDn Scroll · End Latest output · Esc Dispatches";
-    return "n New Pi dispatch · ↑/↓ Choose · Enter Review · Esc Return";
+    return "n New Pi dispatch · c New Codex dispatch · ↑/↓ Choose · Enter Review · Esc Return";
   }
 }

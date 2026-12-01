@@ -1,3 +1,4 @@
+import type { CodexRunBinding } from "./codex/types.ts";
 import type { Project } from "./task-protocol.ts";
 
 export type DispatchTarget = {
@@ -28,7 +29,7 @@ export type DispatchProposal = {
   tools: string[];
 };
 
-export type DispatchState = "pending" | "denied" | "stale" | "running" | "complete" | "failed" | "interrupted";
+export type DispatchState = "pending" | "denied" | "stale" | "running" | "complete" | "failed" | "interrupted" | "unknown";
 
 export type DispatchReceipt = {
   id: string;
@@ -45,13 +46,14 @@ export type Dispatch = DispatchProposal & {
   createdAt: number;
   receipt?: DispatchReceipt;
   sessionPath?: string;
+  codex?: CodexRunBinding;
   diagnostic?: string;
 };
 
 export type DispatchEvent =
   | { type: "dispatch.updated"; dispatchId: string; projectId: string; runId?: string;
-      state: DispatchState; diagnostic?: string }
-  | { type: "dispatch.output"; dispatchId: string; projectId: string; runId: string; text: string };
+      state: DispatchState; diagnostic?: string; codex?: CodexRunBinding }
+  | { type: "dispatch.output"; dispatchId: string; projectId: string; runId: string; text: string; replace?: boolean };
 
 export type DispatchRequests = {
   "dispatch.propose": { params: { id: string; project?: string; scope: string; role: string;
