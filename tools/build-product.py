@@ -48,6 +48,10 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
     "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",
     "docs/v1.0-workbench-evidence.md",
+    "docs/task-sessions.md",
+    "runtime/package.json", "runtime/package-lock.json",
+    "runtime/daemon-main.ts", "runtime/task-daemon.ts", "runtime/task-model.ts",
+    "runtime/task-protocol.ts", "runtime/task-rpc.ts", "runtime/task-store.ts", "runtime/task-tui.ts",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {

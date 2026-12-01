@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, handoff, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, status
+from . import access, capabilities, handoff, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, status, task_runtime
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -75,6 +75,7 @@ def build_parser():
                      ("Door", "Noticeboard", "Wardrobe", "Toolbox", "Workbench", "Bookshelf", "System")])
     tui.add_argument("--task", help="open an approved task scope")
     tui.add_argument("--project", help="open a registered project")
+    tui.add_argument("--conversation", nargs="?", const="", help="open Lounge conversations or resume a task ID")
     tui.add_argument("--read-only", action="store_true", help="disable changes and native execution")
     state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
     state.add_argument("--task", metavar="ID", help="look up one task record")
@@ -84,6 +85,7 @@ def build_parser():
     state.add_argument("--live", action="store_true", help="explicitly probe installed Harness versions")
     state.add_argument("--operations", action="store_true", help="list saved Change Plans and operation states")
     commands.add_parser("doctor", parents=[flags], help="diagnose local installation and incomplete changes")
+    task_runtime.add_commands(commands, flags)
 
     lifecycle = [
         ("install", "Install or adopt an existing Home", None, True),
@@ -113,6 +115,8 @@ def build_parser():
         ("revoke", "Revoke a project's device grant", "project", True),
         ("permissions", "Explain the effective project, task, and role boundary", "project", False),
     ], flags):
+        if name == "show":
+            parser.add_argument("--by-id", action="store_true", help="resolve only the registered project ID")
         if name in ("add", "update"):
             parser.add_argument("--path", type=Path)
             parser.add_argument("--category")
@@ -316,6 +320,13 @@ def run(args, root, modules, aliases):
     if args.command == "version":
         return status.version()
     if args.command == "tui":
+        if args.conversation is not None:
+            if args.module or args.task or args.read_only:
+                raise LoungeError(2, "Conversation mode accepts a Lounge task ID or --project")
+            return task_runtime.connect(
+                Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
+                args.conversation or None, args.project, as_json=getattr(args, "json", False),
+            )
         if getattr(args, "json", False):
             raise LoungeError(2, "tui is interactive and does not accept --json; use lounge status --json instead")
         if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -328,6 +339,8 @@ def run(args, root, modules, aliases):
         return run_tui(Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
                        module=args.module, task=args.task, project=args.project, read_only=args.read_only)
     layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
+    if args.command == "task":
+        return task_runtime.run(layout, args)
     if args.command == "status":
         result = status.status(layout, task=args.task, effective=args.effective, live=args.live)
         if args.capability:
@@ -359,7 +372,7 @@ def run(args, root, modules, aliases):
         if args.action == "list":
             return Result({"projects": [asdict(project) for project in projects.projects(projects.indexes(layout.home))]})
         if args.action == "show":
-            project = projects.find(projects.indexes(layout.home), args.project)
+            project = projects.find(projects.indexes(layout.home), args.project, by_id=args.by_id)
             return Result({"project": projects.describe(project),
                            "managedProjectProjection": projects.projection_status(layout, project)},
                           ("independentNativeProjectDiscovery",))

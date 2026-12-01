@@ -4,7 +4,7 @@ Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Anti
 
 ## v1.0 管理入口
 
-`./bin/lounge help` 可以从源码检出查看六个模块。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录。加入 `--live` 后才会探测各 Harness 的 CLI 版本。交互终端可运行 `./bin/lounge --source tui`，使用 Door 快速启动、受管任务、六模块维护和统一审批，详见 [TUI 指南](docs/tui.md)。
+`./bin/lounge help` 可以从源码检出查看六个模块。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录。加入 `--live` 后才会探测各 Harness 的 CLI 版本。交互终端可运行 `./bin/lounge --source tui`，使用 Door 快速启动、受管任务、六模块维护和统一审批，详见 [TUI 指南](docs/tui.md)。从已有 Home 打开和续接 Lounge 编排对话，见 [任务会话](docs/task-sessions.md)。
 
 从固定归档安装或接入已有 Home，见 [安装指南](docs/install.md)。项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。首发仍以 [v1.0 实施与发布方案](docs/v1.0-release-plan.md) 为准。
 

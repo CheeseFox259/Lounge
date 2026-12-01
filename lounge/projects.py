@@ -115,11 +115,12 @@ def projects(catalog: dict[str, Index]) -> list[Project]:
     return [section.project for index in catalog.values() for _, section in index.sections if section]
 
 
-def find(catalog: dict[str, Index], text: str) -> Project:
+def find(catalog: dict[str, Index], text: str, *, by_id: bool = False) -> Project:
     requested = Path(text)
     location = path_key(requested.resolve()) if requested.is_absolute() else None
-    matching = [project for project in projects(catalog) if text.casefold() in
-                {project.id.casefold(), project.name.casefold()} or location == path_key(Path(project.path))]
+    key = text.casefold()
+    matching = [project for project in projects(catalog) if key == project.id.casefold()
+                or (not by_id and (key == project.name.casefold() or location == path_key(Path(project.path))))]
     if len(matching) != 1:
         raise LoungeError(4 if matching else 3, f"Project must resolve to a unique registration: {text!r}")
     return matching[0]

@@ -1,0 +1,157 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, lstatSync, openSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
+import { TaskError, updateMessages } from "./task-protocol.ts";
+import type {
+  MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
+} from "./task-protocol.ts";
+
+type TaskRow = { id: string; project: string; created_at: number };
+type EventRow = { seq: number; at: number; payload: string };
+type ReceiptRow = { message: string; receipt: string };
+
+function decodeTask(row: TaskRow): Task {
+  return { id: row.id, project: JSON.parse(row.project) as Project, createdAt: row.created_at };
+}
+
+function prepareDatabase(path: string): void {
+  for (const filename of [path, `${path}-wal`, `${path}-shm`, `${path}-journal`]) {
+    const info = lstatSync(filename, { throwIfNoEntry: false });
+    if (info && (!info.isFile() || info.uid !== process.getuid?.() || info.nlink !== 1 || (info.mode & 0o077))) {
+      throw new Error(`Unsafe file in Lounge task Local State: ${filename}`);
+    }
+    if (!info && filename === path) closeSync(openSync(path, "ax", 0o600));
+  }
+}
+
+export class TaskStore {
+  readonly #db: DatabaseSync;
+
+  constructor(path: string) {
+    prepareDatabase(path);
+    this.#db = new DatabaseSync(path);
+    this.#db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = FULL;
+      PRAGMA foreign_keys = ON;
+      CREATE TABLE IF NOT EXISTS task (
+        id TEXT PRIMARY KEY, project TEXT NOT NULL, created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS task_event (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, task_id TEXT NOT NULL REFERENCES task(id),
+        at INTEGER NOT NULL, payload TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS task_events ON task_event(task_id, seq);
+      CREATE TABLE IF NOT EXISTS task_request (
+        task_id TEXT NOT NULL REFERENCES task(id), id TEXT NOT NULL,
+        message TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(task_id, id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS task_turn (
+        task_id TEXT PRIMARY KEY REFERENCES task(id), assistant_id TEXT NOT NULL
+      ) STRICT;
+    `);
+    this.#transaction(() => {
+      const pending = this.#db.prepare("SELECT task_id, assistant_id FROM task_turn").all() as
+        { task_id: string; assistant_id: string }[];
+      for (const row of pending) {
+        this.append(row.task_id, { type: "message.settled", messageId: row.assistant_id, status: "interrupted",
+          diagnostic: "Daemon stopped during this reply. Send a new message to continue." });
+      }
+      this.#db.exec("DELETE FROM task_turn");
+    });
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #transaction<T>(run: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const result = run();
+      this.#db.exec("COMMIT");
+      return result;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  create(project: Project, id: string): Task {
+    return this.#transaction(() => {
+      const existing = this.get(id);
+      if (existing) {
+        if (existing.project.id !== project.id) throw new TaskError(4, "Task already belongs to another project");
+        return existing;
+      }
+      const createdAt = Date.now();
+      this.#db.prepare("INSERT INTO task VALUES (?, ?, ?)").run(id, JSON.stringify(project), createdAt);
+      this.append(id, { type: "task.opened" });
+      return { id, project, createdAt };
+    });
+  }
+
+  get(id: string): Task | undefined {
+    const row = this.#db.prepare("SELECT * FROM task WHERE id = ?").get(id) as TaskRow | undefined;
+    return row && decodeTask(row);
+  }
+
+  list(): Task[] {
+    const rows = this.#db.prepare("SELECT * FROM task ORDER BY created_at DESC, id").all() as TaskRow[];
+    return rows.map(decodeTask);
+  }
+
+  append(id: string, event: TaskEventData): void {
+    this.#db.prepare("INSERT INTO task_event(task_id, at, payload) VALUES (?, ?, ?)")
+      .run(id, Date.now(), JSON.stringify(event));
+  }
+
+  events(id: string, after: number): { events: TaskEvent[]; lastSeq: number } {
+    if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq")
+      .all(id, after) as EventRow[];
+    const events = rows.map(({ seq, at, payload }) => ({
+      ...(JSON.parse(payload) as TaskEventData), seq, at, taskId: id,
+    }));
+    return { events, lastSeq: events.at(-1)?.seq ?? after };
+  }
+
+  snapshot(id: string): TaskSnapshot {
+    const task = this.get(id);
+    if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+    const { events, lastSeq } = this.events(id, 0);
+    const messages = new Map<string, TaskMessage>();
+    for (const event of events) updateMessages(messages, event);
+    return { task, messages: [...messages.values()], lastSeq };
+  }
+
+  accept(id: string, requestId: string, message: string): { receipt: MessageReceipt; accepted: boolean } {
+    return this.#transaction(() => {
+      const prior = this.#db.prepare("SELECT message, receipt FROM task_request WHERE task_id = ? AND id = ?")
+        .get(id, requestId) as ReceiptRow | undefined;
+      if (prior) {
+        if (prior.message !== message) throw new TaskError(4, "Request ID is already bound to different text");
+        return { receipt: JSON.parse(prior.receipt) as MessageReceipt, accepted: false };
+      }
+      if (this.#db.prepare("SELECT 1 FROM task_turn WHERE task_id = ?").get(id)) {
+        throw new TaskError(3, "Wait for the current Lounge reply before sending a new message");
+      }
+      const receipt = { taskId: id, requestId, messageId: randomUUID(), assistantId: randomUUID() };
+      const at = Date.now();
+      this.append(id, { type: "message.opened", message: { id: receipt.messageId, role: "user",
+        text: message, status: "complete", at } });
+      this.append(id, { type: "message.opened", message: { id: receipt.assistantId, role: "assistant",
+        text: "", status: "streaming", at } });
+      this.#db.prepare("INSERT INTO task_turn VALUES (?, ?)").run(id, receipt.assistantId);
+      this.#db.prepare("INSERT INTO task_request VALUES (?, ?, ?, ?)").run(id, requestId, message, JSON.stringify(receipt));
+      return { receipt, accepted: true };
+    });
+  }
+
+  settle(id: string, event: Extract<TaskEventData, { type: "message.settled" }>): void {
+    this.#transaction(() => {
+      this.append(id, event);
+      this.#db.prepare("DELETE FROM task_turn WHERE task_id = ? AND assistant_id = ?").run(id, event.messageId);
+    });
+  }
+}

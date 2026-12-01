@@ -2,6 +2,8 @@
 
 TUI 是现有 Agent Lounge 控制面的终端适配器，不是新的 Agent 运行时。原生 Harness 继续负责模型、认证、工具、权限和会话；TUI 复用同一组 Module、Change Plan、Environment Receipt 和恢复接口。
 
+使用 `lounge tui --conversation` 可打开 Lounge 自有任务对话。按 F3 可从对话进入本文的 Home 管理界面。见 [任务会话](task-sessions.md)。
+
 ## 启动
 
 ```sh
