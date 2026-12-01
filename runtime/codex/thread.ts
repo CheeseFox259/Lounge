@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { CODEX_VERSION, type CodexRunBinding } from "./types.ts";
+import { CODEX_APPROVAL_POLICY, CODEX_VERSION, type CodexRunBinding } from "./types.ts";
 import { record, type CodexTransport } from "./transport.ts";
 
 export async function initializeCodex(transport: CodexTransport, expectedHome: string): Promise<string> {
@@ -19,7 +19,7 @@ export async function initializeCodex(transport: CodexTransport, expectedHome: s
 
 export function codexThreadParams(cwd: string, profile: string, write: boolean, instructions: string) {
   return {
-    cwd, runtimeWorkspaceRoots: [cwd], approvalPolicy: "never", approvalsReviewer: "user",
+    cwd, runtimeWorkspaceRoots: [cwd], approvalPolicy: CODEX_APPROVAL_POLICY, approvalsReviewer: "user",
     permissions: profile, developerInstructions: instructions, ephemeral: false,
     config: {
       permissions: { [profile]: {
@@ -44,13 +44,17 @@ export function verifyCodexThread(
   const thread = record(result?.thread);
   const policy = record(result?.sandbox);
   const active = record(result?.activePermissionProfile);
+  const approval = record(record(result?.approvalPolicy)?.granular);
+  const approvalFlags = Object.entries(CODEX_APPROVAL_POLICY.granular);
+  const verifiedApproval = Object.keys(approval ?? {}).length === approvalFlags.length
+    && approvalFlags.every(([key, flag]) => approval?.[key] === flag);
   const { cwd, profile, write, connectionId, pid, codexHome } = expected;
   const sandbox = write ? "workspaceWrite" : "readOnly";
   const environment = Array.isArray(thread?.environments) && thread.environments.length === 1 ? record(thread.environments[0]) : undefined;
   if (!result || !thread || !policy || !active || result.cwd !== cwd || thread.cwd !== cwd
       || !exactRoot(result.runtimeWorkspaceRoots, cwd) || environment?.environmentId !== "local"
       || environment.cwd !== cwd || !exactRoot(environment.runtimeWorkspaceRoots, cwd)
-      || result.approvalPolicy !== "never" || result.approvalsReviewer !== "user" || active.id !== profile || active.extends !== null
+      || !verifiedApproval || result.approvalsReviewer !== "user" || active.id !== profile || active.extends !== null
       || policy.type !== sandbox || policy.networkAccess !== false
       || (write && (!Array.isArray(policy.writableRoots) || policy.writableRoots.length !== 0
         || policy.excludeTmpdirEnvVar !== true || policy.excludeSlashTmp !== true))
@@ -63,7 +67,7 @@ export function verifyCodexThread(
   return {
     connectionId, pid, codexHome, cliVersion: CODEX_VERSION, threadId: thread.id, sessionId: thread.sessionId,
     cwd, runtimeWorkspaceRoots: [cwd], model: result.model, modelProvider: result.modelProvider,
-    approvalPolicy: "never", permissionProfile: profile, sandbox,
+    approvalPolicy: CODEX_APPROVAL_POLICY, permissionProfile: profile, sandbox,
     ...(typeof thread.path === "string" && isAbsolute(thread.path) ? { historyPath: thread.path } : {}),
   };
 }

@@ -13,7 +13,7 @@ import { TaskError } from "./task-protocol.ts";
 
 const exec = promisify(execFile);
 const args = [
-  "app-server", "--listen", "stdio://",
+  "app-server", "--listen", "stdio://", "--enable", "default_mode_request_user_input",
   "-c", "notify=[]", "-c", "web_search=\"disabled\"",
   "-c", "shell_environment_policy.inherit=\"none\"",
   "-c", "shell_environment_policy.set.PATH=\"/usr/bin:/bin\"",
@@ -29,7 +29,7 @@ export type CodexConnectionHook = (connection: {
   projectId: string;
   dispatchId: string;
   runId: string;
-}) => void;
+}) => ((binding: CodexRunBinding) => void) | void;
 
 export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAdapter {
   return {
@@ -88,7 +88,7 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
           cwd, profile, write, connectionId, pid: child.pid!, codexHome: observedHome,
         });
         observe({ type: "codex", binding });
-        onConnect?.({ transport, binding, taskId: dispatch.taskId, projectId: dispatch.target.project.id,
+        const updateNativeRequests = onConnect?.({ transport, binding, taskId: dispatch.taskId, projectId: dispatch.target.project.id,
           dispatchId: dispatch.id, runId });
 
         const turn = await runCodexTurn(transport, binding.threadId, runId, dispatch.instructions, (event) => {
@@ -96,6 +96,7 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
           else {
             binding = { ...binding, turnId: event.turnId, turnStatus: event.status };
             observe({ type: "codex", binding });
+            updateNativeRequests?.(binding);
           }
         });
         if (turn.state !== "completed") {
