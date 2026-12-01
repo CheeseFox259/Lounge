@@ -128,7 +128,7 @@ def build_parser():
         if name in ("grant", "revoke", "permissions"):
             parser.add_argument("--harness", choices=status.HARNESSES, required=True)
         if name == "grant":
-            parser.add_argument("--operation", action="append", choices=sorted(access.PERMISSIONS))
+            parser.add_argument("--operation", action="append", choices=sorted(access.TASK_SCOPE_OPERATIONS))
         if name == "permissions":
             parser.add_argument("--task", required=True)
             parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
@@ -279,7 +279,8 @@ def build_parser():
                 if name == "scope":
                     parser.add_argument("--harness", choices=status.HARNESSES, required=True)
                     parser.add_argument("--role", required=True, help="built-in role or complete custom Preset identity")
-                    parser.add_argument("--operation", action="append", required=True, choices=sorted(access.PERMISSIONS))
+                    parser.add_argument("--operation", action="append", required=True,
+                                        choices=sorted(access.TASK_SCOPE_OPERATIONS))
                 elif name != "review":
                     parser.add_argument("--preset", help="selected Preset identity")
                 if name == "review":

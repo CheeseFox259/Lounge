@@ -295,7 +295,7 @@ def task_context(layout: Layout, task: str, harness: str) -> tuple[Project, set[
     project = find(projects, scope["project"])
     access.safe_grant_project(layout, project, projects)
     permission = access.permission_facts(layout, project, harness, task, role)
-    allowed = set(permission["effectiveOperations"])
+    allowed = access.PERMISSIONS.intersection(permission["effectiveOperations"])
     if "read" not in allowed or permission["deviceBinding"] != "current":
         raise LoungeError(3, "Capability acquisition requires read access under a current task and device grant")
     device_path, device_file, grants = access.grants(layout, project)

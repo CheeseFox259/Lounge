@@ -12,14 +12,14 @@ from .projects import (Index, Project, catalog_precondition, find, home_operatio
 from .result import LoungeError, Result
 
 
-PROJECT_OPERATIONS = {"read", "write", "shell"}
-PERMISSIONS = PROJECT_OPERATIONS | {"service"}
+PERMISSIONS = {"read", "write", "shell"}
+TASK_SCOPE_OPERATIONS = PERMISSIONS | {"service"}
 ROLES = {
-    "minimal-coding": PROJECT_OPERATIONS,
-    "daily-coding": PROJECT_OPERATIONS,
+    "minimal-coding": PERMISSIONS,
+    "daily-coding": PERMISSIONS,
     "reviewer": {"read"},
-    "frontend": PROJECT_OPERATIONS,
-    "backend": PROJECT_OPERATIONS,
+    "frontend": PERMISSIONS,
+    "backend": PERMISSIONS,
     "project-manager": {"read", "write"},
     "researcher": {"read", "shell"},
 }
@@ -62,7 +62,7 @@ def document_at(layout: Layout, path: str) -> tuple[File | None, dict | None]:
 
 
 def operations_list(value: object) -> set[str]:
-    if not isinstance(value, list) or not all(isinstance(item, str) and item in PERMISSIONS for item in value):
+    if not isinstance(value, list) or not all(isinstance(item, str) and item in TASK_SCOPE_OPERATIONS for item in value):
         raise LoungeError(4, "Invalid operation in permission scope")
     if len(set(value)) != len(value):
         raise LoungeError(4, "Duplicate operation in permission scope")

@@ -126,8 +126,9 @@ def task_preparation(layout, values: dict) -> dict:
     project = find(indexes(layout.home), values["project"])
     task, harness, role = values["task"], values["harness"], values["preset"]
     operations = [item.strip() for item in values["operations"].split(",") if item.strip()]
-    if not operations or any(item not in access.PERMISSIONS for item in operations):
-        raise LoungeError(2, "Operations must be a comma-separated selection of read, write, shell")
+    if not operations or any(item not in access.TASK_SCOPE_OPERATIONS for item in operations):
+        allowed = ", ".join(sorted(access.TASK_SCOPE_OPERATIONS))
+        raise LoungeError(2, f"Operations must be a comma-separated selection of {allowed}")
     steps = [{"id": "registration", "label": f"Project registration: {project.id}", "state": "EXISTS"}]
     _, _, device = access.grants(layout, project)
     grant = device.get(harness)
