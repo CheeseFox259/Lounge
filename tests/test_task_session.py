@@ -763,7 +763,7 @@ class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
         os.write(wide[1], b"\x1bOS")
         self.expect(wide, "Add registered repository")
         os.write(wide[1], b"\r")
-        self.expect(wide, "2 repositories · 0 pending approvals")
+        self.expect(wide, ("2 repositories · 0 pending approvals", "Repository other"))
         os.write(wide[1], b"\t\x1b[B\x1b[B\r")
         self.expect(wide, f"/{other.name}")
         self.apply_plan("project", "grant", "other", "--harness", "pi", "--operation", "read")
