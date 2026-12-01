@@ -144,6 +144,20 @@ def add_commands(commands, flags):
 
 
     for action, description in (
+        ("delivery-authorize", "Authorize a local delivery branch for one task repository"),
+        ("delivery-revoke", "Revoke task repository delivery authorization"),
+        ("deliver", "Verify and deliver a checked integration to its authorized local branch"),
+        ("delivery-list", "Read per-repository delivery status and receipts"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        parser.add_argument("--project", required=action != "delivery-list")
+        if action == "delivery-authorize":
+            parser.add_argument("--branch", required=True)
+        if action == "deliver":
+            parser.add_argument("--request-id", required=True)
+
+    for action, description in (
         ("tool-interface", "Read the generated tool host interface and usage skill"),
         ("tool-list", "List the latest task tool revisions"),
         ("tool-show", "Read a task tool revision and its source"),
@@ -352,6 +366,11 @@ def run(layout: Layout, args) -> Result | None:
                 "result": "result", "request_id": "requestId"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, methods[args.action], params))
+    if args.action == "deliver" or args.action.startswith("delivery-"):
+        method = "delivery.submit" if args.action == "deliver" else args.action.replace("-", ".", 1)
+        keys = {"id": "id", "project": "project", "branch": "branch", "request_id": "requestId"}
+        params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
+        return Result(_call(endpoint, method, params))
     if args.action.startswith("tool-"):
         return Result(_call(endpoint, args.action.replace("-", ".", 1), _tool_params(args)))
     if args.action == "dispatch-continue":

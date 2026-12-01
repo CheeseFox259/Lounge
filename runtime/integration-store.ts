@@ -103,6 +103,13 @@ export class IntegrationStore {
       .all() as Row[]).map(receiptRow);
   }
 
+  latestIntegrated(taskId: string, projectId: string): IntegrationReceipt | undefined {
+    const row = this.#db.prepare(`SELECT record FROM task_integration_receipt
+      WHERE task_id = ? AND project_id = ? AND state = 'integrated' ORDER BY sequence DESC LIMIT 1`)
+      .get(taskId, projectId) as Row | undefined;
+    return row && receiptRow(row);
+  }
+
   /** Called in the transaction that records the result. */
   enqueueResult(result: WorkResult): IntegrationTarget | undefined {
     if (result.outcome !== "complete" || result.disposition !== "recorded" || !result.evidence.git?.clean ||

@@ -72,6 +72,11 @@ async function filterOverrides(root: string): Promise<string[]> {
     "-c", `filter.${name}.required=false`]);
 }
 
+export async function gitWorktreeStatus(root: string, submodules: "all" | "none" = "all"): Promise<string> {
+  const flags = await filterOverrides(root);
+  return command(root, [...flags, "status", "--porcelain=v1", "-z", "--untracked-files=all", `--ignore-submodules=${submodules}`]);
+}
+
 export async function verifyDispatchWorktree(target: DispatchTarget): Promise<DispatchWorktreeIdentity> {
   const { worktree, project } = target;
   const root = project.gitRoot!;
@@ -131,9 +136,7 @@ export async function inspectWorkEvidence(target: DispatchTarget): Promise<NonNu
   }
   const [headCommit, status] = await Promise.all([
     command(worktree, ["rev-parse", "--verify", "HEAD^{commit}"]),
-    filterOverrides(worktree).then((flags) => command(worktree, [
-      ...flags, "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all",
-    ])),
+    gitWorktreeStatus(worktree),
   ]);
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headCommit)) throw new TaskError(4, "Invalid result commit");
   return { headCommit, clean: status === "" };

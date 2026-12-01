@@ -2,6 +2,7 @@ import type { NativeRequestEvent, NativeRequestRequests } from "./codex/native-r
 import type { TaskToolRequests } from "./task-tool-protocol.ts";
 import type { Dispatch, DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
 import type { IntegrationEvent, IntegrationOverview, IntegrationRequests } from "./integration-protocol.ts";
+import type { DeliveryEvent, DeliveryOverview, DeliveryRequests } from "./delivery-protocol.ts";
 
 import type { OrchestrationEvent, OrchestrationRequests, ResultDelivery, WorkResult } from "./orchestration-protocol.ts";
 
@@ -53,6 +54,7 @@ export type RepositoryDispatch = Pick<Dispatch, "id" | "harness" | "state"> & { 
 export type RepositoryView = RepositoryMembership & {
   dispatches?: RepositoryDispatch[];
   integration?: IntegrationOverview;
+  delivery?: DeliveryOverview;
   state: "registered" | "unavailable" | "drifted";
   diagnostic?: string;
 };
@@ -75,6 +77,7 @@ export type TaskEventData =
   | OrchestrationEvent
   | NativeRequestEvent
   | IntegrationEvent
+  | DeliveryEvent
   | { type: "task.opened" }
   | { type: "repository.added"; projectId: string }
   | { type: "repository.scope-linked"; projectId: string; scopeId: string }
@@ -95,7 +98,7 @@ export type TaskSnapshot = {
 };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = DispatchRequests & OrchestrationRequests & NativeRequestRequests & IntegrationRequests & TaskToolRequests & {
+export type Requests = DispatchRequests & OrchestrationRequests & NativeRequestRequests & IntegrationRequests & DeliveryRequests & TaskToolRequests & {
   ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

@@ -100,6 +100,18 @@ lounge task integration-list TASK --project PROJECT --json
 
 Lounge 分别在独立只读 Git 工作树检查源提交和组合提交。命令使用 macOS 系统工具、当前工作树和 `/usr/bin:/bin`，没有网络、Git 元数据或其他项目目录访问。检查通过后，Lounge 以检查开始时的旧值推进 `refs/heads/lounge/integration/…`，并保留派遣工作树、检查工作树和回执供审阅。
 
+### 交付到已授权的本地分支
+
+为任务的每个仓库显式授权已有的本地分支。之后可在该仓库的 TUI 详情按 `d` 交付，或用 CLI 发起单个仓库的交付。
+
+```sh
+lounge task delivery-authorize TASK --project PROJECT --branch release
+lounge task deliver TASK --project PROJECT --request-id REQUEST_ID
+lounge task delivery-list TASK --json
+```
+
+Lounge 将当前已验收的集成提交与目标分支组合，在独立工作树重新运行项目检查。目标被检出、有未提交的修改、发生冲突或缺少授权时，回执保留阻塞原因。处理阻塞后，用新的请求 ID 重试该仓库。用 `lounge task delivery-revoke TASK --project PROJECT` 可撤销分支授权。
+
 ## 目录
 
 - `AGENTS.md`：轻量入口和跨仓库边界。
