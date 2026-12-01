@@ -4,6 +4,7 @@ import { realpath } from "node:fs/promises";
 import { createServer } from "node:net";
 import { isAbsolute, join, relative } from "node:path";
 import { codexNativeState, listCodexSessions, readCodexSession } from "./codex/manual-sessions.ts";
+import { CodexNativeRequests } from "./codex/native-requests.ts";
 import { createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
@@ -45,6 +46,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let store: TaskStore;
   let dispatches: DispatchService;
   let orchestration: Orchestration;
+  let nativeRequests: CodexNativeRequests;
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
@@ -76,6 +78,8 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       return dispatches.request(request.method, params);
     }
     switch (request.method) {
+      case "codex.requests":
+      case "codex.answer": return nativeRequests.request(request.method, params);
       case "ping": return { pid: process.pid, ...(desktop && { desktop }) };
       case "stop": stopping = true; return { stopped: true };
       case "projects": return { projects: await homeQuery("projects", ["project", "list"]) };
@@ -127,7 +131,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           repositories: repositories.map((repository) => ({
             ...repository, dispatches: dispatchesByProject.get(repository.project.id) ?? [],
           })),
-          pendingApprovals: pendingApprovals + pendingDispatches,
+          pendingApprovals: pendingApprovals + pendingDispatches + nativeRequests.pending(id),
         };
       }
       case "add-repository": {
@@ -310,8 +314,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
       try {
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
+        nativeRequests = new CodexNativeRequests(store);
         dispatches = new DispatchService({
-          state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch()]]),
+          state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect)]]),
           onResult: settledDispatch,
           repository: (id, project) => {
             const task = store.get(id);
@@ -348,14 +353,15 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     });
   });
 
-  const close = () => {
+  const close = async () => {
     if (closed) return;
     closed = true;
     stopping = true;
-    dispatches.close();
     orchestration.close();
-    store.close();
+    nativeRequests.close();
     server.close();
+    await dispatches.close();
+    store.close();
   };
   return { close };
 }

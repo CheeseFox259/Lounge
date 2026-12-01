@@ -10,9 +10,11 @@ const desktop = (globalThis as typeof globalThis & { loungeDesktop?: (message: s
 const daemon = await startTaskDaemon({ socketPath, state, cli, home, source: mode === "source", onStop: stop,
   ...(desktop && { desktop: true, onNotice: (notice: CuckooNotice) => desktop(JSON.stringify({ notice })) }),
 });
+let stopping = false;
 function stop() {
-  daemon.close();
-  process.exit(0);
+  if (stopping) return;
+  stopping = true;
+  void daemon.close().then(() => process.exit(0));
 }
 process.once("SIGTERM", stop);
 process.once("SIGINT", stop);

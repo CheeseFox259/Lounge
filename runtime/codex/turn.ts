@@ -10,7 +10,7 @@ type TurnNotice =
   | { type: "output"; text: string; replace?: boolean };
 
 type BufferedEvent = { method: string; params: Record<string, unknown> };
-type TurnResult = { state: CodexTerminalStatus | "unknown"; diagnostic?: string };
+type TurnResult = { state: CodexTerminalStatus | "unknown"; diagnostic?: string; toolProcessesUnconfirmed?: boolean };
 
 function terminal(status: unknown): status is CodexTerminalStatus {
   return status === "completed" || status === "failed" || status === "interrupted";
@@ -28,6 +28,7 @@ export async function runCodexTurn(
   let output = "";
   let turnId: string | undefined;
   let settled = false;
+  let commandObserved = false;
 
   function finish(result: TurnResult): void {
     if (settled) return;
@@ -44,13 +45,15 @@ export async function runCodexTurn(
     if (method === "turn/completed" && terminal(turn?.status)) {
       if (Array.isArray(turn.items)) for (const item of turn.items) reduce("item/completed", { turnId, item });
       observe({ type: "turn", turnId: turnId!, status: turn.status });
-      finish({ state: turn.status, ...(turn.status === "failed" ? { diagnostic: "Codex reported a failed turn" } : {}) });
+      finish({ state: turn.status, toolProcessesUnconfirmed: commandObserved,
+        ...(turn.status === "failed" ? { diagnostic: "Codex reported a failed turn" } : {}) });
     } else if (method === "item/agentMessage/delta" && typeof params.itemId === "string" && typeof params.delta === "string") {
       items.set(params.itemId, ((items.get(params.itemId) ?? "") + params.delta).slice(-MAX_OUTPUT));
       publish();
-    } else if (method === "item/completed") {
+    } else if (method === "item/completed" || method === "item/started") {
       const item = record(params.item);
-      if (item?.type === "agentMessage" && typeof item.id === "string" && typeof item.text === "string") {
+      if (item?.type === "commandExecution") commandObserved = true;
+      if (method === "item/completed" && item?.type === "agentMessage" && typeof item.id === "string" && typeof item.text === "string") {
         items.set(item.id, item.text.slice(-MAX_OUTPUT));
         publish();
       }
@@ -67,7 +70,9 @@ export async function runCodexTurn(
 
   const unsubscribe = transport.subscribeNotifications((method, value) => {
     const params = record(value);
-    if (!params || params.threadId !== threadId || !["turn/started", "turn/completed", "item/agentMessage/delta", "item/completed"].includes(method)) return;
+    if (!params || params.threadId !== threadId || ![
+      "turn/started", "turn/completed", "item/agentMessage/delta", "item/started", "item/completed",
+    ].includes(method)) return;
     if (turnId) return reduce(method, params);
     if (lostEarlyEvents) return;
     earlyBytes += Buffer.byteLength(JSON.stringify(params));
@@ -95,6 +100,10 @@ export async function runCodexTurn(
       if (lostEarlyEvents) {
         finish({ state: "unknown", diagnostic: "Codex sent too many events before acknowledging the turn" });
         return;
+      }
+      for (const event of early) {
+        if ((event.method === "item/started" || event.method === "item/completed")
+            && record(event.params.item)?.type === "commandExecution") commandObserved = true;
       }
       for (const event of early) reduce(event.method, event.params);
       if (terminal(turn.status)) reduce("turn/completed", { turn });

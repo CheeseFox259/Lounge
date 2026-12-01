@@ -18,6 +18,7 @@ export type WorkResult = {
   projectId: string;
   dispatchId: string;
   runId: string;
+  continuation?: Dispatch["continuation"];
   outcome: WorkOutcome;
   disposition: "recorded" | "late";
   at: number;

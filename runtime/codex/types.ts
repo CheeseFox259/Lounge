@@ -1,5 +1,9 @@
 export const CODEX_VERSION = "0.172.0";
 
+export const CODEX_APPROVAL_POLICY = { granular: {
+  sandbox_approval: true, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false,
+} } as const;
+
 export type CodexTerminalStatus = "completed" | "failed" | "interrupted";
 
 export type CodexRunBinding = {
@@ -13,7 +17,7 @@ export type CodexRunBinding = {
   runtimeWorkspaceRoots: string[];
   model: string;
   modelProvider: string;
-  approvalPolicy: "never";
+  approvalPolicy: "never" | typeof CODEX_APPROVAL_POLICY;
   permissionProfile: string;
   sandbox: "workspaceWrite" | "readOnly";
   turnId?: string;
