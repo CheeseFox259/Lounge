@@ -14,6 +14,15 @@ export type ToolVersion = ToolReference & ToolDefinition & {
   createdAt: number;
 };
 export type ToolCaller = { kind: "user" } | { kind: "task-model" };
+export type ToolEventWait = {
+  cursor: number;
+  type: string;
+  dispatch?: string;
+  run?: string;
+  resultId?: string;
+  outcome?: string;
+};
+export type ToolContinuation = { invocationId: string; requestId: string; at: number };
 export type ToolInvocation = ToolReference & {
   id: string;
   taskId: string;
@@ -24,10 +33,12 @@ export type ToolInvocation = ToolReference & {
   input: unknown;
   startedAt: number;
   finishedAt?: number;
-  status: "running" | "complete" | "failed" | "interrupted";
+  status: "running" | "waiting" | "complete" | "failed" | "interrupted";
   output?: unknown;
   diagnostic?: { kind: string; message: string };
-  calls: { name: string; status: "ok" | "error" | "cancelled"; durationMs: number; diagnostic?: string }[];
+  wait?: ToolEventWait;
+  canContinue?: boolean;
+  calls: { name: string; status: "ok" | "error" | "cancelled" | "pending"; durationMs: number; diagnostic?: string }[];
 };
 export type TaskToolRequests = {
   "tool.interface": { params: { id: string }; result: { hostApiVersion: number; declarations: string; skill: string } };
@@ -41,6 +52,7 @@ export type TaskToolRequests = {
     params: { id: string; input: unknown; requestId: string } & ToolReference;
     result: { invocation: ToolInvocation };
   };
+  "tool.continue": { params: { id: string; invocationId: string; requestId: string }; result: { continuation: ToolContinuation } };
   "tool.receipt": { params: { id: string; invocationId?: string }; result: { invocations: ToolInvocation[] } };
 };
 export type TaskToolMethod = keyof TaskToolRequests;
