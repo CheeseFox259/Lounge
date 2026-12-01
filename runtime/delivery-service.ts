@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DeliveryAttempt, DeliveryOverview, DeliveryReceipt, DeliveryTarget } from "./delivery-protocol.ts";
 import { createDispatchWorktree, gitCommand, gitDiagnostic, gitWorktreeStatus, privateRunDirectory } from "./dispatch-worktree.ts";
-import { advanceIntegrationRef, combineCommits, integrationGitDirectory, integrationRefIsOccupied,
+import { advanceIntegrationRef, combineCommits, integrationGitDirectory, integrationRefIsOccupied, isAncestor,
   readIntegrationRef } from "./integration-git.ts";
 import type { IntegrationReceipt, IntegrationTarget } from "./integration-protocol.ts";
 import { runIntegrationChecks } from "./integration-service.ts";
@@ -60,12 +60,26 @@ export class DeliveryService {
     const target = store.delivery.target(taskId, projectId);
     const [receipt] = store.delivery.receipts(taskId, projectId, 1);
     let state: DeliveryOverview["state"] = "unauthorized";
+    let diagnostic: string | undefined;
     if (target) {
       const source = store.integration.latestIntegrated(taskId, projectId);
       const outOfDate = receipt?.state === "delivered" && source?.candidateCommit !== receipt.sourceCommit;
       state = receipt?.target?.id === target.id && !outOfDate ? receipt.state : "waiting";
+      if (state === "delivered" && receipt?.sourceCommit) {
+        try {
+          await this.#repository(target);
+          const tip = await readIntegrationRef(target);
+          if (!tip) throw new TaskError(4, "The authorized local delivery branch no longer exists");
+          if (!await isAncestor(target.repository, receipt.sourceCommit, tip)) {
+            throw new TaskError(4, "The delivery branch no longer contains the checked result");
+          }
+        } catch (error) {
+          state = "blocked";
+          diagnostic = gitDiagnostic(error);
+        }
+      }
     }
-    return { projectId, target, state, ...(receipt && { receipt: { requestId: receipt.requestId,
+    return { projectId, target, state, diagnostic, ...(receipt && { receipt: { requestId: receipt.requestId,
       sourceCommit: receipt.sourceCommit, state: receipt.state, diagnostic: receipt.diagnostic } }) };
   }
 
@@ -102,7 +116,7 @@ export class DeliveryService {
     const { delivery } = this.#options.store;
     const prior = delivery.request(taskId, requestId);
     if (prior) {
-      if (prior.projectId !== projectId || (authorizationId && prior.target?.id !== authorizationId)) {
+      if (prior.projectId !== projectId || prior.authorizationId !== authorizationId) {
         throw new TaskError(4, "Delivery request ID is already bound to another repository or authorization");
       }
       return prior;
@@ -114,7 +128,7 @@ export class DeliveryService {
     if (target && this.#running.has(targetKey(target))) {
       throw new TaskError(4, "Another delivery for this Git branch is in progress. Submit the request again later.");
     }
-    const receipt: DeliveryReceipt = { requestId, taskId, projectId, target, attempts: [], at: Date.now(),
+    const receipt: DeliveryReceipt = { requestId, taskId, projectId, target, authorizationId, attempts: [], at: Date.now(),
       state: target ? "checking" : "unauthorized",
       diagnostic: target ? undefined : "No final delivery branch is authorized for this task repository." };
     delivery.begin(receipt);

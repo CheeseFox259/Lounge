@@ -149,6 +149,11 @@ class TaskDeliveryTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.git(other, "rev-parse", "release"), second)
         self.assertEqual(self.git(self.repo, "rev-parse", "release"), attempt["candidateCommit"])
         self.assertEqual(next(row for row in self.receipts() if row["requestId"] == "deliver-demo"), success)
+        self.git(self.repo, "update-ref", "refs/heads/release", latest, attempt["candidateCommit"])
+        current = self.command("task", "delivery-list", "development", "--project", "demo")["repositories"][0]
+        self.assertEqual(current["state"], "blocked")
+        self.assertIn("no longer contains", current["diagnostic"])
+        self.assertEqual(current["receipt"]["state"], "delivered")
         self.command("task", "delivery-revoke", "development", "--project", "other")
         self.deliver("other", "revoked")
         self.assertEqual(self.settled("revoked")["state"], "unauthorized")

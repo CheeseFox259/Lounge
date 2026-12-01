@@ -818,7 +818,7 @@ class TaskTerminal implements Component {
         `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
         delivery?.target || delivery?.receipt || integration ? `Delivery  ${delivery?.state ?? "unauthorized"}${
           delivery?.target ? ` · ${delivery.target.ref.slice("refs/heads/".length)}` : ""}` : undefined,
-        delivery?.receipt?.state === delivery?.state ? delivery?.receipt?.diagnostic : undefined,
+        delivery?.diagnostic ?? (delivery?.receipt?.state === delivery?.state ? delivery?.receipt?.diagnostic : undefined),
         delivery?.target && delivery.receipt && `Delivery receipt  ${delivery.receipt.requestId}`,
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,

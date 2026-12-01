@@ -28,6 +28,7 @@ export type DeliveryReceipt = {
   taskId: string;
   projectId: string;
   target?: DeliveryTarget;
+  authorizationId?: string;
   integrationSequence?: number;
   integrationRef?: string;
   sourceCommit?: string;
@@ -41,6 +42,7 @@ export type DeliveryOverview = {
   projectId: string;
   target?: DeliveryTarget;
   state: DeliveryState | "waiting";
+  diagnostic?: string;
   receipt?: Pick<DeliveryReceipt, "requestId" | "sourceCommit" | "diagnostic" | "state">;
 };
 
