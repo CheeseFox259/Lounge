@@ -11,6 +11,12 @@ npm ci --prefix runtime
 
 Enter 将输入发送给 Lounge。F2 查看项目位置、Git 根和登记的指导入口。F3 打开 Home 管理界面，可浏览项目、Preset 和审批。退出该界面后返回对话。Esc 返回任务列表，Ctrl+C 断开终端。已接收的消息继续由守护进程处理。
 
+## 纯终端 Cuckoo
+
+在任务列表或对话中按 `F8` 查看 Cuckoo。终端空间足够时显示 Cream Square 动画。窄屏保留提醒短状态，操作键一致。用方向键挑选提醒后按 `Enter` 打开对应对话，按 `F9` 回到之前的位置和输入草稿。`Ctrl+B` 也可以回城，tmux 默认将它用作前缀键。
+
+纯终端从任务守护进程读取与桌面共用的提醒。Product 已包含终端帧。有需要时，可在 macOS 的源码检出中用 `tools/generate-cuckoo-frames.sh /path/to/char` 对固定 Char 提交重新采样。
+
 ## 配置模型
 
 在首次启动该 Home 的任务守护进程前，通过环境变量选择模型：

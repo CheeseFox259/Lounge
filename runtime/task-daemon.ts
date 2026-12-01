@@ -5,7 +5,7 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { replyTo } from "./task-model.ts";
-import { TaskError, taskId } from "./task-protocol.ts";
+import { loungeSessionLocator, TaskError, taskId } from "./task-protocol.ts";
 import type { CuckooNotice, Project, Task, TaskEventData } from "./task-protocol.ts";
 import { TaskStore } from "./task-store.ts";
 
@@ -65,6 +65,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         return { task: store.create(project, id) };
       }
       case "list": return { tasks: store.list() };
+      case "notices": return { notices: store.notices() };
       case "show": return store.snapshot(taskId(params.id));
       case "events": {
         if (typeof params.after !== "number" || !Number.isSafeInteger(params.after) || params.after < 0) {
@@ -105,11 +106,12 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     settleReply(snapshot.task, { type: "message.settled", messageId: assistantId, status: "complete", text: answer });
   }
 
-  function settleReply({ id, project }: Task, event: Extract<TaskEventData, { type: "message.settled" }>) {
+  function settleReply(task: Task, event: Extract<TaskEventData, { type: "message.settled" }>) {
     if (stopping) return;
+    const { id, project } = task;
     const notice: CuckooNotice = {
       id: event.messageId, at: Date.now(), reason: event.status === "failed" ? "failure" : "turnEnded",
-      locator: { taskId: id, repositoryId: project.id, sessionId: id }, label: `${project.name} · ${id}`,
+      locator: loungeSessionLocator(task), label: `${project.name} · ${id}`,
       projectPath: project.path,
     };
     store.settle(id, event, notice);
