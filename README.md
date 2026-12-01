@@ -87,6 +87,19 @@ PY
 
 当前索引来自 Codex 的本地项目与非归档用户会话记录，最近活跃时间仅用于导航，不代表代码健康度或 Git 提交时间。
 
+### 验证并整合任务成果
+
+为任务中的目标仓库登记起点和检查命令。使用多个 `--check` 时，Lounge 按给定顺序运行各项检查。
+
+```sh
+lounge task integration-configure TASK --project PROJECT --base HEAD --check 'bash scripts/check.sh'
+lounge task integration-list TASK --project PROJECT --json
+```
+
+配置后，Lounge 按成果结算顺序尝试整合有独立干净提交的合格派遣。登记前已经结算的成果可以通过 `lounge task integrate TASK --project PROJECT --result RESULT_ID --request-id REQUEST_ID` 加入队列。用同一个请求 ID 查询同一回执。组合失败后，使用新的请求 ID 才会重新运行检查。任务 TUI 的仓库详情显示最近的整合回执。
+
+Lounge 分别在独立只读 Git 工作树检查源提交和组合提交。命令使用 macOS 系统工具、当前工作树和 `/usr/bin:/bin`，没有网络、Git 元数据或其他项目目录访问。检查通过后，Lounge 以检查开始时的旧值推进 `refs/heads/lounge/integration/…`，并保留派遣工作树、检查工作树和回执供审阅。
+
 ## 目录
 
 - `AGENTS.md`：轻量入口和跨仓库边界。

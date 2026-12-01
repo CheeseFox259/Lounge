@@ -19,6 +19,8 @@ async function command(root: string, args: string[]): Promise<string> {
   return stdout.trimEnd();
 }
 
+export { command as gitCommand };
+
 export async function inspectDispatchTarget(project: Project, ref: string, worktree: string, requireVacant = true,
 ): Promise<DispatchTarget> {
   const root = project.gitRoot;
