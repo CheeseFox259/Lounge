@@ -42,6 +42,7 @@ type Options = {
   store: DispatchStore;
   adapters: ReadonlyMap<string, DispatchAdapter>;
   authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
+  resultRecorded: (taskId: string, projectId: string) => void;
   repository: (taskId: string, project?: string) => Project;
   validateHandoff: (path: string) => Promise<HandoffSummary>;
 };
@@ -410,7 +411,8 @@ export class DispatchService {
     const output = store.show(dispatch.taskId, dispatch.id).output;
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
-    store.finish(dispatch, { outcome, summary, evidence, diagnostic });
+    const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
+    if (result) this.#options.resultRecorded(result.taskId, result.projectId);
   }
 
   async close(): Promise<void> {

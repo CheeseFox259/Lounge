@@ -127,6 +127,21 @@ def add_commands(commands, flags):
             parser.add_argument("--request-id", required=True)
             parser.add_argument("--note")
 
+    for action, description in (
+        ("integration-configure", "Set a repository integration base and check commands"),
+        ("integrate", "Queue a recorded dispatch result for integration"),
+        ("integration-list", "Read task repository integration receipts"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        parser.add_argument("--project", required=action != "integration-list")
+        if action == "integration-configure":
+            parser.add_argument("--base", required=True)
+            parser.add_argument("--check", action="append", required=True)
+        if action == "integrate":
+            parser.add_argument("--result", required=True)
+            parser.add_argument("--request-id", required=True)
+
 
     for action, description in (
         ("tool-interface", "Read the generated tool host interface and usage skill"),
@@ -330,6 +345,13 @@ def run(layout: Layout, args) -> Result | None:
                 "request_id": "requestId", "note": "note"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
+    if args.action in {"integration-configure", "integrate", "integration-list"}:
+        methods = {"integration-configure": "integration.configure", "integrate": "integration.submit",
+                   "integration-list": "integration.list"}
+        keys = {"id": "id", "project": "project", "base": "base", "check": "checks",
+                "result": "result", "request_id": "requestId"}
+        params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
+        return Result(_call(endpoint, methods[args.action], params))
     if args.action.startswith("tool-"):
         return Result(_call(endpoint, args.action.replace("-", ".", 1), _tool_params(args)))
     if args.action == "dispatch-continue":

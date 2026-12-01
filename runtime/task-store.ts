@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { NativeRequestEvent } from "./codex/native-request-types.ts";
 import { TaskToolStore } from "./task-tool-store.ts";
 import { DispatchStore } from "./dispatch-store.ts";
+import { IntegrationStore } from "./integration-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
   CuckooNotice, HomePlan, MessageReceipt, Project, RepositoryMembership, RepositoryScope, Task, TaskEvent, TaskEventData,
@@ -31,6 +32,7 @@ function prepareDatabase(path: string): void {
 export class TaskStore {
   readonly #db: DatabaseSync;
   readonly dispatches: DispatchStore;
+  readonly integration: IntegrationStore;
   readonly tools: TaskToolStore;
 
   constructor(path: string) {
@@ -80,7 +82,9 @@ export class TaskStore {
       this.#db.exec("DELETE FROM task_turn");
     });
     this.tools = new TaskToolStore(this.#db, (run) => this.#transaction(run));
-    this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
+    this.integration = new IntegrationStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
+    this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event),
+      (result) => this.integration.enqueueResult(result));
   }
 
   close(): void {

@@ -446,7 +446,8 @@ class TaskTerminal implements Component {
       }
       if (this.#connectionError || events.some((event) =>
         event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated" ||
-        event.type === "codex.request.updated" || event.type === "dispatch.handoff")) {
+        event.type === "codex.request.updated" || event.type === "dispatch.handoff" ||
+        event.type === "integration.updated")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
@@ -777,11 +778,26 @@ class TaskTerminal implements Component {
       ].filter(Boolean).join("\n")).join("\n\n");
       const dispatches = repository?.dispatches?.map(({ harness, state, runId, id, worktree }) =>
         `${harness} · ${state} · ${runId ?? id}\nWorktree  ${worktree}`).join("\n\n");
+      const integration = repository?.integration;
+      const integrated = integration?.receipts.map(({ sequence, state, source, candidateCommit, candidateWorktree,
+        diagnostic, sourceCheckExits, candidateCheckExits }) => [
+        `Integration #${sequence} · ${state}`,
+        sourceCheckExits && `Source checks  ${sourceCheckExits.map((code) => code ?? "error").join(", ")}`,
+        candidateCheckExits && `Candidate checks  ${candidateCheckExits.map((code) => code ?? "error").join(", ")}`,
+        diagnostic,
+        ["blocked", "check-failed", "conflict", "target-moved", "interrupted"].includes(state) &&
+          "Review the saved receipt with lounge task integration-list.",
+        `Source  ${source.commit} · Run ${source.runId}`,
+        `Source worktree  ${source.worktree}`,
+        candidateCommit && `Candidate  ${candidateCommit}`,
+        candidateWorktree && `Candidate worktree  ${candidateWorktree}`,
+      ].filter(Boolean).join("\n"));
       body = project ? [
         `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
         `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
         project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
         `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
+        integration && `\nIntegration\nBranch  ${integration.ref}\n${integrated?.join("\n\n") || "Waiting for a checked result"}`,
         dispatches && `\nDispatches\n${dispatches}`,
       ].filter((line) => line !== undefined).join("\n") : "No registered repository";
       help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "F6 Dispatches · F7 Link scope · Tab Repositories · R Refresh · Esc Conversation";
