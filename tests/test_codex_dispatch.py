@@ -480,3 +480,155 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(expired["state"], "expired")
         self.assertIn("daemon restarted", expired["diagnostic"])
         self.assertEqual((native / "starts").read_text(), "app-server\n")
+
+    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI 0.172.0 and tmux")
+    def test_one_composer_routes_chinese_to_the_open_native_session_with_independent_drafts(self):
+        def reply(_):
+            yield {"role": "assistant", "content": "\n".join(f"History line {i:02}" for i in range(45))}, "stop"
+
+        self.model_endpoint(reply)
+        chat_requests, self.requests = self.requests, []
+        self.configure_endpoint(self.root / "unused", shell=False)
+        subprocess.run(["git", "-C", self.repo, "branch", "-m", "lounge-base"], check=True)
+        self.prepare_dispatch()
+        other = self.root / "second"
+        subprocess.run(["git", "init", "-q", "-b", "codex-base", other], check=True)
+        subprocess.run(["git", "-C", other, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                        "commit", "-qm", "initial", "--allow-empty"], check=True)
+        for change in (
+            ("project", "add", "other", "--path", str(other)),
+            ("project", "grant", "other", "--harness", "codex", "--operation", "read", "--operation", "write",
+             "--operation", "shell"),
+            ("door", "scope", "other-codex", "--project", "other", "--role", "minimal-coding",
+             "--harness", "codex", "--operation", "read", "--operation", "write", "--operation", "shell"),
+            ("project", "grant", "demo", "--harness", "pi", "--operation", "read"),
+            ("door", "scope", "pi-ready", "--project", "demo", "--role", "minimal-coding",
+             "--harness", "pi", "--operation", "read"),
+        ):
+            self.command(*change, "--apply", self.command(*change)["plan"]["digest"])
+        self.command("task", "add-repository", "development", "other")
+
+        def propose(project, scope, harness, instructions):
+            return self.command("task", "dispatch-propose", "development", "--project", project, "--scope", scope,
+                                "--harness", harness, "--role", "minimal-coding", "--instructions", instructions)["dispatch"]
+
+        def approve(dispatch):
+            return self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"], "approve")
+
+        def settled(dispatch):
+            def view():
+                result = self.command("task", "dispatch-show", "development", dispatch["id"])["dispatch"]
+                return result if result["state"] != "running" else None
+
+            result = self.wait_for(view)
+            self.assertEqual(result["state"], "complete", result)
+            return result
+
+        self.command("task", "send", "development", "--message", "Build up Lounge history")
+        pi = propose("demo", "pi-ready", "pi", "Pi initial message")
+        approve(pi)
+        pi_initial = settled(pi)
+        codex = propose("other", "other-codex", "codex", "Codex initial message")
+        approve(codex)
+        self.wait_for(lambda: self.requests)
+
+        def tmux(*args, check=True):
+            return subprocess.run(["tmux", "-f", "/dev/null", "-S", self.root / "input.sock", *args],
+                                  env=self.env, cwd=self.root, capture_output=True, text=True, timeout=5,
+                                  check=check).stdout
+
+        self.addCleanup(lambda: tmux("kill-server", check=False))
+        tmux("new-session", "-d", "-x", "112", "-y", "30", "-s", "input",
+             "exec " + shlex.join(map(str, [CLI, "--home", self.home, "task", "connect", "development"])))
+
+        def screen():
+            return tmux("capture-pane", "-p", "-t", "input")
+
+        def expect(*strings):
+            def present():
+                pane = screen()
+                return all(text in pane for text in strings)
+
+            try:
+                self.wait_for(present)
+            except AssertionError:
+                self.fail(f"Expected {strings!r} in tmux pane:\n{screen()}")
+
+        def keys(*keys):
+            tmux("send-keys", "-t", "input", *keys)
+
+        def type_text(text):
+            keys("-l", text)
+
+        def visible_history():
+            return [line[line.index("History line"):] for line in screen().splitlines() if "History line" in line]
+
+        expect("Send to Lounge", "demo · lounge-base", "Codex ", "Pi ", "History line 44")
+        type_text("  大厅的草稿")
+        keys("PageUp")
+        self.wait_for(lambda: "History line 44" not in screen())
+        history = visible_history()
+        self.assertTrue(history)
+
+        keys("Tab", "Down", "Down", "Down", "Down", "Enter")
+        expect("Send to Codex", "other · detached", "Codex stream ready")
+        type_text("  给考德克斯")
+        keys("Enter")
+        expect("This run is already active", "给考德克斯")
+        self.assertEqual(len(self.requests), 1)
+        keys("Tab", "Up", "Up", "Up", "Up", "Enter")
+        expect("Send to Lounge", "大厅的草稿", *history)
+
+        self.release.set()
+        codex_initial = settled(codex)
+        propose("other", "other-codex", "codex", "Approval in a different repository")
+        expect("1 pending approvals", "大厅的草稿")
+        self.assertEqual(visible_history(), history)
+
+        keys("Tab", "Down", "Down")
+        expect("Send to Lounge", "大厅的草稿")
+        keys("Enter")
+        expect("Send to Pi", "demo · detached")
+        self.assertNotIn("大厅的草稿", screen())
+        type_text("  给派")
+        tmux("resize-window", "-t", "input", "-x", "46", "-y", "22")
+        keys("Tab", "Down", "Down")
+        expect("Send to Pi", "给派", "Repository other")
+        keys("Enter")
+        expect("Send to Codex", "other · detached", "Codex stream ready and finished.", "给考德克斯")
+        self.assertNotIn("给派", screen())
+        keys("Tab", "Up", "Up", "Up", "Up", "Enter")
+        expect("Send to Lounge", "大厅的草稿", *history[:5])
+        self.assertEqual(visible_history()[:5], history[:5], screen())
+        type_text("，续写  ")
+        keys("Enter")
+        self.wait_for(lambda: len(chat_requests) == 3)
+
+        keys("Tab", "Down", "Down", "Enter")
+        expect("Send to Pi", "给派")
+        type_text("，续写  ")
+        keys("Enter")
+        self.wait_for(lambda: len(chat_requests) == 4)
+        pi_final = settled(pi)
+
+        keys("Tab", "Down", "Down", "Enter")
+        expect("Send to Codex", "给考德克斯")
+        type_text("，续写  ")
+        keys("Enter")
+        self.wait_for(lambda: len(self.requests) == 2)
+        codex_final = settled(codex)
+
+        def chat_users(request):
+            contents = [message["content"] for message in request["messages"] if message["role"] == "user"]
+            return [content if isinstance(content, str) else "".join(part["text"] for part in content)
+                    for content in contents]
+
+        self.assertEqual(chat_users(chat_requests[2]), ["Build up Lounge history", "  大厅的草稿，续写  "])
+        self.assertEqual(chat_users(chat_requests[3]), ["Pi initial message", "  给派，续写  "])
+        codex_users = [content["text"] for item in self.requests[1]["input"] if item.get("role") == "user"
+                       for content in item["content"] if content.get("type") == "input_text"
+                       and not content["text"].startswith("<environment_context>")]
+        self.assertEqual(codex_users, ["Codex initial message", "  给考德克斯，续写  "])
+        self.assertEqual(pi_initial["sessionPath"], pi_final["sessionPath"])
+        self.assertEqual(codex_initial["codex"]["threadId"], codex_final["codex"]["threadId"])
+        self.assertNotEqual(codex_initial["codex"]["turnId"], codex_final["codex"]["turnId"])
