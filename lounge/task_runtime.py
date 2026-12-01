@@ -245,7 +245,17 @@ def _paths(layout: Layout) -> tuple[Path, Path]:
     return state, sockets / f"{key}.sock"
 
 
-def _node(layout: Layout, bundled: bool) -> tuple[str, Path]:
+def _verified_runtime(layout: Layout) -> dict | None:
+    if layout.source:
+        return None
+    document = read_document(checked_path(layout.product, MANIFEST))
+    if document is not None and (runtime := manifest(document).get("macosRuntime")):
+        verify_macos_runtime(layout.product, runtime)
+        return runtime
+    return None
+
+
+def _node(layout: Layout, bundled: dict | None) -> tuple[str, Path]:
     runtime = layout.product / "runtime"
     node = str(layout.product / MACOS_NODE) if bundled else shutil.which("node")
     if node is None or not all((runtime / "node_modules" / "@earendil-works" / package).is_dir()
@@ -264,11 +274,8 @@ def _owner_active(descriptor: int) -> bool:
 
 
 def _launch(layout: Layout, state: Path, endpoint: Path, owner: int, *, desktop: bool) -> dict:
-    document = None if layout.source else read_document(checked_path(layout.product, MANIFEST))
-    bundled = manifest(document).get("macosRuntime") if document is not None else None
-    if bundled:
-        verify_macos_runtime(layout.product, bundled)
-    node, runtime = _node(layout, bool(bundled))
+    bundled = _verified_runtime(layout)
+    node, runtime = _node(layout, bundled)
     command = [node, "--disable-warning=ExperimentalWarning", str(runtime / "daemon-main.ts")]
     env = dict(os.environ, LOUNGE_RUNTIME_NODE=node)
     if desktop:
@@ -336,7 +343,8 @@ def connect(layout: Layout, identity: str | None, project: str | None, *, as_jso
         raise LoungeError(2, "Choose a saved task ID or a registered project")
     if as_json or not sys.stdin.isatty() or not sys.stdout.isatty():
         raise LoungeError(3, "Lounge task connect requires an interactive terminal. Use lounge task show --json for history.")
-    node, runtime = _node(layout)
+    bundled = _verified_runtime(layout)
+    node, runtime = _node(layout, bundled)
     state, endpoint = _paths(layout)
     _daemon(layout, endpoint, state, stop=False)
     command = [node, str(runtime / "task-tui.ts"), str(endpoint), identity or "", project or "",
