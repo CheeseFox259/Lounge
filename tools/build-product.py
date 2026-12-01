@@ -63,7 +63,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/codex/turn.ts", "runtime/codex/types.ts", "runtime/codex/PASEO-LICENSE",
     "docs/codex-dispatch.md",
     "runtime/orchestration.ts", "runtime/orchestration-protocol.ts", "runtime/orchestration-tools.ts",
-    "runtime/task-tool-executor.ts", "runtime/task-tool-model.ts", "runtime/task-tool-protocol.ts",
+    "runtime/task-tool-executor.ts", "runtime/task-tool-model.ts", "runtime/task-tool-panel.ts", "runtime/task-tool-protocol.ts",
     "runtime/task-tool-service.ts", "runtime/task-tool-store.ts", "skills/local/task-tools/SKILL.md",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"

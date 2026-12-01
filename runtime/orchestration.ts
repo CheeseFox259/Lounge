@@ -3,6 +3,7 @@ import type { OrchestrationMethod, OrchestrationRequests } from "./orchestration
 import type { DispatchService } from "./dispatch-service.ts";
 import type { RepositoryMembership } from "./task-protocol.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
+import type { ToolEventWait } from "./task-tool-protocol.ts";
 import type { TaskStore } from "./task-store.ts";
 
 type Options = {
@@ -25,16 +26,17 @@ export class Orchestration {
   }
 
   request<K extends OrchestrationMethod>(
-    id: string, method: K, params: Record<string, unknown>, signal?: AbortSignal,
+    id: string, method: K, params: Record<string, unknown>, signal?: AbortSignal, record?: (value: unknown) => void,
   ): Promise<OrchestrationRequests[K]["result"]>;
-  async request(id: string, method: OrchestrationMethod, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  async request(id: string, method: OrchestrationMethod, params: Record<string, unknown>, signal?: AbortSignal,
+    record?: (value: unknown) => void): Promise<unknown> {
     const { store, dispatches, repositories } = this.#options;
     if (!store.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
     switch (method) {
       case "run.status":
         return { repositories: await repositories(id), dispatches: store.dispatches.list(id) };
       case "dispatch.request":
-        return dispatches.request("dispatch.propose", { ...params, id }, signal);
+        return dispatches.request("dispatch.propose", { ...params, id }, signal, record && ((dispatch) => record({ dispatch })));
       case "event.wait":
         return this.#wait(id, params, signal);
       case "result.read": {
@@ -48,9 +50,43 @@ export class Orchestration {
         if (note !== undefined && (typeof note !== "string" || Buffer.byteLength(note) > 4_096)) {
           throw new TaskError(2, "Result note must be text and at most 4 KiB");
         }
-        return { delivery: store.dispatches.forward(id, taskId(params.run), taskId(params.requestId), note) };
+        return { delivery: store.dispatches.forward(id, taskId(params.run), taskId(params.requestId), note,
+          record && ((delivery) => record({ delivery }))) };
       }
     }
+  }
+
+  prepareToolWait(id: string, args: { after: number; type: string; dispatch?: string; run?: string; outcome?: string }): ToolEventWait {
+    const { after, type, dispatch, run, outcome } = args;
+    if (!Number.isSafeInteger(after) || after < 0) throw new TaskError(2, "Event cursor must be a nonnegative safe integer");
+    if (!/^[a-z][a-z0-9.-]{0,99}$/.test(type)) throw new TaskError(2, "Invalid task event type");
+    if ((type === "result.recorded" || run !== undefined) && (!dispatch || !run)) {
+      throw new TaskError(2, "Waiting for a run event requires its dispatch and run IDs");
+    }
+    if (outcome !== undefined && (type !== "result.recorded" ||
+      !["complete", "blocked", "failed", "interrupted", "unknown"].includes(outcome))) {
+      throw new TaskError(2, "Outcome must select a recorded result outcome");
+    }
+    const store = this.#options.store;
+    if (dispatch) store.dispatches.show(id, taskId(dispatch));
+    const resultId = type === "result.recorded" && dispatch && run
+      ? store.dispatches.currentResultId(id, dispatch, taskId(run)) : undefined;
+    return { cursor: after, type, dispatch, run, resultId, outcome };
+  }
+
+  pollToolWait(id: string, query: ToolEventWait) {
+    const store = this.#options.store;
+    if (query.dispatch && query.run && query.resultId &&
+      store.dispatches.currentResultId(id, query.dispatch, query.run) !== query.resultId) {
+      throw new TaskError(4, "The selected work attempt has a newer continuation");
+    }
+    const { events, lastSeq } = store.events(id, query.cursor, 128);
+    const event = events.find((event) => event.type === query.type
+      && (!query.dispatch || ("dispatchId" in event && event.dispatchId === query.dispatch))
+      && (!query.run || ("runId" in event && event.runId === query.run))
+      && (event.type !== "result.recorded" || (event.result.id === query.resultId
+        && event.result.disposition === "recorded" && (!query.outcome || event.result.outcome === query.outcome))));
+    return { events: event ? [event] : [], lastSeq: event?.seq ?? lastSeq };
   }
 
   async #wait(id: string, { after, dispatch, waitMs = 0 }: Record<string, unknown>, signal?: AbortSignal) {

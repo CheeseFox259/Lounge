@@ -11,10 +11,11 @@ import type { Dispatch } from "./dispatch-protocol.ts";
 import { readGitHead } from "./dispatch-worktree.ts";
 import { loungeSessionLocator, updateMessages, type SessionLocator, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
+import { TaskToolPanel } from "./task-tool-panel.ts";
 import { TerminalCuckoo } from "./terminal-cuckoo.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
-type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch";
+type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch" | "tools";
 const WIDE_TERMINAL = 80;
 const REPOSITORY_REFRESH_MS = 3_000;
 
@@ -95,6 +96,7 @@ class TaskTerminal implements Component {
   #page: Page = "catalog";
   #task?: Task;
   #dispatch?: DispatchPanel;
+  #toolPanel?: TaskToolPanel;
   #dispatchOrigin: "conversation" | "project" = "conversation";
   #timer?: ReturnType<typeof setInterval>;
   #cuckooAnimation?: ReturnType<typeof setInterval>;
@@ -242,6 +244,7 @@ class TaskTerminal implements Component {
     this.#task = task;
     this.#agent = undefined;
     this.#dispatch = undefined;
+    this.#toolPanel = undefined;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
     this.#homePlans = homePlans;
@@ -457,6 +460,7 @@ class TaskTerminal implements Component {
         await this.#readRecipientHead();
         this.#render();
       }
+      if (this.#page === "tools") await this.#toolPanel?.refresh();
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
         if (this.#page === "dispatch") await this.#dispatch?.refresh();
@@ -626,6 +630,19 @@ class TaskTerminal implements Component {
     this.#scroll.scrollTo(0, { disableFollow: true });
   }
 
+  async #openToolRuns(): Promise<void> {
+    const task = this.#task;
+    if (!task) return;
+    const panel = new TaskToolPanel(this.#socket, task.id, () => {
+      if (this.#toolPanel === panel && this.#page === "tools") this.#render();
+    });
+    await panel.refresh();
+    this.#saveReading();
+    this.#toolPanel = panel;
+    this.#page = "tools";
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && !this.#cuckooView && data === "q")) return this.#exit();
     if (this.#cuckooView || this.#canOpenCuckoo()) {
@@ -642,7 +659,14 @@ class TaskTerminal implements Component {
       this.#render();
       return;
     }
-    if (this.#page === "dispatch" && this.#dispatch) {
+    if (this.#page === "tools" && this.#toolPanel) {
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      else if (!this.#toolPanel.handleInput(data)) {
+        this.#page = "conversation";
+        this.#restoreReading();
+      } else if (matchesKey(data, "up") || matchesKey(data, "down")) this.#scroll.scrollTo(0, { disableFollow: true });
+    } else if (this.#page === "dispatch" && this.#dispatch) {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       else if (matchesKey(data, "end") && !this.#dispatch.editing) this.#scroll.scrollToEnd();
@@ -664,6 +688,8 @@ class TaskTerminal implements Component {
       this.#navigating = true;
       const index = this.#groupEntries().findIndex(({ key }) => key === this.#groupSelection);
       if (index >= 0) revealSelection(this.#repositoryNavigation, index + 1);
+    } else if (matchesKey(data, "f11") && this.#page === "conversation" && !this.#agent) {
+      void this.#navigate(() => this.#openToolRuns());
     } else if (matchesKey(data, "f6") && this.#hasGroups()) void this.#navigate(() => this.#openDispatch());
     else if (matchesKey(data, "f4") && this.#hasGroups()) void this.#navigate(() => this.#pickRepository());
     else if (matchesKey(data, "escape")) {
@@ -760,6 +786,9 @@ class TaskTerminal implements Component {
     } else if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
+    } else if (this.#page === "tools" && this.#toolPanel) {
+      body = this.#toolPanel.body();
+      help = this.#toolPanel.help();
     } else if (this.#page === "dispatch" && this.#dispatch) {
       body = this.#dispatch.body();
       help = this.#dispatch.help();
@@ -809,7 +838,7 @@ class TaskTerminal implements Component {
       const plan = this.#homePlans.at(-1);
       if (plan) body += `\n\nHome Change Plan · ${plan.command}\n${plan.digest}`;
       const review = plan ? " · F5 Review Plan" : "";
-      help = `Tab Repositories${review} · F6 Dispatches · F4 Add · F2 Details · F3 Home · Esc Tasks`;
+      help = `Tab Repositories${review} · F6 Dispatches · F11 Tool runs · F4 Add · F2 Details · F3 Home · Esc Tasks`;
     }
     if (this.#navigating && !this.#cuckooView) help = "↑/↓ Choose · Enter Open · Tab Return";
     const width = Math.max(1, (process.stdout.columns || 80) - 2);

@@ -87,13 +87,14 @@ export class DispatchStore {
     });
   }
 
-  propose(id: string, proposal: DispatchProposal): Dispatch {
+  propose(id: string, proposal: DispatchProposal, record?: (dispatch: Dispatch) => void): Dispatch {
     const digest = createHash("sha256").update(JSON.stringify({ id, ...proposal })).digest("hex");
     const dispatch: Dispatch = { id, ...proposal, digest, state: "pending", createdAt: Date.now() };
     return this.#transaction(() => {
       this.#db.prepare("INSERT INTO task_dispatch(id, task_id, state, record) VALUES (?, ?, ?, ?)")
         .run(id, proposal.taskId, dispatch.state, JSON.stringify(dispatch));
       this.#changed(dispatch);
+      record?.(dispatch);
       return dispatch;
     });
   }
@@ -151,6 +152,14 @@ export class DispatchStore {
     if (this.#hasSuccessor(previous)) throw new TaskError(4, "This dispatch already has an approved replacement");
   }
 
+  currentResultId(taskId: string, dispatchId: string, runId: string): string {
+    const { dispatch } = this.show(taskId, dispatchId);
+    if (dispatch.receipt?.runId !== runId || this.#hasSuccessor(dispatch)) {
+      throw new TaskError(4, "The selected work attempt is no longer current");
+    }
+    return dispatch.continuation?.clientMessageId ?? runId;
+  }
+
   #hasSuccessor(dispatch: Dispatch): boolean {
     return Boolean(this.#db.prepare(`SELECT 1 FROM task_dispatch WHERE task_id = ?
       AND json_extract(record, '$.retryOf') = ? AND json_extract(record, '$.receipt.decision') = 'approve'`)
@@ -198,7 +207,7 @@ export class DispatchStore {
     return row && JSON.parse(row.record) as WorkResult;
   }
 
-  forward(taskId: string, resultId: string, requestId: string, note?: string): ResultDelivery {
+  forward(taskId: string, resultId: string, requestId: string, note?: string, record?: (delivery: ResultDelivery) => void): ResultDelivery {
     return this.#transaction(() => {
       const prior = this.#db.prepare("SELECT record FROM task_result_delivery WHERE task_id = ? AND request_id = ?")
         .get(taskId, requestId) as ResultRow | undefined;
@@ -207,6 +216,7 @@ export class DispatchStore {
         if (delivery.resultId !== resultId || delivery.note !== note) {
           throw new TaskError(4, "Result delivery request ID is already bound to different content");
         }
+        record?.(delivery);
         return delivery;
       }
       const result = this.#result(taskId, resultId);
@@ -215,6 +225,7 @@ export class DispatchStore {
       this.#db.prepare("INSERT INTO task_result_delivery VALUES (?, ?, ?)").run(taskId, requestId, JSON.stringify(delivery));
       const { dispatchId, projectId, runId } = result;
       this.#append(taskId, { type: "result.forwarded", delivery, dispatchId, projectId, runId });
+      record?.(delivery);
       return delivery;
     });
   }
