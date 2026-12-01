@@ -2,17 +2,19 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import type { Dispatch, DispatchTarget } from "./dispatch-protocol.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
+import type { DispatchService } from "./dispatch-service.ts";
 import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory,
-  verifyDispatchWorktree } from "./dispatch-worktree.ts";
+  readGitMergeHead, verifyDispatchWorktree } from "./dispatch-worktree.ts";
 import { advanceIntegrationRef, combineCommits, integrationGitDirectory, integrationRefIsOccupied, isAncestor,
   readIntegrationRef } from "./integration-git.ts";
-import type { IntegrationCheck, IntegrationReceipt, IntegrationTarget } from "./integration-protocol.ts";
+import type { IntegrationCheck, IntegrationHead, IntegrationOverview, IntegrationReceipt, IntegrationTarget } from "./integration-protocol.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
 import type { TaskStore } from "./task-store.ts";
 
 type Options = {
   state: string;
   store: TaskStore;
+  dispatches: Pick<DispatchService, "continueRun">;
   readRepository: (id: string, project: string) => Promise<Project>;
   checkAuthority: (dispatch: Dispatch) => Promise<void>;
 };
@@ -79,7 +81,9 @@ export class IntegrationService {
       ? undefined : text(params.project, "Repository", 128);
     if (method === "integration.list") {
       if (project) store.repository(id, project);
-      return { targets: store.integration.targets(id, project), receipts: store.integration.receipts(id, project) };
+      const targets = store.integration.targets(id, project);
+      const current = await Promise.all(targets.map((target) => this.#head(target)));
+      return { targets, current, receipts: store.integration.receipts(id, project) };
     }
     if (!project) throw new TaskError(2, "Choose a repository");
     store.repository(id, project);
@@ -110,7 +114,67 @@ export class IntegrationService {
       this.wake(id, target.projectId);
       return { receipt };
     }
+    if (method === "integration.repair") return this.#repair(id, project, params.sequence, taskId(params.requestId));
     throw new TaskError(2, "Unknown integration request");
+  }
+
+  async overview(taskId: string, projectId: string): Promise<IntegrationOverview | undefined> {
+    await this.#recovery;
+    const { integration } = this.#options.store;
+    const target = integration.target(taskId, projectId);
+    if (!target) return;
+    const current = await this.#head(target);
+    const receipts = integration.receipts(taskId, projectId, 5).map(({
+      sequence, state, source, candidateCommit, candidateWorktree, previousCommit, observedCommit, conflictPaths,
+      repairOf, diagnostic, sourceChecks, candidateChecks,
+    }) => ({ sequence, state, source, candidateCommit, candidateWorktree, previousCommit, observedCommit, conflictPaths,
+      repairOf, diagnostic, sourceCheckExits: sourceChecks?.map(({ exitCode }) => exitCode),
+      candidateCheckExits: candidateChecks?.map(({ exitCode }) => exitCode) }));
+    return { ref: target.ref, current, receipts };
+  }
+
+  async #head(target: IntegrationTarget): Promise<IntegrationHead> {
+    try {
+      await this.#repository(target);
+      return { projectId: target.projectId, commit: await readIntegrationRef(target) ?? target.baseCommit };
+    } catch (error) {
+      return { projectId: target.projectId, diagnostic: gitDiagnostic(error) };
+    }
+  }
+
+  #repair(id: string, project: string, sequence: unknown, requestId: string) {
+    if (typeof sequence !== "number" || !Number.isSafeInteger(sequence) || sequence < 1) {
+      throw new TaskError(2, "Choose an integration receipt number");
+    }
+    const { store, dispatches, checkAuthority } = this.#options;
+    const conflict = store.integration.receipt(id, project, sequence);
+    if (conflict?.state !== "conflict") throw new TaskError(4, "Choose a saved Git conflict for this repository");
+    const { target, source } = conflict;
+    const previous = conflict.previousCommit ?? target.baseCommit;
+    const { dispatch } = store.dispatches.show(id, source.dispatchId);
+    if (dispatch.target.project.id !== project || dispatch.target.worktree !== source.worktree) {
+      throw new TaskError(4, "The original dispatch does not match this conflict");
+    }
+    const message = [
+      `Repair Integration #${sequence} in this approved checkout.`,
+      `Source commit: ${source.commit}`,
+      `Conflicting target commit: ${previous}`,
+      `Conflict paths: ${JSON.stringify(conflict.conflictPaths)}`,
+      "Preserve both contributions. Resolve the prepared Git merge in the listed files and report what changed.",
+      "The operator reviews, stages, and commits the resolution. If the merge is already committed, review that resolution and report it.",
+      "Lounge runs independent checks on the repair commit and on the combination with the then-current integration target.",
+    ].join("\n");
+    return dispatches.continueRun(dispatch, { runId: source.runId, requestId, message }, { sequence, verifyCheckout: async () => {
+      await this.#repository(target);
+      await checkAuthority(dispatch);
+      const evidence = await inspectWorkEvidence(dispatch.target);
+      if (!await isAncestor(target.repository, source.commit, evidence.headCommit)) {
+        throw new TaskError(4, "The repair checkout must preserve the original source commit");
+      }
+      const merging = await readGitMergeHead(source.worktree);
+      if (merging === previous || (merging === undefined && await isAncestor(target.repository, previous, evidence.headCommit))) return;
+      throw new TaskError(4, `Prepare the recorded merge with ${previous} in the original dispatch worktree before requesting repair`);
+    } });
   }
 
   wake(taskId: string, projectId: string): void {
@@ -191,6 +255,14 @@ export class IntegrationService {
         !await isAncestor(target.repository, target.baseCommit, source.commit)) {
       throw new TaskError(4, "The source commit no longer descends from the approved dispatch and integration starting points");
     }
+    if (receipt.repairOf !== undefined) {
+      const conflict = store.integration.receipt(target.taskId, target.projectId, receipt.repairOf);
+      if (conflict?.state !== "conflict" || conflict.source.dispatchId !== source.dispatchId ||
+          conflict.source.runId !== source.runId || !await isAncestor(target.repository, conflict.source.commit, source.commit) ||
+          !await isAncestor(target.repository, conflict.previousCommit ?? target.baseCommit, source.commit)) {
+        throw new TaskError(4, "The repair commit must preserve both commits from the recorded conflict");
+      }
+    }
   }
 
   async #workspace(project: Project, target: IntegrationTarget, commit: string, worktree: string): Promise<DispatchTarget> {
@@ -259,6 +331,10 @@ export class IntegrationService {
           current = await readIntegrationRef(target);
         } catch (failure) {
           save({ state: "interrupted", diagnostic: `Could not verify the Git update: ${gitDiagnostic(failure)}` });
+          return;
+        }
+        if (current === candidateCommit) {
+          save({ state: "integrated", observedCommit: current });
           return;
         }
         if (current !== previousCommit) {

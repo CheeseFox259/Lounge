@@ -7,7 +7,7 @@ import type {
 } from "./dispatch-protocol.ts";
 import { harnessName } from "./dispatch-protocol.ts";
 import { handoffInput, prepareHandoffBrief } from "./dispatch-handoff.ts";
-import type { WorkCheck, WorkEvidence } from "./orchestration-protocol.ts";
+import type { WorkCheck, WorkEvidence, WorkResult } from "./orchestration-protocol.ts";
 import type { DispatchStore } from "./dispatch-store.ts";
 import {
   createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory, verifyDispatchWorktree,
@@ -47,6 +47,7 @@ type Options = {
   authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
   resultRecorded: (taskId: string, projectId: string) => void;
   repository: (taskId: string, project?: string) => Project;
+  onResult?: (result: WorkResult) => void;
   validateHandoff: (path: string) => Promise<HandoffSummary>;
 };
 
@@ -68,7 +69,8 @@ export class DispatchService {
     this.#options = options;
   }
 
-  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal,
+    recordProposal?: (dispatch: Dispatch) => void): Promise<unknown> {
     const task = taskId(method === "dispatch.continue" ? params.taskId : params.id);
     const store = this.#options.store;
     if (method === "dispatch.propose") {
@@ -91,7 +93,7 @@ export class DispatchService {
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       signal?.throwIfAborted();
-      return { dispatch: store.propose(id, proposal) };
+      return { dispatch: store.propose(id, proposal, recordProposal) };
     }
     this.#options.repository(task);
     if (method === "dispatch.list") return { dispatches: store.list(task) };
@@ -103,7 +105,7 @@ export class DispatchService {
       const cursor = params.cursor === undefined ? undefined : text(params.cursor, "History cursor", 4096);
       return this.#history(dispatch, cursor);
     }
-    if (method === "dispatch.continue") return this.#continue(store.show(task, id).dispatch, params);
+    if (method === "dispatch.continue") return this.continueRun(store.show(task, id).dispatch, params);
     if (method !== "dispatch.decide") throw new TaskError(2, "Unknown dispatch request");
 
     const { dispatch } = store.show(task, id);
@@ -302,21 +304,35 @@ export class DispatchService {
     return { ...history, ...(continueBlocked && { continueBlocked }) };
   }
 
-  async #continue(dispatch: Dispatch, params: Record<string, unknown>) {
+  async continueRun(dispatch: Dispatch, params: Record<string, unknown>,
+    repair?: { sequence: number; verifyCheckout: () => Promise<void> }) {
     if (taskId(params.runId) !== dispatch.receipt?.runId) throw new TaskError(4, "Continue must match the approved run ID");
     const requestId = taskId(params.requestId);
     const message = params.message === undefined ? undefined : text(params.message, "New message", 65_536);
     const store = this.#options.store;
-    const prior = store.continuation(dispatch, requestId, message);
+    const readPrior = () => {
+      const prior = store.continuation(dispatch, requestId, message);
+      if (prior && message !== undefined && prior.repairOf !== repair?.sequence) {
+        throw new TaskError(4, "This continuation request ID is already bound to a different operation");
+      }
+      return prior;
+    };
+    const prior = readPrior();
     if (prior) return { accepted: false, receipt: prior };
     if (message === undefined) throw new TaskError(2, "Enter a new message to continue this run");
     if (dispatch.state === "running") throw new TaskError(4, "This run is already active");
     const history = await this.#history(dispatch);
     if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
-    const retry = store.continuation(dispatch, requestId, message);
+    const retry = readPrior();
     if (retry) return { accepted: false, receipt: retry };
     if (history.continueBlocked) throw new TaskError(4, history.continueBlocked);
-    const receipt = store.continue(dispatch, requestId, message);
+    if (repair) {
+      await repair.verifyCheckout();
+      if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      const retry = readPrior();
+      if (retry) return { accepted: false, receipt: retry };
+    }
+    const receipt = store.continue(dispatch, requestId, message, repair?.sequence);
     const updated = store.show(dispatch.taskId, dispatch.id).dispatch;
     this.#launch(updated, { instructions: message, clientMessageId: receipt.clientMessageId });
     return { accepted: true, receipt };
@@ -421,7 +437,10 @@ export class DispatchService {
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
     const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
-    if (result) this.#options.resultRecorded(result.taskId, result.projectId);
+    if (result) {
+      this.#options.resultRecorded(result.taskId, result.projectId);
+      this.#options.onResult?.(result);
+    }
   }
 
   async close(): Promise<void> {

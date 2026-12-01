@@ -212,10 +212,19 @@ export class TaskStore {
       .run(id, Date.now(), JSON.stringify(event));
   }
 
-  events(id: string, after: number): { events: TaskEvent[]; lastSeq: number } {
+  recordNotice(notice: CuckooNotice): boolean {
+    const { taskId } = notice.locator;
+    if (this.#db.prepare(`SELECT 1 FROM task_event WHERE task_id = ?
+      AND json_extract(payload, '$.type') = 'cuckoo.notice' AND json_extract(payload, '$.notice.id') = ?`)
+      .get(taskId, notice.id)) return false;
+    this.append(taskId, { type: "cuckoo.notice", notice });
+    return true;
+  }
+
+  events(id: string, after: number, limit = -1): { events: TaskEvent[]; lastSeq: number } {
     if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
-    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq")
-      .all(id, after) as EventRow[];
+    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(id, after, limit) as EventRow[];
     const events = rows.map(({ seq, at, payload }) => ({
       ...(JSON.parse(payload) as TaskEventData), seq, at, taskId: id,
     }));

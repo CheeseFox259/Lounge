@@ -23,6 +23,15 @@ from .result import LoungeError, Result
 def add_commands(commands, flags):
     task = commands.add_parser("task", parents=[flags], help="open and manage Lounge task sessions")
     actions = task.add_subparsers(dest="action", required=True, metavar="ACTION")
+    for action, description in (
+        ("codex-sessions", "List Codex sessions for the task's registered repositories"),
+        ("codex-history", "Read saved Codex history without loading an executable thread"),
+        ("codex-attach", "Check whether a native Codex session can be attached to this task"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        if action != "codex-sessions":
+            parser.add_argument("thread")
     for action, help_text in (
         ("start", "Open a task for a registered project"), ("list", "List Lounge task sessions"),
         ("show", "Read a saved conversation"), ("events", "Read events after a cursor"),
@@ -130,6 +139,7 @@ def add_commands(commands, flags):
     for action, description in (
         ("integration-configure", "Set a repository integration base and check commands"),
         ("integrate", "Queue a recorded dispatch result for integration"),
+        ("integration-repair", "Continue the original Agent to repair a saved merge conflict"),
         ("integration-list", "Read task repository integration receipts"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=description)
@@ -140,6 +150,9 @@ def add_commands(commands, flags):
             parser.add_argument("--check", action="append", required=True)
         if action == "integrate":
             parser.add_argument("--result", required=True)
+        if action == "integration-repair":
+            parser.add_argument("--sequence", required=True, type=int)
+        if action in {"integrate", "integration-repair"}:
             parser.add_argument("--request-id", required=True)
 
 
@@ -150,6 +163,7 @@ def add_commands(commands, flags):
         ("tool-save", "Save a task tool definition from a JSON file"),
         ("tool-invoke", "Invoke an exact task tool revision"),
         ("tool-receipt", "Read task tool invocation receipts"),
+        ("tool-continue", "Continue an interrupted task tool invocation"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=description)
         parser.add_argument("id")
@@ -165,6 +179,9 @@ def add_commands(commands, flags):
             parser.add_argument("--request-id")
         if action == "tool-receipt":
             parser.add_argument("--invocation-id")
+        if action == "tool-continue":
+            parser.add_argument("invocation_id")
+            parser.add_argument("--request-id", required=True)
 
 
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
@@ -328,6 +345,11 @@ def run(layout: Layout, args) -> Result | None:
         return Result(_daemon(layout, endpoint, state, stop=False, desktop=True) or {})
     _daemon(layout, endpoint, state, stop=False)
     params = {}
+    if args.action.startswith("codex-"):
+        params = {"id": args.id}
+        if args.action != "codex-sessions":
+            params["thread"] = args.thread
+        return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     if args.action == "start":
         params = {"project": args.project, **({"id": args.id} if args.id is not None else {})}
     elif args.action in {"show", "events", "send", "repositories", "add-repository", "link-scope"}:
@@ -345,11 +367,11 @@ def run(layout: Layout, args) -> Result | None:
                 "request_id": "requestId", "note": "note"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
-    if args.action in {"integration-configure", "integrate", "integration-list"}:
+    if args.action in {"integration-configure", "integrate", "integration-repair", "integration-list"}:
         methods = {"integration-configure": "integration.configure", "integrate": "integration.submit",
-                   "integration-list": "integration.list"}
+                   "integration-repair": "integration.repair", "integration-list": "integration.list"}
         keys = {"id": "id", "project": "project", "base": "base", "check": "checks",
-                "result": "result", "request_id": "requestId"}
+                "result": "result", "sequence": "sequence", "request_id": "requestId"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, methods[args.action], params))
     if args.action.startswith("tool-"):
@@ -387,6 +409,8 @@ def _tool_params(args) -> dict:
                            if key in definition})
         if args.action == "tool-invoke":
             params.update(input=json.loads(args.input), requestId=args.request_id or str(uuid4()))
+        if args.action == "tool-continue":
+            params["requestId"] = args.request_id
     except (OSError, ValueError) as error:
         raise LoungeError(2, f"Could not read task tool JSON: {error}") from error
     return params

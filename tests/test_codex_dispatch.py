@@ -29,6 +29,124 @@ def supported_codex():
                      and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
                      "Requires macOS and the locked Lounge runtime")
 class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    def test_manual_codex_history_is_observed_in_lounge_without_starting_a_turn(self):
+        native = self.configure_endpoint(self.root / "outside.txt")
+        self.release.set()
+        self.addCleanup(lambda: self.command("task", "stop"))
+        self.command("task", "start", "demo", "--id", "development")
+        turn = subprocess.run(["codex", "exec", "--sandbox", "read-only", "Manual session marker"],
+                              cwd=self.repo, env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(turn.returncode, 0, turn.stderr)
+        journal, = (native / "sessions").rglob("rollout-*.jsonl")
+        metadata = json.loads(journal.read_bytes().splitlines()[0])["payload"]
+        before = journal.read_bytes()
+
+        session, = self.command("task", "codex-sessions", "development")["sessions"]
+        self.assertEqual((session["threadId"], session["state"]), (metadata["id"], "observed"))
+        self.assertEqual(session["openCommand"], ["codex", "resume", metadata["id"]])
+        history = self.command("task", "codex-history", "development", session["threadId"])
+        self.assertIn("Manual session marker", str(history["history"]))
+        self.assertIn("Codex stream ready and finished.", str(history["history"]))
+        self.command("task", "codex-attach", "development", session["threadId"], code=4)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(self.command("task", "dispatch-list", "development")["dispatches"], [])
+
+        terminal = self.terminal("task", "connect", "development", height=32)
+        self.expect(terminal, "F10 Codex Sessions")
+        os.write(terminal[1], b"\x1b[21~")
+        self.expect(terminal, ("Codex sessions", "observed", "Manual session marker"))
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, ("Read-only history", "codex resume", "Codex stream ready and finished."))
+
+        other = self.root / "other"
+        subprocess.run(["git", "init", "-q", other], check=True)
+        register = ("project", "add", "other", "--path", str(other))
+        self.command(*register, "--apply", self.command(*register)["plan"]["digest"])
+        self.command("task", "start", "other", "--id", "unrelated")
+        self.assertEqual(self.command("task", "codex-sessions", "unrelated")["sessions"], [])
+        self.command("task", "codex-history", "unrelated", session["threadId"], code=4)
+        self.command("task", "codex-attach", "unrelated", session["threadId"], code=4)
+
+        external = self.root / journal.name
+        journal.rename(external)
+        journal.symlink_to(external)
+        unverified, = self.command("task", "codex-sessions", "development")["sessions"]
+        self.assertEqual(unverified["state"], "unverified")
+        self.assertNotIn("openCommand", unverified)
+        self.assertEqual(self.command("task", "codex-history", "development", session["threadId"])["history"], [])
+        self.assertEqual(len(self.requests), 2)
+
+    @unittest.skipUnless(supported_codex() and os.getenv("LOUNGE_TEST_DESKTOP") == "1",
+                         "Requires Codex CLI 0.172.0 and a built Lounge.app in a graphical macOS session")
+    def test_desktop_observes_manual_turns_and_deduplicates_managed_cuckoo_notices(self):
+        command, terminal = self.command, self.terminal
+        self.command = lambda *args, **options: command("--source", *args, **options)
+        self.terminal = lambda *args, **options: terminal("--source", *args, **options)
+        native = self.configure_endpoint(self.root / "outside.txt", shell=False)
+        self.release.set()
+        app = self.command("task", "desktop")
+        self.prepare_dispatch()
+        owner = next((self.root / "state").rglob("owner.lock"))
+        log = owner.parent / "daemon.log"
+        self.wait_for(lambda: f"Node pid={app['pid']}" in log.read_text())
+        self.assertIn(f"AppKit pid={app['pid']}", log.read_text())
+
+        def run_manual(*args):
+            run = subprocess.run(["codex", "exec", *args], cwd=self.repo, env=self.env,
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+        def notices(thread=None):
+            return [row for row in self.rpc("notices")["result"]["notices"]
+                    if thread is None or row["locator"]["codexThreadId"] == thread]
+
+        run_manual("--sandbox", "read-only", "Manual Cuckoo marker")
+        first, = self.wait_for(notices)
+        thread = first["locator"]["codexThreadId"]
+        run_manual("resume", thread, "Manual second turn marker")
+        second = self.wait_for(lambda: next((row for row in notices(thread) if row["id"] != first["id"]), None))
+        self.assertEqual(second["locator"], first["locator"])
+        self.assertEqual(notices(thread), [second])
+        events = self.command("task", "events", "development", "--after", "0")["events"]
+        self.assertEqual([row["notice"]["id"] for row in events if row["type"] == "cuckoo.notice"],
+                         [first["id"], second["id"]])
+
+        dispatch = self.command("task", "dispatch-propose", "development", "--scope", "codex-ready",
+                                "--harness", "codex", "--role", "minimal-coding",
+                                "--instructions", "Managed Cuckoo marker")["dispatch"]
+        receipt = self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"],
+                               "approve")["receipt"]
+        managed = self.wait_for(lambda: next((row for row in notices()
+                                              if row["locator"].get("runId") == receipt["runId"]), None))
+        managed_thread = managed["locator"]["codexThreadId"]
+        journal, = (native / "sessions").rglob(f"rollout-*{managed_thread}.jsonl")
+        claimed = self.rpc("cuckoo.observe", thread=managed_thread, at=managed["at"], reason="turnEnded",
+                           cwd=managed["projectPath"], journal=str(journal))
+        self.assertEqual(claimed["result"], {"accepted": False})
+        self.assertEqual(notices(managed_thread), [managed])
+
+        self.command("task", "start", "demo", "--id", "independent")
+        terminal = self.terminal("task", "connect", "independent", width=120, height=32)
+        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"draft from origin")
+        self.expect(terminal, "draft from origin")
+        os.write(terminal[1], b"\x1b[19~")
+        self.expect(terminal, "Cuckoo · 2 reminders")
+        os.write(terminal[1], b"\x1b[B")
+        self.expect(terminal, "Manual Cuckoo marker")
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, ("Read-only history", "Manual second turn marker", "F9 Return"))
+        os.write(terminal[1], b"\x1b[20~")
+        self.expect(terminal, ("Send to Lounge", "draft from origin"))
+        os.write(terminal[1], b"\x1b[19~")
+        self.expect(terminal, dispatch["id"])
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, ("Codex session", "Send to Codex", "F9 Return"))
+        os.write(terminal[1], b"\x02")
+        self.expect(terminal, ("Send to Lounge", "draft from origin"))
+
     def prepare_dispatch(self):
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         subprocess.run(["git", "-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",

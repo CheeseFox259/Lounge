@@ -91,6 +91,10 @@ bin/lounge --source --home /path/to/home task connect
 
 构建输出为 `desktop/.build/Lounge.app`。守护进程在同一进程中运行桌宠和 Pi。点击完成或失败提醒的 Lounge 气泡，macOS Terminal 会打开对应任务。点击 Cuckoo 或按 `Ctrl+B` 可回到此前的应用或 Char 能识别的标签页。断开 TUI 后 Cuckoo 会继续运行。通过菜单退出 Lounge，或对同一 Home 运行 `task stop`。如果该 Home 已运行无界面守护进程，先结束该守护进程再启动桌面。
 
+在任务界面按 `F10` 查看 Codex 会话，或运行 `lounge task codex-sessions TASK`。列表显示本任务派出的受管会话，以及在本任务已登记仓库中手动启动、能从本机 Codex Native State 查询到的会话。进入受管会话可打开对应运行。进入手动会话可读最近十轮历史，命令行也可用 `lounge task codex-history TASK THREAD`。Native State 无法确认会话时，界面显示原因。
+
+手动会话保持由原生 Codex 控制。仍在运行时回到原终端。已结束且可恢复时，使用详情中的 `codex resume THREAD`。Lounge 的 `codex-attach` 会核对任务范围和运行身份。固定版 Codex 允许两个客户端向同一个已加载线程发送输入，但从另一个 App Server 读取已保存历史时，无法确认原实例的控制接口。该情况下接入请求会返回原因，历史仍可查看。
+
 ## Desktop 与 Handoff
 
 为 Antigravity 审批项目设备授权和 `daily-coding` 任务范围后，运行 `lounge door desktop TASK` 查看项目根目录、获准操作和固定 Daily Coding 定义。按输出在 Antigravity Desktop 打开原生 Project，创建命名会话，并在 Desktop 核对模型和权限预设。此路径通过原生 Project 和显式角色指引选择环境。使用原生会话查看 Diff 和浏览器。Reviewer 使用独立的 CLI 只读路径。
