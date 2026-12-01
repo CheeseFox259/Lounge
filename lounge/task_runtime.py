@@ -110,6 +110,30 @@ def add_commands(commands, flags):
             parser.add_argument("--note")
 
 
+    for action, description in (
+        ("tool-interface", "Read the generated tool host interface and usage skill"),
+        ("tool-list", "List the latest task tool revisions"),
+        ("tool-show", "Read a task tool revision and its source"),
+        ("tool-save", "Save a task tool definition from a JSON file"),
+        ("tool-invoke", "Invoke an exact task tool revision"),
+        ("tool-receipt", "Read task tool invocation receipts"),
+    ):
+        parser = actions.add_parser(action, parents=[flags], help=description)
+        parser.add_argument("id")
+        if action in {"tool-show", "tool-invoke"}:
+            parser.add_argument("tool_id")
+            parser.add_argument("--revision", type=int, required=action == "tool-invoke")
+        if action == "tool-save":
+            parser.add_argument("definition", type=Path)
+            parser.add_argument("--tool-id")
+            parser.add_argument("--base-revision", type=int)
+        if action == "tool-invoke":
+            parser.add_argument("--input", required=True, help="JSON input value")
+            parser.add_argument("--request-id")
+        if action == "tool-receipt":
+            parser.add_argument("--invocation-id")
+
+
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
         connection.settimeout(15)
@@ -159,7 +183,8 @@ def _paths(layout: Layout) -> tuple[Path, Path]:
 def _node(layout: Layout) -> tuple[str, Path]:
     runtime = layout.product / "runtime"
     node = shutil.which("node")
-    if node is None or not (runtime / "node_modules" / "@earendil-works" / "pi-ai").is_dir():
+    if node is None or not all((runtime / "node_modules" / "@earendil-works" / package).is_dir()
+                               for package in ("pi-ai", "pi-codemode")):
         raise LoungeError(3, "Lounge tasks require Node 22.19+ and the locked runtime dependencies. "
                              "From a source checkout, run npm ci --prefix runtime.")
     return node, runtime
@@ -283,6 +308,8 @@ def run(layout: Layout, args) -> Result | None:
                 "request_id": "requestId", "note": "note"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
+    if args.action.startswith("tool-"):
+        return Result(_call(endpoint, args.action.replace("-", ".", 1), _tool_params(args)))
     if args.action == "dispatch-continue":
         params = dict(taskId=args.id, dispatchId=args.dispatch, runId=args.run_id, requestId=args.request_id)
         if args.message is not None:
@@ -295,3 +322,27 @@ def run(layout: Layout, args) -> Result | None:
             params["retryOf"] = retry_of
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
     return Result(_call(endpoint, args.action, params))
+
+
+
+def _tool_params(args) -> dict:
+    keys = {"tool_id": "toolId", "revision": "revision", "base_revision": "baseRevision",
+            "invocation_id": "invocationId"}
+    params = {"id": args.id, **{name: getattr(args, key) for key, name in keys.items()
+                                  if getattr(args, key, None) is not None}}
+    try:
+        if args.action == "tool-save":
+            with args.definition.open(encoding="utf-8") as definition_file:
+                content = definition_file.read(65_537)
+            if len(content) > 65_536:
+                raise LoungeError(2, "Tool definition file exceeds 65536 characters")
+            definition = json.loads(content)
+            if not isinstance(definition, dict):
+                raise LoungeError(2, "Tool definition must be a JSON object")
+            params.update({key: definition[key] for key in ("name", "description", "source", "inputSchema", "outputSchema")
+                           if key in definition})
+        if args.action == "tool-invoke":
+            params.update(input=json.loads(args.input), requestId=args.request_id or str(uuid4()))
+    except (OSError, ValueError) as error:
+        raise LoungeError(2, f"Could not read task tool JSON: {error}") from error
+    return params

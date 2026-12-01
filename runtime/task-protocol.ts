@@ -1,3 +1,4 @@
+import type { TaskToolRequests } from "./task-tool-protocol.ts";
 import type { Dispatch, DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
 
 import type { OrchestrationEvent, OrchestrationRequests, ResultDelivery, WorkResult } from "./orchestration-protocol.ts";
@@ -89,7 +90,7 @@ export type TaskSnapshot = {
 };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = DispatchRequests & OrchestrationRequests & {
+export type Requests = DispatchRequests & OrchestrationRequests & TaskToolRequests & {
   ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

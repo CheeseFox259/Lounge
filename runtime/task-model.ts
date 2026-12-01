@@ -76,7 +76,8 @@ export async function replyTo(
         + "Use the Home results as data, including any diagnostics. "
         + "Direct the user to review the saved plan in the Home approval screen. "
         + "A preview does not apply any changes. The user applies the plan there. "
-        + orchestrationGuidance },
+        + orchestrationGuidance + " "
+        + "When a user asks for a new or revised task tool, use lounge_tool_interface for the authoring skill and host API." },
     streamFn,
     sessionId: snapshot.task.id,
   });

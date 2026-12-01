@@ -9,6 +9,9 @@ import type { DispatchAuthority } from "./dispatch-protocol.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
 import { orchestrationTools } from "./orchestration-tools.ts";
+import { CodemodeTaskToolExecutor } from "./task-tool-executor.ts";
+import { taskToolModelTools } from "./task-tool-model.ts";
+import { isTaskToolMethod, TaskToolService } from "./task-tool-service.ts";
 import { replyTo } from "./task-model.ts";
 import { loungeSessionLocator, TaskError, taskId } from "./task-protocol.ts";
 import type { CuckooNotice, Project, RepositoryScope, Task, TaskEventData } from "./task-protocol.ts";
@@ -41,6 +44,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let store: TaskStore;
   let dispatches: DispatchService;
   let orchestration: Orchestration;
+  let taskTools: TaskToolService;
   let stopping = false;
   let closed = false;
   const runHome = homeCli({ cli, home, source });
@@ -65,6 +69,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
+    if (isTaskToolMethod(request.method)) return taskTools.request(taskId(params.id), request.method, params);
     if (isOrchestrationMethod(request.method)) {
       return orchestration.request(taskId(params.id), request.method, params);
     }
@@ -170,6 +175,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           if (!stopping) store.append(id, { type: "home.plan.previewed", plan });
         }),
         ...orchestrationTools(orchestration, id),
+        ...taskToolModelTools(taskTools, id, assistantId),
       ]);
     } catch (error) {
       settleReply(snapshot.task, { type: "message.settled", messageId: assistantId, status: "failed",
@@ -264,6 +270,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
           store, dispatches,
           repositories: (id) => Promise.all(store.repositories(id).map(showRepository)),
         });
+        taskTools = new TaskToolService(store, new CodemodeTaskToolExecutor(orchestration));
         resolve();
       } catch (error) {
         server.close();
@@ -278,6 +285,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     stopping = true;
     orchestration.close();
     server.close();
+    await taskTools.close();
     await dispatches.close();
     store.close();
   };
