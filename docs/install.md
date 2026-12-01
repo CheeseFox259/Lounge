@@ -30,10 +30,11 @@ tar -xf node-v22.19.0.tar.xz
 (cd node-v22.19.0 && ./configure --shared --without-npm --without-corepack &&
   make -j8 LDFLAGS=-Wl,-headerpad_max_install_names)
 python3 tools/build-product.py --ref COMMIT --version VERSION --output BUNDLE \
-  --archive agent-lounge.tar.gz --macos --char /path/to/char --node-source ./node-v22.19.0
+  --archive agent-lounge.tar.gz --macos --char /path/to/char \
+  --node-source ./node-v22.19.0 --node-archive ./node-v22.19.0.tar.xz
 ```
 
-构建产物匹配执行构建的架构。构建器默认使用 ad hoc 签名。持有合适的证书时，可用 `--signing-identity IDENTITY` 签名。Product Manifest 记录架构、签名类型、运行时来源与文件摘要。归档校验值仍由分发者经可信渠道提供。
+构建器复核 Node 归档摘要，并逐文件比对解包源码。请在这份源码目录中构建共享运行时。构建产物匹配执行构建的架构。构建器默认使用 ad hoc 签名。持有合适的证书时，可用 `--signing-identity IDENTITY` 签名。Product Manifest 记录架构、签名类型、运行时来源与文件摘要。发行物归档校验值由分发者经可信渠道提供。
 
 ## 选择 Harness
 

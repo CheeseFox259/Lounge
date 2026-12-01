@@ -1,6 +1,7 @@
 """Build the closed macOS runtime included in a Product."""
 from __future__ import annotations
 
+from hashlib import file_digest
 from io import BytesIO
 import os
 from pathlib import Path
@@ -96,9 +97,32 @@ def production_packages(staging: Path, source: File, lock: File) -> tuple[dict[s
     return files, licenses
 
 
-def macos_runtime(staging: Path, root: Path, ref: str | None, char: Path, node_source: Path,
+def verify_node_source(archive: Path, source: Path) -> str:
+    with archive.open("rb") as stream:
+        checksum = file_digest(stream, "sha256").hexdigest()
+        if checksum != NODE_SOURCE_SHA256:
+            raise LoungeError(4, f"Node {NODE_VERSION} source archive checksum differs from its pin")
+        stream.seek(0)
+        prefix = f"node-v{NODE_VERSION}/"
+        with tarfile.open(fileobj=stream, mode="r|xz") as tree:
+            for entry in tree:
+                if entry.isdir():
+                    continue
+                if not entry.isfile() or not entry.name.startswith(prefix):
+                    raise LoungeError(4, f"Unexpected entry in the pinned Node archive: {entry.name}")
+                path = source / entry.name.removeprefix(prefix)
+                if path.is_symlink() or not path.is_file() or path.stat().st_size != entry.size:
+                    raise LoungeError(4, f"Node source differs from the pinned archive: {entry.name}")
+                with path.open("rb") as actual, tree.extractfile(entry) as expected:
+                    if file_digest(actual, "sha256").digest() != file_digest(expected, "sha256").digest():
+                        raise LoungeError(4, f"Node source differs from the pinned archive: {entry.name}")
+    return checksum
+
+
+def macos_runtime(staging: Path, root: Path, ref: str | None, char: Path, node_source: Path, node_archive: Path,
                   signing_identity: str, source: File, lock: File, pin: File
                   ) -> tuple[dict[str, File], dict[str, str], dict]:
+    node_source_checksum = verify_node_source(node_archive, node_source)
     node_output = node_source / "out/Release"
     libraries = list(node_output.glob("libnode.*.dylib"))
     if len(libraries) != 1 or not (node_output / "node").is_file():
@@ -155,7 +179,7 @@ def macos_runtime(staging: Path, root: Path, ref: str | None, char: Path, node_s
                 licenses[name] = "MIT"
     description = {
         "architecture": architecture, "nodeVersion": NODE_VERSION, "nodeLibrary": shared.relative_to(staging).as_posix(),
-        "nodeSourceSha256": NODE_SOURCE_SHA256,
+        "nodeSourceSha256": node_source_checksum,
         "charRevision": char_revision, "npmLockSha256": digest(lock.content), "signing": signing,
     }
     return files, licenses, description

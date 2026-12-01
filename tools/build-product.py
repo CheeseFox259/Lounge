@@ -146,6 +146,7 @@ def main() -> int:
     parser.add_argument("--macos", action="store_true", help="include the signed macOS App and pinned task runtime")
     parser.add_argument("--char", type=Path, help="local checkout containing the pinned Char commit")
     parser.add_argument("--node-source", type=Path, help="pinned Node source configured and built with --shared")
+    parser.add_argument("--node-archive", type=Path, help="official Node source archive used for the shared build")
     parser.add_argument("--signing-identity", default="-", help="codesign identity for the app and native runtime")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--ref", help="build from files in this Git revision")
@@ -159,11 +160,12 @@ def main() -> int:
         runtime = None
         runtime_licenses = {}
         if args.macos:
-            if sys.platform != "darwin" or args.char is None or args.node_source is None:
-                raise LoungeError(2, "--macos requires macOS, --char and --node-source")
+            if sys.platform != "darwin" or args.char is None or args.node_source is None or args.node_archive is None:
+                raise LoungeError(2, "--macos requires macOS, --char, --node-source and --node-archive")
             with TemporaryDirectory(prefix="lounge-build-") as temp:
                 runtime_files, runtime_licenses, runtime = macos_runtime(
-                    Path(temp).resolve(), ROOT, ref, args.char.resolve(), args.node_source.resolve(), args.signing_identity,
+                    Path(temp).resolve(), ROOT, ref, args.char.resolve(), args.node_source.resolve(),
+                    args.node_archive.resolve(), args.signing_identity,
                     files["runtime/package.json"], files["runtime/package-lock.json"],
                     files["runtime/assets/cuckoo/char-revision.txt"],
                 )
