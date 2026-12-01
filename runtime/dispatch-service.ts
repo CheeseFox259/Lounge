@@ -2,8 +2,9 @@ import type { CodexRunBinding } from "./codex/types.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type {
-  Dispatch, DispatchAuthority, DispatchContinuation, DispatchHistory, DispatchProposal, PiRunBinding,
+  Dispatch, DispatchAuthority, DispatchContinuation, DispatchHandoff, DispatchHistory, DispatchProposal, HandoffSummary, HandoffView, PiRunBinding,
 } from "./dispatch-protocol.ts";
+import { handoffInput, prepareHandoffBrief } from "./dispatch-handoff.ts";
 import type { WorkCheck, WorkEvidence, WorkResult } from "./orchestration-protocol.ts";
 import type { DispatchStore } from "./dispatch-store.ts";
 import {
@@ -41,8 +42,10 @@ type Options = {
   store: DispatchStore;
   adapters: ReadonlyMap<string, DispatchAdapter>;
   authority: (scope: string, role: string, project: string, harness: string, taskId: string) => Promise<DispatchAuthority>;
+  resultRecorded: (taskId: string, projectId: string) => void;
   repository: (taskId: string, project?: string) => Project;
   onResult?: (result: WorkResult) => void;
+  validateHandoff: (path: string) => Promise<HandoffSummary>;
 };
 
 function text(value: unknown, label: string, max: number): string {
@@ -57,12 +60,13 @@ export class DispatchService {
   readonly #decisions = new Map<string, Promise<{ dispatch: Dispatch; receipt: NonNullable<Dispatch["receipt"]> }>>();
   readonly #stop = new AbortController();
   readonly #runs = new Set<Promise<void>>();
+  readonly #active = new Map<string, AbortController>();
 
   constructor(options: Options) {
     this.#options = options;
   }
 
-  async request(method: string, params: Record<string, unknown>): Promise<unknown> {
+  async request(method: string, params: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
     const task = taskId(method === "dispatch.continue" ? params.taskId : params.id);
     const store = this.#options.store;
     if (method === "dispatch.propose") {
@@ -84,11 +88,13 @@ export class DispatchService {
         tools: adapter.tools(authority.operations), ...(retryOf && { retryOf }) };
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      signal?.throwIfAborted();
       return { dispatch: store.propose(id, proposal) };
     }
     this.#options.repository(task);
     if (method === "dispatch.list") return { dispatches: store.list(task) };
     const id = taskId(method === "dispatch.continue" ? params.dispatchId : params.dispatch);
+    if (method.startsWith("dispatch.handoff-")) return this.#handoff(method, store.show(task, id).dispatch, params);
     if (method === "dispatch.show") return store.show(task, id);
     if (method === "dispatch.history") {
       const { dispatch } = store.show(task, id);
@@ -118,6 +124,104 @@ export class DispatchService {
     } finally {
       this.#decisions.delete(id);
     }
+  }
+
+  #handoffView(handoff: DispatchHandoff): HandoffView {
+    const store = this.#options.store;
+    const dispatch = handoff.dispatchId ? store.show(handoff.taskId, handoff.dispatchId).dispatch : undefined;
+    const { dispatch: writer } = store.show(handoff.taskId, handoff.writerId);
+    if (["waiting", "blocked"].includes(handoff.state) && writer.state !== "running" && writer.stopEvidence !== "confirmed") {
+      return { handoff: { ...handoff, state: "blocked", diagnostic: writer.stopEvidence === "tool-processes-unconfirmed"
+        ? "Old Shell processes could not be confirmed stopped" : "The old turn and its tools could not be confirmed stopped",
+        recovery: `Inspect the original worktree and history for dispatch ${writer.id}. Cancel to release the handoff request.` } };
+    }
+    if (handoff.state === "transferred" && ["failed", "interrupted", "unknown"].includes(writer.state)) {
+      const canRetryTarget = writer.stopEvidence === "confirmed";
+      return { handoff: { ...handoff, canRetryTarget, diagnostic: writer.diagnostic ?? `Codex run ${writer.state}`,
+        recovery: canRetryTarget ? "Retry the Codex dispatch with a new approval, or inspect its history"
+          : `Inspect target history and worktree for dispatch ${writer.id}. Its process stop is unconfirmed.` }, dispatch };
+    }
+    if (handoff.state === "waiting" && writer.state !== "running") {
+      return { handoff: { ...handoff, diagnostic: "Pi stopped. Preview the brief and review the Codex dispatch." } };
+    }
+    return { handoff, ...(dispatch && { dispatch }) };
+  }
+
+  async #handoff(method: string, source: Dispatch, params: Record<string, unknown>): Promise<HandoffView> {
+    const { store } = this.#options;
+    const existing = store.handoff(source.taskId, source.id);
+    if (method === "dispatch.handoff-show") return existing ? this.#handoffView(existing) : {};
+    if (method === "dispatch.handoff-request") {
+      if (source.harness !== "pi" || source.receipt?.decision !== "approve" || (source.writeRevokedAt && !existing)) {
+        throw new TaskError(4, "Choose an approved Pi source run for Codex takeover");
+      }
+      const scope = text(params.scope, "Approved Codex scope", 128);
+      const role = text(params.role, "Codex role", 200);
+      const handoff = store.startHandoff({ id: randomUUID(), taskId: source.taskId, projectId: source.target.project.id,
+        sourceId: source.id, writerId: source.id, target: { harness: "codex", scope, role }, state: "waiting" });
+      return this.#handoffView(handoff);
+    }
+    if (!existing) throw new TaskError(4, "Request a handoff first");
+    if (method === "dispatch.handoff-cancel") {
+      if (existing.state === "transferred" || existing.writerId !== source.id) {
+        throw new TaskError(4, "Write authority already transferred to Codex");
+      }
+      return this.#handoffView(store.updateHandoff(existing, { state: "cancelled", dispatchId: undefined,
+        diagnostic: undefined, recovery: undefined }));
+    }
+    const { dispatch: writer } = store.show(source.taskId, existing.writerId);
+    if (method === "dispatch.handoff-stop") {
+      if (existing.state !== "waiting" || writer.state !== "running") return this.#handoffView(existing);
+      const active = this.#active.get(writer.id);
+      if (!active) throw new TaskError(4, "The daemon cannot verify control of this turn");
+      if (existing.stopRequested) return this.#handoffView(existing);
+      const updated = store.updateHandoff(existing, { stopRequested: true });
+      active.abort(new Error("The user confirmed stopping this turn for handoff"));
+      return this.#handoffView(updated);
+    }
+    if (method === "dispatch.handoff-retry") {
+      if (existing.state !== "transferred" || !["failed", "interrupted", "unknown"].includes(writer.state)
+          || writer.stopEvidence !== "confirmed") throw new TaskError(4, "The target cannot be restarted safely");
+      return this.#previewHandoff(store.updateHandoff(existing, { state: "waiting", dispatchId: undefined }), source, writer);
+    }
+    if (method !== "dispatch.handoff-preview") throw new TaskError(2, "Unknown handoff request");
+    if (existing.state === "waiting" || existing.state === "blocked") return this.#previewHandoff(existing, source, writer);
+    return this.#handoffView(existing);
+  }
+
+  async #previewHandoff(handoff: DispatchHandoff, source: Dispatch, writer: Dispatch): Promise<HandoffView> {
+    const { store, authority, state, validateHandoff } = this.#options;
+    if (writer.state === "running" || writer.stopEvidence !== "confirmed") return this.#handoffView(handoff);
+    const signal = this.#stop.signal;
+    let brief = handoff.brief;
+    let proposal: DispatchProposal;
+    let recovery = "Check the original worktree and Pi history, then preview again";
+    try {
+      await this.#checkWorktree(writer);
+      if (!brief) {
+        const run = source.receipt!.runId!;
+        const result = store.results(source.taskId, run).find(({ id }) => id === (source.continuation?.clientMessageId ?? run));
+        if (!result) throw new Error("No settlement was saved for the Pi boundary");
+        brief = await prepareHandoffBrief(source, result, await this.#nativeHistory(source), state, validateHandoff);
+      }
+      recovery = "Check the approved Codex scope and role, then preview again";
+      const { scope, role, harness } = handoff.target;
+      const adapter = this.#adapter(harness);
+      await adapter.validate();
+      const recipient = await authority(scope, role, source.target.project.id, harness, source.taskId);
+      if (!recipient.operations.includes("write")) throw new Error("Codex requires an approved write scope for takeover");
+      proposal = { taskId: source.taskId, harness, role, instructions: handoffInput(brief),
+        target: { ...writer.target, project: recipient.project }, authority: recipient, tools: adapter.tools(recipient.operations),
+        handoffId: handoff.id, writeEpoch: (writer.writeEpoch ?? 1) + 1 };
+    } catch (error) {
+      if (signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+      const diagnostic = gitDiagnostic(error);
+      if (handoff.state === "blocked" && handoff.diagnostic === diagnostic && handoff.recovery === recovery) return this.#handoffView(handoff);
+      return this.#handoffView(store.updateHandoff(handoff, { state: "blocked", brief, diagnostic, recovery }));
+    }
+    if (signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
+    return this.#handoffView(store.updateHandoff(handoff, { state: "review", brief, diagnostic: undefined,
+      recovery: undefined }, proposal));
   }
 
   #adapter(harness: string): DispatchAdapter {
@@ -155,6 +259,8 @@ export class DispatchService {
 
   async #continuationBlock(dispatch: Dispatch, history: DispatchHistory): Promise<string | undefined> {
     if (dispatch.receipt?.decision !== "approve") return "This dispatch has no approved run";
+    const ownership = this.#options.store.continuationOwnership(dispatch);
+    if (ownership) return ownership;
     if (dispatch.state === "running") return "This run is already active";
     if (history.continueBlocked) return history.continueBlocked;
     if (history.diagnostic) return `Read-only history. ${history.diagnostic}`;
@@ -213,7 +319,11 @@ export class DispatchService {
     const { store } = this.#options;
     if (decision === "approve") {
       try {
-        await this.#check(dispatch);
+        if (dispatch.handoffId) {
+          const writer = store.assertHandoffApproval(dispatch);
+          await this.#checkWorktree(writer);
+          await this.#checkAuthority(dispatch);
+        } else await this.#check(dispatch);
       } catch (error) {
         if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
         const diagnostic = `Dispatch changed since review. Propose it again. ${gitDiagnostic(error)}`;
@@ -232,12 +342,18 @@ export class DispatchService {
   }
 
   #launch(dispatch: Dispatch, continuation?: DispatchContinuation): void {
-    const run = this.#run(dispatch, continuation);
+    const active = new AbortController();
+    this.#active.set(dispatch.id, active);
+    const run = this.#run(dispatch, active.signal, continuation);
     this.#runs.add(run);
-    void run.finally(() => this.#runs.delete(run));
+    void run.finally(() => {
+      this.#runs.delete(run);
+      if (this.#active.get(dispatch.id) === active) this.#active.delete(dispatch.id);
+    });
   }
 
-  async #run(dispatch: Dispatch, continuation?: DispatchContinuation): Promise<void> {
+  async #run(dispatch: Dispatch, cancel: AbortSignal, continuation?: DispatchContinuation): Promise<void> {
+    const signal = AbortSignal.any([this.#stop.signal, cancel]);
     const directory = this.#directory(dispatch);
     const parent = join(this.#options.state, "dispatch");
     const store = this.#options.store;
@@ -246,11 +362,12 @@ export class DispatchService {
     let diagnostic: string | undefined;
     let failure: DispatchRunError["state"] | undefined;
     let checkoutReady = false;
+    let adapterStarted = false;
     try {
       await privateRunDirectory(parent, true);
       await privateRunDirectory(directory, Boolean(continuation));
       if (this.#stop.signal.aborted) return;
-      if (continuation) {
+      if (continuation || dispatch.handoffId) {
         await this.#checkWorktree(dispatch);
         checkoutReady = true;
         await this.#checkAuthority(dispatch);
@@ -261,7 +378,9 @@ export class DispatchService {
         store.observe(dispatch, { worktreeIdentity: await verifyDispatchWorktree(dispatch.target) });
       }
       if (this.#stop.signal.aborted) return;
+      signal.throwIfAborted();
       const adapter = this.#adapter(dispatch.harness);
+      adapterStarted = true;
       await adapter.run(dispatch, directory, (event) => {
         if (event.type === "session") store.observe(dispatch, { sessionPath: event.binding.path, pi: event.binding });
         else if (event.type === "output") store.output(dispatch, event.text, event.replace);
@@ -271,10 +390,15 @@ export class DispatchService {
         else if (event.type === "check" && evidence.checks.length < 64) {
           evidence.checks.push({ ...event.check, command: event.check.command.slice(0, 2_000) });
         }
-      }, this.#stop.signal, continuation);
+      }, signal, continuation);
     } catch (error) {
       diagnostic = gitDiagnostic(error);
       failure = error instanceof DispatchRunError ? error.state : "failed";
+    }
+    if (!adapterStarted) store.observe(dispatch, { stopEvidence: "confirmed" });
+    if (cancel.aborted) {
+      failure = "interrupted";
+      diagnostic = gitDiagnostic(cancel.reason);
     }
     if (this.#stop.signal.aborted) return;
     if (checkoutReady) {
@@ -289,7 +413,10 @@ export class DispatchService {
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
     const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
-    if (result) this.#options.onResult?.(result);
+    if (result) {
+      this.#options.resultRecorded(result.taskId, result.projectId);
+      this.#options.onResult?.(result);
+    }
   }
 
   async close(): Promise<void> {

@@ -19,6 +19,8 @@ async function command(root: string, args: string[]): Promise<string> {
   return stdout.trimEnd();
 }
 
+export { command as gitCommand };
+
 export async function readGitHead(root: string): Promise<string | undefined> {
   try {
     if (await command(root, ["rev-parse", "--show-toplevel"]) !== root) return;

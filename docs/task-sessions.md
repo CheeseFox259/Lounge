@@ -84,6 +84,14 @@ lounge task dispatch-decide plan-1 DISPATCH_ID DIGEST approve --json
 
 派遣列表按 c 可提出 Codex 派遣。Codex 会话使用设备的 Native State，并在运行详情显示独立的原生线程与回合。 [Codex 派遣](codex-dispatch.md)
 
+## 将 Pi 的工作树交给 Codex
+
+打开已批准的 Pi 派遣详情，按 w 填写目标 Codex 的可写范围和角色。Lounge 等待当前 Pi 回合结算，并暂停新的继续请求。可按 s 后按 Enter 确认提前停止当前回合，也可在写入权转移前按 x 取消接手。
+
+停笔后按 p 查看简报、原工作树、目标角色和工具。按 F8 单独批准 Codex 派遣后，Codex 在同一工作树继续，Pi 的未提交改动和历史保留。启动失败时，从原 Pi 派遣的 w 页面查看恢复位置。如果目标进程已确认退出，可按 t 生成新的派遣审批。若无法确认旧 Shell 子进程已经退出，界面显示阻塞和原工作树位置。
+
+简报沿用既有 Handoff 的字段校验，并将任务、已知结果、检查和下一步作为目标背景。 [Paseo 交接技能的固定版本](https://github.com/getpaseo/paseo/blob/8be985cb27b6a787e2945df1476c0ed2a22b9a02/skills/paseo-handoff/SKILL.md)
+
 ## 异步委派与工作回报
 
 在任务对话中说明要委派的目标。Lounge 可查看当前任务的仓库与已关联范围，选用匹配的角色。需要独立审阅时，可用已批准的 Reviewer 范围并要求提供文件、行号和影响。提出派遣后，在 F6 的详情按 F8 批准对应摘要。父任务可继续处理其他事项。
