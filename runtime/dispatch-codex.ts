@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { CODEX_VERSION, type CodexRunBinding } from "./codex/types.ts";
+import { readCodexHistory, verifyCodexHistoryThread } from "./codex/history.ts";
 import { codexThreadParams, initializeCodex, verifyCodexThread } from "./codex/thread.ts";
 import { CodexRpcError, CodexTransport, record } from "./codex/transport.ts";
 import { runCodexTurn } from "./codex/turn.ts";
@@ -19,8 +20,10 @@ const args = [
   "-c", "shell_environment_policy.set.PATH=\"/usr/bin:/bin\"",
   ...["apps", "plugins", "remote_plugin", "hooks", "multi_agent_v2", "request_permissions_tool",
     "remote_control", "shell_snapshot", "skill_mcp_dependency_install", "daybreak_program_propagation",
-    "api_key_cyber_access_programs"].flatMap((name) => ["--disable", name]),
+    "api_key_cyber_access_programs", "goals"].flatMap((name) => ["--disable", name]),
 ];
+
+const nativeHome = () => resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"));
 
 export type CodexConnectionHook = (connection: {
   transport: CodexTransport;
@@ -48,12 +51,33 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
       return operations.includes("write") ? ["read", "apply_patch", "shell"] : ["read", "shell"];
     },
 
-    async run(dispatch, _directory, observe, signal) {
+    async history(dispatch, _directory, signal, cursor) {
+      const binding = dispatch.codex;
+      if (!binding) return { entries: [], diagnostic: "Codex has no saved thread identity" };
+      signal.throwIfAborted();
+      const codexHome = nativeHome();
+      const child = spawn("codex", args, { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome },
+        stdio: ["pipe", "pipe", "pipe"] });
+      const transport = new CodexTransport(child);
+      const abort = () => transport.abort();
+      signal.addEventListener("abort", abort, { once: true });
+      try {
+        if (await initializeCodex(transport, codexHome) !== binding.codexHome) {
+          throw new Error("The current Codex Native State differs from the original thread");
+        }
+        return await readCodexHistory(transport, binding, cursor);
+      } finally {
+        signal.removeEventListener("abort", abort);
+        await transport.dispose();
+      }
+    },
+
+    async run(dispatch, _directory, observe, signal, continuation) {
       signal.throwIfAborted();
       const cwd = dispatch.target.worktree;
       const write = dispatch.authority.operations.includes("write");
       const runId = dispatch.receipt!.runId!;
-      const codexHome = resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"));
+      const codexHome = nativeHome();
       const profile = `lounge_${runId.replaceAll("-", "_")}`;
       const connectionId = randomUUID();
       let instructions = dispatch.authority.roleInstructions;
@@ -66,7 +90,16 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
       signal.throwIfAborted();
       const child = spawn("codex", args, { cwd, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ["pipe", "pipe", "pipe"] });
       const transport = new CodexTransport(child);
-      const abort = () => transport.abort();
+      let binding: CodexRunBinding | undefined;
+      let started = false;
+      let toolProcessesUnconfirmed: boolean | undefined;
+      let stopTimeout: NodeJS.Timeout | undefined;
+      const abort = () => {
+        if (!binding?.turnId || binding.turnStatus !== "inProgress") return transport.abort();
+        void transport.request("turn/interrupt", { threadId: binding.threadId, turnId: binding.turnId })
+          .catch(() => transport.abort());
+        stopTimeout = setTimeout(() => transport.abort(), 1600);
+      };
       signal.addEventListener("abort", abort, { once: true });
       try {
         const observedHome = await initializeCodex(transport, codexHome);
@@ -79,33 +112,59 @@ export function createCodexDispatch(onConnect?: CodexConnectionHook): DispatchAd
         if (Object.keys(record(shellEnvironment?.set) ?? {}).some((key) => key !== "PATH")) {
           throw new Error("Managed Codex dispatch requires a shell environment without extra configured variables");
         }
-        const params = codexThreadParams(cwd, profile, write, instructions);
-        const response = await transport.request("thread/start", params).catch((error: unknown) => {
+        const start = codexThreadParams(cwd, profile, write, instructions);
+        const { ephemeral: _ephemeral, ...configuration } = start;
+        const saved = dispatch.codex;
+        if (continuation) {
+          if (!saved || saved.codexHome !== observedHome || saved.permissionProfile !== profile) {
+            throw new Error("Codex Native State or original permission profile changed");
+          }
+          const history = await readCodexHistory(transport, saved);
+          if (history.continueBlocked) throw new Error(history.continueBlocked);
+        }
+        const response = await (continuation && saved
+          ? transport.request("thread/resume", { ...configuration, threadId: saved.threadId, excludeTurns: true,
+            model: saved.model, modelProvider: saved.modelProvider })
+          : transport.request("thread/start", { ...start, historyMode: "paginated" })).catch((error: unknown) => {
           if (error instanceof CodexRpcError) throw error;
           throw new DispatchRunError("unknown", error instanceof Error ? error.message : "Could not verify the Codex thread");
         });
-        let binding = verifyCodexThread(response, {
+        binding = verifyCodexThread(response, {
           cwd, profile, write, connectionId, pid: child.pid!, codexHome: observedHome,
         });
+        if (continuation && saved) {
+          await verifyCodexHistoryThread(response, saved);
+          if (binding.model !== saved.model || binding.modelProvider !== saved.modelProvider) {
+            throw new Error("Codex resumed with a different model configuration");
+          }
+        }
         observe({ type: "codex", binding });
         onConnect?.({ transport, binding, taskId: dispatch.taskId, projectId: dispatch.target.project.id,
           dispatchId: dispatch.id, runId });
 
-        const turn = await runCodexTurn(transport, binding.threadId, runId, dispatch.instructions, (event) => {
+        signal.throwIfAborted();
+        started = true;
+        const turn = await runCodexTurn(transport, binding.threadId, continuation?.clientMessageId ?? runId,
+          continuation?.instructions ?? dispatch.instructions, (event) => {
           if (event.type === "output") observe(event);
           else {
-            binding = { ...binding, turnId: event.turnId, turnStatus: event.status };
+            binding = { ...binding!, turnId: event.turnId, turnStatus: event.status };
             observe({ type: "codex", binding });
           }
         });
+        toolProcessesUnconfirmed = turn.toolProcessesUnconfirmed;
         if (turn.state !== "completed") {
           throw new DispatchRunError(turn.state, turn.diagnostic ?? `Codex turn ${turn.state}`);
         }
       } finally {
         signal.removeEventListener("abort", abort);
+        clearTimeout(stopTimeout);
         await transport.dispose().catch(() => {
           throw new DispatchRunError("unknown", "Could not verify that Codex App Server exited");
         });
+        if (!started || toolProcessesUnconfirmed !== undefined) {
+          observe({ type: "stopped", evidence: toolProcessesUnconfirmed ? "tool-processes-unconfirmed" : "confirmed" });
+        }
       }
     },
   };

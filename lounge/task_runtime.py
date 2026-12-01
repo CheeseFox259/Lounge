@@ -57,6 +57,8 @@ def add_commands(commands, flags):
         ("dispatch-propose", "Propose a managed dispatch"),
         ("dispatch-list", "List dispatch requests and runs"),
         ("dispatch-show", "Read a dispatch request and its output"),
+        ("dispatch-history", "Read a page of native history"),
+        ("dispatch-continue", "Continue the approved native run with new input"),
         ("dispatch-decide", "Record the human decision on an exact dispatch"),
         ("dispatch-authority", "Read existing Home authority for a managed dispatch"),
     ):
@@ -76,8 +78,14 @@ def add_commands(commands, flags):
             parser.add_argument("--project")
             parser.add_argument("--harness", default="pi")
             parser.add_argument("--retry-of")
-        if action in {"dispatch-show", "dispatch-decide"}:
+        if action in {"dispatch-show", "dispatch-decide", "dispatch-history", "dispatch-continue"}:
             parser.add_argument("dispatch")
+        if action == "dispatch-history":
+            parser.add_argument("--cursor")
+        if action == "dispatch-continue":
+            parser.add_argument("run_id")
+            parser.add_argument("--message")
+            parser.add_argument("--request-id", required=True)
         if action == "dispatch-decide":
             parser.add_argument("digest")
             parser.add_argument("decision", choices=("approve", "deny"))
@@ -275,8 +283,13 @@ def run(layout: Layout, args) -> Result | None:
                 "request_id": "requestId", "note": "note"}
         params = {name: getattr(args, key) for key, name in keys.items() if getattr(args, key, None) is not None}
         return Result(_call(endpoint, args.action.replace("-", ".", 1), params))
+    if args.action == "dispatch-continue":
+        params = dict(taskId=args.id, dispatchId=args.dispatch, runId=args.run_id, requestId=args.request_id)
+        if args.message is not None:
+            params["message"] = args.message
+        return Result(_call(endpoint, "dispatch.continue", params))
     if args.action.startswith("dispatch-"):
-        keys = ("id", "scope", "role", "instructions", "ref", "project", "harness", "dispatch", "digest", "decision")
+        keys = ("id", "scope", "role", "instructions", "ref", "project", "harness", "dispatch", "digest", "decision", "cursor")
         params = {key: getattr(args, key) for key in keys if getattr(args, key, None) is not None}
         if (retry_of := getattr(args, "retry_of", None)) is not None:
             params["retryOf"] = retry_of

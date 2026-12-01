@@ -40,6 +40,29 @@ export type DispatchReceipt = {
   at: number;
   runId?: string;
 };
+export type DispatchContinuation = { instructions: string; clientMessageId: string };
+export type DispatchContinuationReceipt = {
+  runId: string;
+  requestId: string;
+  clientMessageId: string;
+  at: number;
+};
+export type PiRunBinding = {
+  sessionId: string;
+  path: string;
+  model: string;
+  provider: string;
+  api: string;
+  endpoint: string;
+};
+export type DispatchHistoryEntry = { id: string; status?: string; text: string };
+export type DispatchHistory = {
+  entries: DispatchHistoryEntry[];
+  nextCursor?: string;
+  diagnostic?: string;
+  continueBlocked?: string;
+};
+export type DispatchWorktreeIdentity = { gitDirectory: string; device: number; inode: number };
 export type Dispatch = DispatchProposal & {
   id: string;
   digest: string;
@@ -47,8 +70,12 @@ export type Dispatch = DispatchProposal & {
   createdAt: number;
   receipt?: DispatchReceipt;
   sessionPath?: string;
+  pi?: PiRunBinding;
   codex?: CodexRunBinding;
   diagnostic?: string;
+  stopEvidence?: "confirmed" | "tool-processes-unconfirmed";
+  worktreeIdentity?: DispatchWorktreeIdentity;
+  continuation?: DispatchContinuationReceipt;
 };
 
 export type DispatchEvent =
@@ -61,6 +88,9 @@ export type DispatchRequests = {
     instructions: string; ref?: string; harness?: string; retryOf?: string }; result: { dispatch: Dispatch } };
   "dispatch.list": { params: { id: string }; result: { dispatches: Dispatch[] } };
   "dispatch.show": { params: { id: string; dispatch: string }; result: { dispatch: Dispatch; output: string } };
+  "dispatch.history": { params: { id: string; dispatch: string; cursor?: string }; result: DispatchHistory };
+  "dispatch.continue": { params: { taskId: string; dispatchId: string; runId: string; requestId: string; message?: string };
+    result: { accepted: boolean; receipt: DispatchContinuationReceipt } };
   "dispatch.decide": { params: { id: string; dispatch: string; digest: string; decision: "approve" | "deny" };
     result: { dispatch: Dispatch; receipt: DispatchReceipt } };
 };

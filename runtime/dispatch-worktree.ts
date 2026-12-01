@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { TaskError, type Project } from "./task-protocol.ts";
 import type { WorkEvidence } from "./orchestration-protocol.ts";
-import type { DispatchTarget } from "./dispatch-protocol.ts";
+import type { DispatchTarget, DispatchWorktreeIdentity } from "./dispatch-protocol.ts";
 
 const exec = promisify(execFile);
 const git = "/usr/bin/git";
@@ -58,6 +58,31 @@ async function filterOverrides(root: string): Promise<string[]> {
   return [...drivers].flatMap((name) => ["-c", `filter.${name}.process=`, "-c", `filter.${name}.smudge=`,
     "-c", `filter.${name}.clean=`,
     "-c", `filter.${name}.required=false`]);
+}
+
+export async function verifyDispatchWorktree(target: DispatchTarget): Promise<DispatchWorktreeIdentity> {
+  const { worktree, project } = target;
+  const root = project.gitRoot!;
+  try {
+    const [path, checkout, common, sourceCommon, metadata, registered, gitDirectory, info] = await Promise.all([
+      realpath(worktree),
+      command(worktree, ["rev-parse", "--show-toplevel"]),
+      command(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      command(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      lstat(join(worktree, ".git")),
+      command(root, ["worktree", "list", "--porcelain", "-z"]),
+      command(worktree, ["rev-parse", "--absolute-git-dir"]),
+      lstat(worktree),
+    ]);
+    if (path !== worktree || checkout !== worktree || resolve(common) !== resolve(sourceCommon)
+        || (project.worktree?.commonGitDirectory && resolve(common) !== project.worktree.commonGitDirectory)
+        || !registered.split("\0").includes(`worktree ${worktree}`) || !metadata.isFile() || metadata.nlink !== 1) {
+      throw new Error("Git returned a different registered checkout");
+    }
+    return { gitDirectory, device: info.dev, inode: info.ino };
+  } catch (error) {
+    throw new TaskError(4, `The original dispatch worktree moved or is unavailable. ${gitDiagnostic(error)}`);
+  }
 }
 
 export async function createDispatchWorktree(target: DispatchTarget): Promise<void> {

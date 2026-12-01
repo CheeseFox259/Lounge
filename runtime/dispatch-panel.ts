@@ -1,6 +1,7 @@
+import { randomUUID } from "node:crypto";
 import { Input, matchesKey } from "@earendil-works/pi-tui";
 import { call } from "./task-rpc.ts";
-import type { Dispatch } from "./dispatch-protocol.ts";
+import type { Dispatch, DispatchHistory } from "./dispatch-protocol.ts";
 import type { Task } from "./task-protocol.ts";
 
 const fields = [
@@ -20,6 +21,9 @@ export class DispatchPanel {
   readonly #input = new Input({ prompt: "› " });
   #dispatches: Dispatch[] = [];
   #detail?: Dispatch;
+  #history?: DispatchHistory;
+  #continuing = false;
+  #continueAttempt?: { message: string; requestId: string };
   #output = "";
   #selection = 0;
   #field = -1;
@@ -34,7 +38,10 @@ export class DispatchPanel {
     this.#onlyProject = onlyProject;
     this.#render = render;
     this.#input.focused = true;
-    this.#input.onSubmit = (value) => void this.#nextField(value);
+    this.#input.onSubmit = (value) => {
+      if (this.#continuing) void this.#sendContinuation(value);
+      else void this.#nextField(value);
+    };
   }
 
   async refresh(): Promise<void> {
@@ -73,7 +80,35 @@ export class DispatchPanel {
     const { dispatch, output } = await call(this.#socket, "dispatch.show", { id: this.#task.id, dispatch: selected.id });
     this.#detail = dispatch;
     this.#output = output;
+    this.#history = undefined;
     this.#render("top");
+  }
+
+  async #readHistory(older = false): Promise<void> {
+    const dispatch = this.#detail!;
+    const cursor = older ? this.#history?.nextCursor : undefined;
+    if (older && !cursor) return;
+    const page = await call(this.#socket, "dispatch.history", { id: this.#task.id, dispatch: dispatch.id, cursor });
+    this.#history = { ...page, continueBlocked: older ? this.#history?.continueBlocked : page.continueBlocked };
+    this.#render("top");
+  }
+
+  async #sendContinuation(message: string): Promise<void> {
+    const detail = this.#detail;
+    const runId = detail?.receipt?.runId;
+    if (!detail || !runId || !message.trim() || this.#busy) return;
+    await this.#operate(async () => {
+      const attempt = this.#continueAttempt?.message === message
+        ? this.#continueAttempt : { message, requestId: randomUUID() };
+      this.#continueAttempt = attempt;
+      await call(this.#socket, "dispatch.continue", { taskId: this.#task.id, dispatchId: detail.id, runId, ...attempt });
+      this.#continuing = false;
+      this.#continueAttempt = undefined;
+      this.#history = undefined;
+      this.#input.setValue("");
+      await this.refresh();
+      this.#render("top");
+    });
   }
 
   async #nextField(value: string): Promise<void> {
@@ -105,19 +140,35 @@ export class DispatchPanel {
   handleInput(data: string): boolean {
     if (matchesKey(data, "escape")) {
       if (this.#busy) return true;
-      if (this.#field >= 0) this.#field = -1;
+      if (this.#continuing) {
+        this.#continuing = false;
+        this.#continueAttempt = undefined;
+      } else if (this.#field >= 0) this.#field = -1;
+      else if (this.#history) this.#history = undefined;
       else if (this.#detail) this.#detail = undefined;
       else return false;
       this.#render("top");
       void this.#operate(() => this.refresh());
       return true;
     }
-    if (this.#field >= 0) {
+    if (this.editing) {
       this.#input.handleInput(data);
     } else if (this.#detail) {
       const choice = matchesKey(data, "f8") ? "approve" : matchesKey(data, "f9") ? "deny" : undefined;
       const detail = this.#detail;
-      if (choice && detail.state === "pending") {
+      if (data === "h" && detail.receipt?.runId) {
+        void this.#operate(() => this.#readHistory());
+      } else if (data === "o" && this.#history?.nextCursor) {
+        void this.#operate(() => this.#readHistory(true));
+      } else if (data === "r" && detail.receipt?.runId && detail.state !== "running") {
+        void this.#operate(async () => {
+          await this.#readHistory();
+          if (this.#history?.continueBlocked) return;
+          this.#continuing = true;
+          this.#input.setValue("");
+          this.#render("top");
+        });
+      } else if (choice && detail.state === "pending") {
         void this.#operate(async () => {
           try {
             await call(this.#socket, "dispatch.decide", {
@@ -145,11 +196,11 @@ export class DispatchPanel {
   }
 
   get editing(): boolean {
-    return this.#field >= 0;
+    return this.#field >= 0 || this.#continuing;
   }
 
   editor(width: number): string[] {
-    return this.#field >= 0 ? this.#input.render(width) : [];
+    return this.editing ? this.#input.render(width) : [];
   }
 
   invalidate(): void {
@@ -173,6 +224,19 @@ export class DispatchPanel {
 
     const { target, authority, receipt, codex } = detail;
     const name = detail.harness === "codex" ? "Codex" : "Pi";
+    if (this.#continuing) return `Continue ${name} run\nRun  ${receipt?.runId}\nWorktree  ${target.worktree}\n\nNew message to ${name}`;
+    if (this.#history) {
+      const { entries, diagnostic, continueBlocked } = this.#history;
+      return [
+        `${name} history · ${detail.state}`, `Task  ${detail.taskId}`, `Dispatch  ${detail.id}`, `Run  ${receipt?.runId}`,
+        `Repository  ${target.project.id}`, `Worktree  ${target.worktree}`, `Role  ${detail.role}`,
+        ...(codex ? [`Codex thread  ${codex.threadId}`, `Codex session  ${codex.sessionId}`] : []),
+        ...(detail.pi ? [`Pi session  ${detail.pi.sessionId}`] : []),
+        ...(detail.diagnostic ? [detail.diagnostic] : []), ...(diagnostic ? [diagnostic] : []),
+        ...(continueBlocked ? [continueBlocked] : []), "",
+        ...entries.flatMap(({ status, text }) => [status ?? "", text, ""]),
+      ].join("\n");
+    }
     return [
       `${name} dispatch · ${detail.state}`, `Task  ${detail.taskId}`, `Repository  ${target.project.id} · ${target.project.path}`,
       ...(detail.retryOf ? [`Replaces dispatch  ${detail.retryOf}`] : []),
@@ -182,6 +246,7 @@ export class DispatchPanel {
       `Operations  ${authority.operations.join(", ")} · Tools  ${detail.tools.join(", ")}`,
       "Instructions", detail.instructions, `Digest  ${detail.digest}`, ...(receipt ? [`Receipt  ${receipt.id}`] : []),
       ...(receipt?.runId ? [`Run  ${receipt.runId}`] : []), ...(detail.diagnostic ? [detail.diagnostic] : []),
+      ...(detail.pi ? [`Pi session  ${detail.pi.sessionId}`, `Model  ${detail.pi.provider}/${detail.pi.model}`] : []),
       ...(codex ? [
         `Codex thread  ${codex.threadId}`, `Codex session  ${codex.sessionId}`,
         ...(codex.turnId ? [`Codex turn  ${codex.turnId} · ${codex.turnStatus}`] : []),
@@ -195,9 +260,18 @@ export class DispatchPanel {
   help(): string {
     if (this.#notice) return this.#notice;
     if (this.#busy) return "Contacting the Lounge daemon…";
+    if (this.#continuing) return "Enter Continue with new input · Esc Cancel";
     if (this.#field >= 0) return "Enter Continue · Esc Cancel";
     if (this.#detail?.state === "pending") return "F8 Approve · F9 Deny · PgUp/PgDn Review · Esc Dispatches";
-    if (this.#detail) return "PgUp/PgDn Scroll · End Latest output · Esc Dispatches";
+    if (this.#history) return [
+      "h Latest history", this.#history.nextCursor ? "o Older" : "", this.#history.continueBlocked ? "" : "r Continue",
+      "PgUp/PgDn Scroll", "Esc Dispatch",
+    ].filter(Boolean).join(" · ");
+    if (this.#detail) return [
+      this.#detail.receipt?.runId ? "h History" : "",
+      this.#detail.receipt?.runId && this.#detail.state !== "running" ? "r Continue" : "",
+      "PgUp/PgDn Scroll", "End Latest output", "Esc Dispatches",
+    ].filter(Boolean).join(" · ");
     return "n New Pi dispatch · c New Codex dispatch · ↑/↓ Choose · Enter Review · Esc Return";
   }
 }
