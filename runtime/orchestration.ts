@@ -34,7 +34,7 @@ export class Orchestration {
       case "run.status":
         return { repositories: await repositories(id), dispatches: store.dispatches.list(id) };
       case "dispatch.request":
-        return dispatches.request("dispatch.propose", { ...params, id });
+        return dispatches.request("dispatch.propose", { ...params, id }, signal);
       case "event.wait":
         return this.#wait(id, params, signal);
       case "result.read": {

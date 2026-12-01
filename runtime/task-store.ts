@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import type { NativeRequestEvent } from "./codex/native-request-types.ts";
+import { TaskToolStore } from "./task-tool-store.ts";
 import { DispatchStore } from "./dispatch-store.ts";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
@@ -30,6 +31,7 @@ function prepareDatabase(path: string): void {
 export class TaskStore {
   readonly #db: DatabaseSync;
   readonly dispatches: DispatchStore;
+  readonly tools: TaskToolStore;
 
   constructor(path: string) {
     prepareDatabase(path);
@@ -77,6 +79,7 @@ export class TaskStore {
       }
       this.#db.exec("DELETE FROM task_turn");
     });
+    this.tools = new TaskToolStore(this.#db, (run) => this.#transaction(run));
     this.dispatches = new DispatchStore(this.#db, (run) => this.#transaction(run), (id, event) => this.append(id, event));
   }
 
