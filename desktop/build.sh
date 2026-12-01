@@ -8,7 +8,7 @@ fi
 
 desktop="$(cd "$(dirname "$0")" && pwd)"
 char="$1"
-revision=42554fd55b5e8858dc21fdcf784de052699e83c3
+revision="$(cat "$desktop/../runtime/assets/cuckoo/char-revision.txt")"
 node_prefix="${LOUNGE_NODE_PREFIX:-$(brew --prefix node)}"
 shopt -s nullglob
 node_libraries=("$node_prefix"/lib/libnode.*.dylib)

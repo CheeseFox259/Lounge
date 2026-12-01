@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import shutil
 import shlex
 import signal
@@ -406,6 +407,70 @@ class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
         self.command("task", "desktop", code=3)
         self.assertEqual(owner.read_text(), pid)
         self.assertEqual(self.command("task", "list")["tasks"], [task])
+
+    @unittest.skipUnless(shutil.which("tmux"), "tmux is required for the terminal Cuckoo test")
+    def test_cuckoo_animates_in_tmux_and_restores_a_task_after_wide_or_narrow_visits(self):
+        self.model_endpoint()
+        self.release.set()
+        self.addCleanup(lambda: self.command("task", "stop"))
+        for identity in ("origin", "destination"):
+            self.command("task", "start", "demo", "--id", identity)
+
+        def tmux(*args, check=True):
+            return subprocess.run(["tmux", "-f", "/dev/null", "-S", self.root / "tmux.sock", *args],
+                                  env=self.env, cwd=self.root, capture_output=True, text=True, timeout=5,
+                                  check=check).stdout
+
+        self.addCleanup(lambda: tmux("kill-server", check=False))
+        tmux("new-session", "-d", "-x", "80", "-y", "24", "-s", "cuckoo",
+             "exec " + shlex.join(map(str, [CLI, "--home", self.home, "task", "connect", "origin"])))
+
+        def capture(*options):
+            return tmux("capture-pane", "-p", "-t", "cuckoo", *options)
+
+        def expect_screen(*strings):
+            def present():
+                screen = capture()
+                return all(text in screen for text in strings)
+
+            try:
+                self.wait_for(present)
+            except AssertionError:
+                self.fail(f"Expected {strings!r} in tmux pane:\n{capture()}")
+
+        expect_screen("Task origin")
+        tmux("send-keys", "-t", "cuckoo", "-l", "saved draft")
+        self.command("task", "send", "destination", "--message", "wide destination")
+        tmux("send-keys", "-t", "cuckoo", "F8")
+        expect_screen("demo · destination", "Cuckoo · 1 reminder")
+
+        def sprite():
+            return "\n".join(line for line in capture("-e").splitlines() if "▀" in line or "▄" in line)
+
+        first_frame = self.wait_for(sprite)
+        self.assertIn("\x1b[", first_frame)
+        self.wait_for(lambda: (frame := sprite()) and frame != first_frame)
+        tmux("send-keys", "-t", "cuckoo", "Enter")
+        expect_screen("Task destination", "wide destination")
+        tmux("send-keys", "-t", "cuckoo", "F9")
+        expect_screen("Task origin", "saved draft")
+
+        tmux("resize-window", "-t", "cuckoo", "-x", "24", "-y", "12")
+        self.command("task", "send", "destination", "--message", "narrow destination")
+        tmux("send-keys", "-t", "cuckoo", "F8")
+        expect_screen("demo · destination", "Cuckoo · 1 reminder")
+        self.assertFalse(sprite())
+        tmux("send-keys", "-t", "cuckoo", "Enter")
+        expect_screen("Task destination", "first-portion")
+        tmux("send-keys", "-t", "cuckoo", "C-b")
+        expect_screen("Task origin", "draft")
+        tmux("send-keys", "-t", "cuckoo", "Enter")
+
+        def draft_was_sent():
+            messages = self.command("task", "show", "origin")["messages"]
+            return messages and messages[0]["text"] == "saved draft"
+
+        self.wait_for(draft_was_sent)
 
     def test_active_reply_becomes_interrupted_without_replaying_the_model(self):
         self.model_endpoint()

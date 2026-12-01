@@ -55,12 +55,16 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
     "runtime/dispatch-sandbox.ts", "runtime/dispatch-service.ts", "runtime/dispatch-store.ts",
     "runtime/dispatch-worktree.ts",
+    "runtime/terminal-cuckoo.ts", "runtime/assets/cuckoo/char-revision.txt",
+    "runtime/assets/cuckoo/cream-square-idle.rgba.gz", "runtime/assets/cuckoo/Char-LICENSE.txt",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {
     **dict.fromkeys(PACKAGED_SKILL_FILES, "MIT"),
     "harnesses/antigravity/LICENSE": "MIT",
     "harnesses/antigravity/plugin.json": "MIT",
+    "runtime/assets/cuckoo/cream-square-idle.rgba.gz": "MIT",
+    "runtime/assets/cuckoo/Char-LICENSE.txt": "MIT",
 }
 
 

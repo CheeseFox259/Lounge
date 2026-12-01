@@ -6,8 +6,9 @@ import {
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
 import { DispatchPanel } from "./dispatch-panel.ts";
-import { updateMessages, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
+import { loungeSessionLocator, updateMessages, type SessionLocator, type HomePlan, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
+import { TerminalCuckoo } from "./terminal-cuckoo.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
 type Page = "catalog" | "conversation" | "project" | "repository-picker" | "dispatch";
@@ -22,6 +23,21 @@ function revealSelection(view: ScrollView, index: number): void {
   }
 }
 
+type SendAttempt = { taskId: string; text: string; requestId: string };
+type ViewPosition = {
+  page: Page;
+  taskId?: string;
+  selection: number;
+  groupSelection: number;
+  activeRepository?: string;
+  navigating: boolean;
+  repositoryScrollTop: number;
+  input: Input;
+  attempt?: SendAttempt;
+  scrollTop: number;
+  following: boolean;
+};
+
 function display(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "�");
 }
@@ -30,13 +46,14 @@ class TaskTerminal implements Component {
   readonly #socket: string;
   readonly #homeCommand: readonly string[];
   readonly #tui: TuiAltScreen;
-  readonly #input = new Input({ prompt: "Send to Lounge › " });
+  #input = this.#createInput();
   readonly #heading: Component = { invalidate() {}, render: (width) => this.#renderHeading(width) };
   readonly #body = new Text("");
   readonly #footer = new Text("");
+  readonly #cuckoo = new TerminalCuckoo();
   readonly #scroll = new ScrollView({
     invalidate: () => this.#body.invalidate(),
-    render: (width) => this.#renderBody(width),
+    render: (width) => this.#cuckooView ? this.#cuckoo.render(width, process.stdout.rows || 24) : this.#renderBody(width),
   }, { primary: true, follow: "end" });
   readonly #repositoryNavigation = new ScrollView({
     invalidate() {},
@@ -63,6 +80,12 @@ class TaskTerminal implements Component {
   #dispatch?: DispatchPanel;
   #dispatchOrigin: "conversation" | "project" = "conversation";
   #timer?: ReturnType<typeof setInterval>;
+  #cuckooAnimation?: ReturnType<typeof setInterval>;
+  #noticesTimer?: ReturnType<typeof setInterval>;
+  #pollingNotices = false;
+  #cuckooView?: ViewPosition;
+  #returnPosition?: ViewPosition;
+  #cuckooError = "";
   #polling = false;
   #submitting = false;
   #opening = false;
@@ -70,37 +93,42 @@ class TaskTerminal implements Component {
   #connectionError = "";
   #closed = false;
   #homeOpen = false;
-  #attempt?: { taskId: string; text: string; requestId: string };
+  #attempt?: SendAttempt;
 
   constructor(socketPath: string, homeCommand: readonly string[]) {
     this.#socket = socketPath;
     this.#homeCommand = homeCommand;
     this.#tui = new TuiAltScreen(new ProcessTerminal(), true);
-    const input = this.#input;
     const editor: Component = {
-      invalidate: () => { input.invalidate(); this.#scopeInput.invalidate(); this.#dispatch?.invalidate(); },
+      invalidate: () => { this.#input.invalidate(); this.#scopeInput.invalidate(); this.#dispatch?.invalidate(); },
       render: (width) => {
+        if (this.#cuckooView) return [];
         if (this.#navigating && width < WIDE_TERMINAL) return [];
         if (this.#editingScope) return this.#scopeInput.render(width);
         if (this.#page === "dispatch") return this.#dispatch?.editor(width) ?? [];
-        return this.#page === "conversation" ? input.render(width) : [];
+        return this.#page === "conversation" ? this.#input.render(width) : [];
       },
     };
     const body = new HStack([
       { component: this.#repositoryNavigation, basis: 20, grow: 1,
-        visible: ({ width }) => (this.#hasGroups() && (width >= WIDE_TERMINAL || this.#navigating))
-          || (this.#page === "dispatch" && width >= WIDE_TERMINAL) },
+        visible: ({ width }) => !this.#cuckooView && ((this.#hasGroups() && (width >= WIDE_TERMINAL || this.#navigating))
+          || (this.#page === "dispatch" && width >= WIDE_TERMINAL)) },
       { component: this.#scroll, basis: 29, grow: 4,
-        visible: ({ width }) => width >= WIDE_TERMINAL || !this.#navigating },
+        visible: ({ width }) => Boolean(this.#cuckooView) || width >= WIDE_TERMINAL || !this.#navigating },
     ], { gap: 2 });
     this.#tui.setLayoutRoot(new VStack([
       this.#heading, { component: body, basis: 1, grow: 1 }, this.#footer, editor,
     ]));
-    input.onSubmit = (text) => void this.#send(text.trim());
     this.#scopeInput.onSubmit = (value) => void this.#linkScope(value.trim());
-    this.#tui.setFocus(this);
-    input.focused = true;
     this.#scopeInput.focused = true;
+    this.#tui.setFocus(this);
+  }
+
+  #createInput(): Input {
+    const input = new Input({ prompt: "Send to Lounge › " });
+    input.onSubmit = (text) => void this.#send(text.trim());
+    input.focused = true;
+    return input;
   }
 
   async run(id: string, project: string): Promise<void> {
@@ -111,11 +139,12 @@ class TaskTerminal implements Component {
     this.#render();
     this.#tui.start();
     this.#timer = setInterval(() => void this.#poll(), 130);
+    this.#noticesTimer = setInterval(() => void this.#refreshNotices(), 600);
+    void this.#refreshNotices();
     const acknowledgment = process.env.LOUNGE_CUCKOO_VISIT;
     if (acknowledgment && this.#task) {
       try {
-        writeFileSync(acknowledgment, JSON.stringify({ taskId: this.#task.id, repositoryId: this.#task.project.id,
-          sessionId: this.#task.id }), { flag: "wx", mode: 0o600 });
+        writeFileSync(acknowledgment, JSON.stringify(loungeSessionLocator(this.#task)), { flag: "wx", mode: 0o600 });
       } catch (error) {
         this.#notice = `Unable to confirm Cuckoo visit: ${error instanceof Error ? error.message : "unknown error"}`;
         this.#render();
@@ -126,6 +155,8 @@ class TaskTerminal implements Component {
   #exit(): void {
     this.#closed = true;
     clearInterval(this.#timer);
+    clearInterval(this.#cuckooAnimation);
+    clearInterval(this.#noticesTimer);
     this.#tui.stop({ preserveScreen: true });
     process.exit(0);
   }
@@ -146,8 +177,13 @@ class TaskTerminal implements Component {
     await this.#open(task.id);
   }
 
-  async #open(id: string): Promise<void> {
+  async #open(id: string, expected?: SessionLocator): Promise<void> {
     const { task, messages, lastSeq, homePlans = [] } = await call(this.#socket, "show", { id });
+    const destination = loungeSessionLocator(task);
+    if (expected && (destination.taskId !== expected.taskId || destination.repositoryId !== expected.repositoryId ||
+                     destination.sessionId !== expected.sessionId)) {
+      throw new Error("The Cuckoo reminder no longer matches this task session");
+    }
     this.#task = task;
     this.#dispatch = undefined;
     this.#messages.clear();
@@ -159,7 +195,7 @@ class TaskTerminal implements Component {
     this.#editingScope = false;
     this.#groupSelection = 0;
     this.#activeRepository = undefined;
-    this.#input.setValue("");
+    this.#input = this.#createInput();
     this.#attempt = undefined;
     this.#scroll.scrollToEnd();
     await this.#readRepositories(task);
@@ -221,6 +257,96 @@ class TaskTerminal implements Component {
       await this.#readRepositories();
       this.#editingScope = false;
     });
+  }
+
+  async #refreshNotices(): Promise<void> {
+    if (this.#pollingNotices || this.#closed || this.#homeOpen) return;
+    this.#pollingNotices = true;
+    try {
+      const { notices } = await call(this.#socket, "notices");
+      if (this.#closed || this.#homeOpen) return;
+      const updated = this.#cuckoo.update(notices);
+      if (updated || this.#cuckooError) {
+        this.#cuckooError = "";
+        this.#render();
+      }
+    } catch {
+      if (!this.#closed && !this.#homeOpen && !this.#cuckooError) {
+        this.#cuckooError = "Reminders unavailable";
+        this.#render();
+      }
+    } finally {
+      this.#pollingNotices = false;
+    }
+  }
+
+  #canOpenCuckoo(): boolean {
+    return !this.#editingScope && (this.#page === "catalog" || this.#hasGroups());
+  }
+
+  #toggleCuckoo(): void {
+    if (this.#opening || this.#submitting) return;
+    const previous = this.#cuckooView;
+    if (previous) {
+      this.#closeCuckoo();
+      this.#restoreScroll(previous);
+    } else {
+      this.#cuckooView = { page: this.#page, taskId: this.#task?.id, selection: this.#selection, input: this.#input,
+        groupSelection: this.#groupSelection, activeRepository: this.#activeRepository, navigating: this.#navigating,
+        repositoryScrollTop: this.#repositoryNavigation.scrollTop, attempt: this.#attempt,
+        scrollTop: this.#scroll.scrollTop, following: this.#scroll.isFollowingEnd };
+      this.#scroll.scrollTo(0, { disableFollow: true });
+      this.#notice = "";
+      this.#cuckooAnimation = setInterval(() => {
+        if (this.#cuckoo.animates(process.stdout.columns, process.stdout.rows)) this.#tui.requestRender();
+      }, 42);
+      this.#render();
+      void this.#refreshNotices();
+    }
+  }
+
+  #closeCuckoo(): void {
+    this.#cuckooView = undefined;
+    clearInterval(this.#cuckooAnimation);
+  }
+
+  #visitCuckoo(): void {
+    const origin = this.#cuckooView;
+    const notice = this.#cuckoo.selected;
+    if (!origin || !notice) return;
+    void this.#navigate(async () => {
+      await this.#open(notice.locator.taskId, notice.locator);
+      this.#returnPosition ??= origin;
+      this.#closeCuckoo();
+      this.#cuckoo.visit(notice.id);
+    });
+  }
+
+  #returnFromCuckoo(): void {
+    const origin = this.#returnPosition;
+    if (!origin) return;
+    void this.#navigate(async () => {
+      if (origin.taskId && origin.page !== "catalog") await this.#open(origin.taskId);
+      this.#page = origin.page;
+      this.#selection = origin.selection;
+      this.#groupSelection = origin.groupSelection;
+      this.#activeRepository = origin.activeRepository;
+      this.#navigating = origin.navigating;
+      this.#input = origin.input;
+      this.#attempt = origin.attempt;
+      this.#returnPosition = undefined;
+      this.#closeCuckoo();
+      this.#restoreScroll(origin);
+    });
+  }
+
+  #restoreScroll(position: ViewPosition): void {
+    this.#render();
+    // The new viewport must be measured before restoring a position on a longer page.
+    this.#tui.renderNow();
+    this.#repositoryNavigation.scrollTo(position.repositoryScrollTop, { disableFollow: true });
+    if (position.following) this.#scroll.scrollToEnd();
+    else this.#scroll.scrollTo(position.scrollTop, { disableFollow: true });
   }
 
   async #poll(): Promise<void> {
@@ -368,7 +494,21 @@ class TaskTerminal implements Component {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && data === "q")) return this.#exit();
+    if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && !this.#cuckooView && data === "q")) return this.#exit();
+    if (this.#cuckooView || this.#canOpenCuckoo()) {
+      if (matchesKey(data, "f8")) return this.#toggleCuckoo();
+      if (this.#returnPosition && (matchesKey(data, "f9") || matchesKey(data, "ctrl+b"))) {
+        return this.#returnFromCuckoo();
+      }
+    }
+    if (this.#cuckooView) {
+      if (matchesKey(data, "escape")) return this.#toggleCuckoo();
+      if (matchesKey(data, "enter")) return this.#visitCuckoo();
+      if (matchesKey(data, "up")) this.#cuckoo.move(-1);
+      if (matchesKey(data, "down")) this.#cuckoo.move(1);
+      this.#render();
+      return;
+    }
     if (this.#page === "dispatch" && this.#dispatch) {
       if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
@@ -433,6 +573,10 @@ class TaskTerminal implements Component {
   }
 
   #renderHeading(width: number): readonly string[] {
+    if (this.#cuckooView) {
+      const count = this.#cuckoo.count;
+      return [truncateToWidth(`Cuckoo · ${count} ${count === 1 ? "reminder" : "reminders"}`, width)];
+    }
     if (!this.#task || this.#page === "catalog") {
       return [truncateToWidth("Agent Lounge · Tasks and registered projects", width)];
     }
@@ -448,7 +592,10 @@ class TaskTerminal implements Component {
   #render(): void {
     let body: string;
     let help: string;
-    if (this.#page === "catalog") {
+    if (this.#cuckooView) {
+      body = "";
+      help = this.#cuckooError || (this.#cuckoo.count ? "Enter Open · ↑/↓ · Esc" : "Esc Close");
+    } else if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
     } else if (this.#page === "dispatch" && this.#dispatch) {
@@ -487,10 +634,12 @@ class TaskTerminal implements Component {
       const review = plan ? " · F5 Review Plan" : "";
       help = `Tab Repositories${review} · F6 Dispatches · F4 Add · F2 Details · F3 Home · Esc Tasks`;
     }
-    if (this.#navigating) help = "↑/↓ Choose · Enter Open · Tab Return";
-    const width = process.stdout.columns || 80;
+    if (this.#navigating && !this.#cuckooView) help = "↑/↓ Choose · Enter Open · Tab Return";
+    const width = Math.max(1, (process.stdout.columns || 80) - 2);
     this.#body.setText(display(body));
-    this.#footer.setText(truncateToWidth(display(this.#connectionError || this.#notice || help), width));
+    if (this.#returnPosition && (this.#cuckooView || this.#canOpenCuckoo())) help = `F9 Return · ${help}`;
+    else if (!this.#cuckooView && this.#canOpenCuckoo()) help = `F8 Cuckoo${this.#cuckoo.count ? ` (${this.#cuckoo.count})` : ""} · ${help}`;
+    this.#footer.setText(truncateToWidth(display(this.#notice || (this.#cuckooView ? "" : this.#connectionError) || help), width));
     this.#tui.requestRender();
   }
 

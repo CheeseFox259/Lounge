@@ -17,6 +17,10 @@ export type Task = {
 };
 
 export type SessionLocator = { taskId: string; repositoryId: string; sessionId: string };
+
+export function loungeSessionLocator(task: Task): SessionLocator {
+  return { taskId: task.id, repositoryId: task.project.id, sessionId: task.id };
+}
 export type CuckooNotice = {
   id: string;
   at: number;
@@ -81,6 +85,7 @@ export type Requests = DispatchRequests & {
   projects: { params: undefined; result: { projects: Project[] } };
   start: { params: { project: string; id?: string }; result: { task: Task } };
   list: { params: undefined; result: { tasks: Task[] } };
+  notices: { params: undefined; result: { notices: CuckooNotice[] } };
   repositories: { params: { id: string }; result: TaskRepositoriesView };
   "add-repository": { params: { id: string; project: string }; result: { repository: RepositoryView } };
   "link-scope": { params: { id: string; project: string; scope: string }; result: { scope: RepositoryScope } };

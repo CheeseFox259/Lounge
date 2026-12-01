@@ -45,6 +45,8 @@ export class TaskStore {
         at INTEGER NOT NULL, payload TEXT NOT NULL
       ) STRICT;
       CREATE INDEX IF NOT EXISTS task_events ON task_event(task_id, seq);
+      CREATE INDEX IF NOT EXISTS cuckoo_events ON task_event(task_id, seq DESC)
+        WHERE json_extract(payload, '$.type') = 'cuckoo.notice';
       CREATE TABLE IF NOT EXISTS task_request (
         task_id TEXT NOT NULL REFERENCES task(id), id TEXT NOT NULL,
         message TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(task_id, id)
@@ -167,6 +169,18 @@ export class TaskStore {
         .run(scope.id, id, projectId, JSON.stringify(scope));
       this.append(id, { type: "repository.scope-linked", projectId, scopeId: scope.id });
     });
+  }
+
+  notices(): CuckooNotice[] {
+    const rows = this.#db.prepare(`
+      WITH notices AS (
+        SELECT seq, payload, row_number() OVER (
+          PARTITION BY task_id, json_extract(payload, '$.notice.locator.sessionId') ORDER BY seq DESC
+        ) AS recent FROM task_event WHERE json_extract(payload, '$.type') = 'cuckoo.notice'
+      )
+      SELECT payload FROM notices WHERE recent = 1 ORDER BY seq DESC LIMIT 100
+    `).all() as { payload: string }[];
+    return rows.map(({ payload }) => (JSON.parse(payload) as Extract<TaskEventData, { type: "cuckoo.notice" }>).notice);
   }
 
   append(id: string, event: TaskEventData): void {

@@ -82,6 +82,9 @@ class ProductInstallationTest(unittest.TestCase):
                          "docs/support-matrix.md", "docs/changelog.md"} <= listed)
         self.assertTrue({"capabilities/docx/README.md", "capabilities/docx/capability.json",
                          "capabilities/docx/document.py"} <= listed)
+        self.assertTrue({"runtime/terminal-cuckoo.ts", "runtime/assets/cuckoo/char-revision.txt"} <= listed)
+        self.assertEqual(entries["runtime/assets/cuckoo/cream-square-idle.rgba.gz"]["license"], "MIT")
+        self.assertEqual(entries["runtime/assets/cuckoo/Char-LICENSE.txt"]["license"], "MIT")
         skill_root = extracted / "skills/upstream/matt"
         pin = json.loads((skill_root.parent / "matt.lock.json").read_bytes())
         self.assertEqual(folder_hash(skill_root / "implement"), pin["skills"]["implement"]["sha256"])
