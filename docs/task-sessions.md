@@ -9,7 +9,13 @@ npm ci --prefix runtime
 
 打开终端界面后，用方向键选择已登记的项目或已保存的任务，按 Enter 打开。也可用 `tui --conversation --project PROJECT` 为指定项目新建任务，或用 `tui --conversation TASK_ID` 返回已有任务。
 
-Enter 将输入发送给 Lounge。F2 查看项目位置、Git 根和登记的指导入口。F3 打开 Home 管理界面，可浏览项目、Preset 和审批。退出该界面后返回对话。Esc 返回任务列表，Ctrl+C 断开终端。已接收的消息继续由守护进程处理。
+Enter 将输入发送给 Lounge。F2 查看项目位置、Git 根和登记的指导入口。F3 打开 Home 管理界面，可浏览项目、Bookshelf、Preset 和审批。退出该界面后返回对话。Esc 返回任务列表，Ctrl+C 断开终端。已接收的消息继续由守护进程处理。
+
+## 审阅 Home 变更
+
+在任务里可以用自然语言查项目登记、Bookshelf 共享知识和 Preset，也可以准备这些内容的变更计划。Lounge 使用现有的 JSON CLI 读取 Home 或生成 Change Plan，工具结果会提供给配置的模型。读和预览保留 Home 文件原样。
+
+会话显示已保存计划的摘要。按 F5 用 Home 审批页审阅最近一份计划，或从 F3 进入审批列表查看其他计划。也可用 `lounge tui --approval DIGEST` 直接打开指定摘要。审阅页显示写入目标、前置条件和文件差异。按 `a` 应用当前显示的摘要，按 `q` 退出。执行前若文件发生变化或计划过期，重新预览并审阅新的摘要。
 
 ## 配置模型
 
@@ -34,3 +40,5 @@ lounge task connect plan-1
 ```
 
 `show` 返回快照和 `lastSeq`。随后用 `events --after` 从该游标补读，处理完事件后保存新的 `lastSeq`。同一任务内，使用相同的 `--request-id` 和正文重试会返回原回执。相同请求 ID 搭配不同正文时返回冲突。回执表示消息已持久接收，完整回复通过快照或事件读取。
+
+`home.plan.previewed` 事件提供已保存的 Home Change Plan 摘要。任务快照在有对应事件时将这些引用列在 `homePlans` 中。

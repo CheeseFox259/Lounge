@@ -75,7 +75,9 @@ def build_parser():
                      ("Door", "Noticeboard", "Wardrobe", "Toolbox", "Workbench", "Bookshelf", "System")])
     tui.add_argument("--task", help="open an approved task scope")
     tui.add_argument("--project", help="open a registered project")
+    tui.add_argument("--context-project", help=argparse.SUPPRESS)
     tui.add_argument("--conversation", nargs="?", const="", help="open Lounge conversations or resume a task ID")
+    tui.add_argument("--approval", metavar="DIGEST", help="review an exact saved Home Change Plan")
     tui.add_argument("--read-only", action="store_true", help="disable changes and native execution")
     state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
     state.add_argument("--task", metavar="ID", help="look up one task record")
@@ -321,7 +323,7 @@ def run(args, root, modules, aliases):
         return status.version()
     if args.command == "tui":
         if args.conversation is not None:
-            if args.module or args.task or args.read_only:
+            if args.module or args.task or args.approval or args.context_project or args.read_only:
                 raise LoungeError(2, "Conversation mode accepts a Lounge task ID or --project")
             return task_runtime.connect(
                 Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
@@ -337,7 +339,8 @@ def run(args, root, modules, aliases):
             raise LoungeError(3, "The TUI requires at least 48 columns and 8 rows. Widen the terminal or use lounge help.")
         from .tui_app import run_tui
         return run_tui(Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
-                       module=args.module, task=args.task, project=args.project, read_only=args.read_only)
+                       module=args.module, task=args.task, project=args.project, read_only=args.read_only,
+                       approval=args.approval, context_project=args.context_project)
     layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
     if args.command == "task":
         return task_runtime.run(layout, args)

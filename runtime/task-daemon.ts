@@ -1,19 +1,16 @@
-import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
-import { promisify } from "node:util";
+import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { replyTo } from "./task-model.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
 import type { Project } from "./task-protocol.ts";
 import { TaskStore } from "./task-store.ts";
 
-const exec = promisify(execFile);
 const MAX_TEXT_BYTES = 65_536;
 const MAX_REQUEST_BYTES = 6 * MAX_TEXT_BYTES + 4096;
 
-type HomeResult = { project: Project; projects: Project[] };
 export type DaemonOptions = {
   socketPath: string;
   state: string;
@@ -27,23 +24,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   let store: TaskStore;
   let stopping = false;
   let closed = false;
-  async function homeQuery<K extends keyof HomeResult>(
-    fact: K, command: string[],
-  ): Promise<HomeResult[K]> {
-    let output: string;
-    try {
-      ({ stdout: output } = await exec(cli, ["--home", home, ...(source ? ["--source"] : []), "--json", ...command],
-        { timeout: 12_000, maxBuffer: 4 * 1024 * 1024 }));
-    } catch (error) {
-      const failed = error as { code?: unknown; stdout?: unknown };
-      const diagnostics = typeof failed.stdout === "string" && failed.stdout
-        ? (JSON.parse(failed.stdout) as { diagnostics?: string[] }).diagnostics
-        : undefined;
-      const code = typeof failed.code === "number" && failed.code >= 1 && failed.code <= 5 ? failed.code : 3;
-      throw new TaskError(code, diagnostics?.[0] ?? "Unable to read the selected Home with lounge project.");
-    }
-    return (JSON.parse(output) as { facts: HomeResult }).facts[fact];
-  }
+  const runHome = homeCli({ cli, home, source });
 
   async function route(request: { method?: unknown; params?: Record<string, unknown> }) {
     const params = request.params ?? {};
@@ -51,13 +32,13 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     switch (request.method) {
       case "ping": return { pid: process.pid };
       case "stop": stopping = true; return { stopped: true };
-      case "projects": return { projects: await homeQuery("projects", ["project", "list"]) };
+      case "projects": return { projects: readHomeFact<Project[]>(await runHome(["project", "list"]), "projects") };
       case "start": {
         if (typeof params.project !== "string" || !params.project.trim()) {
           throw new TaskError(2, "Choose a registered project");
         }
         const id = params.id === undefined ? randomUUID() : taskId(params.id);
-        const project = await homeQuery("project", ["project", "show", "--by-id", "--", params.project]);
+        const project = readHomeFact<Project>(await runHome(["project", "show", "--by-id", "--", params.project]), "project");
         if (stopping) throw new TaskError(3, "Lounge daemon is stopping");
         if (project.kind === "missing") throw new TaskError(3, `Registered project is missing: ${project.path}`);
         return { task: store.create(project, id) };
@@ -93,7 +74,9 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     try {
       answer = await replyTo(store.snapshot(id), messageId, text, (delta) => {
         if (!stopping) store.append(id, { type: "message.delta", messageId: assistantId, delta });
-      });
+      }, homeTools(runHome, home, state, (plan) => {
+        if (!stopping) store.append(id, { type: "home.plan.previewed", plan });
+      }));
     } catch (error) {
       if (!stopping) store.settle(id, { type: "message.settled", messageId: assistantId, status: "failed",
         diagnostic: error instanceof Error ? error.message : "Lounge reply failed" });

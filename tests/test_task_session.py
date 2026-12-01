@@ -20,9 +20,7 @@ import unittest
 CLI = Path(__file__).resolve().parents[1] / "bin/lounge"
 
 
-@unittest.skipUnless(shutil.which("node") and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
-                     "Install the locked task runtime with npm ci --prefix runtime")
-class TaskSessionTest(unittest.TestCase):
+class TaskSessionFixture:
     def setUp(self):
         sandbox = self.enterContext(tempfile.TemporaryDirectory(prefix="lounge-task-"))
         self.root = Path(sandbox).resolve()
@@ -71,6 +69,7 @@ class TaskSessionTest(unittest.TestCase):
     def expect(self, terminal, expected, timeout=8):
         process, master = terminal
         output = bytearray()
+        needles = (expected,) if isinstance(expected, str) else expected
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             readable, _, _ = select.select([master], [], [], 0.1)
@@ -79,11 +78,26 @@ class TaskSessionTest(unittest.TestCase):
                     output.extend(os.read(master, 65536))
                 except OSError:
                     break
-            if expected.encode() in output:
+            if all(needle.encode() in output for needle in needles):
                 return
             if process.poll() is not None:
                 break
         self.fail(f"Terminal did not show {expected!r}; exit={process.poll()}; output={output!r}")
+
+    def wait_terminal(self, terminal):
+        process, master = terminal
+
+        def exited():
+            readable, _, _ = select.select([master], [], [], 0.05)
+            if readable:
+                try:
+                    os.read(master, 65536)
+                except OSError:
+                    pass
+            return process.poll() is not None
+
+        self.wait_for(exited)
+        return process.returncode
 
     def wait_for(self, observe):
         deadline = time.monotonic() + 8
@@ -94,7 +108,7 @@ class TaskSessionTest(unittest.TestCase):
             time.sleep(0.08)
         self.fail("Expected condition did not arrive")
 
-    def model_endpoint(self):
+    def model_endpoint(self, respond=None):
         requests, release = self.requests, self.release
 
         class Handler(BaseHTTPRequestHandler):
@@ -105,7 +119,8 @@ class TaskSessionTest(unittest.TestCase):
                 if self.path != "/v1/chat/completions":
                     self.send_error(404)
                     return
-                requests.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+                request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append(request)
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
@@ -117,10 +132,14 @@ class TaskSessionTest(unittest.TestCase):
                     self.wfile.flush()
 
                 try:
-                    chunk({"role": "assistant", "content": "first-portion"})
-                    release.wait(timeout=10)
-                    chunk({"content": " final-portion"})
-                    chunk({}, "stop")
+                    if respond is None:
+                        chunk({"role": "assistant", "content": "first-portion"})
+                        release.wait(timeout=10)
+                        chunk({"content": " final-portion"})
+                        chunk({}, "stop")
+                    else:
+                        for delta, finish in respond(request):
+                            chunk(delta, finish)
                     self.wfile.write(b"data: [DONE]\n\n")
                 except (BrokenPipeError, ConnectionResetError):
                     pass
@@ -134,6 +153,11 @@ class TaskSessionTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.addCleanup(self.release.set)
 
+
+
+@unittest.skipUnless(shutil.which("node") and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
+                     "Install the locked task runtime with npm ci --prefix runtime")
+class TaskSessionTest(TaskSessionFixture, unittest.TestCase):
     def test_task_stream_survives_terminal_disconnect_and_restarts_from_history(self):
         self.model_endpoint()
         self.addCleanup(lambda: self.command("task", "stop"))
@@ -179,17 +203,7 @@ class TaskSessionTest(unittest.TestCase):
         os.write(reopened[1], b"q")
         self.expect(reopened, "Send to Lounge")
         os.write(reopened[1], b"\x03")
-        def exited():
-            readable, _, _ = select.select([reopened[1]], [], [], 0.05)
-            if readable:
-                try:
-                    os.read(reopened[1], 65536)
-                except OSError:
-                    pass
-            return reopened[0].poll() is not None
-
-        self.wait_for(exited)
-        self.assertEqual(reopened[0].returncode, 0)
+        self.assertEqual(self.wait_terminal(reopened), 0)
         receipt = self.command("task", "send", identity, "--message", "continue", "--request-id", "explicit")
         self.assertEqual(self.command("task", "send", identity, "--message", "continue",
                                       "--request-id", "explicit"), receipt)

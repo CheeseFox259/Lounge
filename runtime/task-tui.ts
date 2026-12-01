@@ -4,7 +4,7 @@ import {
   Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
-import { updateMessages, type Project, type Task, type TaskMessage } from "./task-protocol.ts";
+import { updateMessages, type HomePlan, type Project, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
@@ -33,6 +33,7 @@ class TaskTerminal implements Component {
       : this.#body.render(width),
   }, { primary: true, follow: "end" });
   readonly #messages = new Map<string, TaskMessage>();
+  #homePlans: HomePlan[] = [];
   #catalog: CatalogEntry[] = [];
   #selection = 0;
   #lastSeq = 0;
@@ -98,10 +99,11 @@ class TaskTerminal implements Component {
   }
 
   async #open(id: string): Promise<void> {
-    const { task, messages, lastSeq } = await call(this.#socket, "show", { id });
+    const { task, messages, lastSeq, homePlans = [] } = await call(this.#socket, "show", { id });
     this.#task = task;
     this.#messages.clear();
     for (const message of messages) this.#messages.set(message.id, message);
+    this.#homePlans = homePlans;
     this.#lastSeq = lastSeq;
     this.#page = "conversation";
     this.#input.setValue("");
@@ -117,7 +119,9 @@ class TaskTerminal implements Component {
       const { events, lastSeq } = await call(this.#socket, "events", { id: task.id, after: this.#lastSeq });
       if (this.#task !== task || this.#closed) return;
       for (const event of events) {
-        if (event.seq > this.#lastSeq) updateMessages(this.#messages, event);
+        if (event.seq <= this.#lastSeq) continue;
+        updateMessages(this.#messages, event);
+        if (event.type === "home.plan.previewed") this.#homePlans.push(event.plan);
       }
       this.#lastSeq = lastSeq;
       if (events.length || this.#connectionError) {
@@ -171,14 +175,15 @@ class TaskTerminal implements Component {
     }
   }
 
-  #openHome(): void {
+  #openHome(approval?: string): void {
     if (this.#homeOpen || this.#opening || this.#submitting) return;
     const [cli, ...args] = this.#homeCommand;
     if (!cli) return;
     this.#homeOpen = true;
     this.#tui.stop({ preserveScreen: true });
-    const project = this.#page === "catalog" ? undefined : this.#task?.project.path;
-    const child = spawn(cli, [...args, "tui", ...(project ? ["--project", project] : [])], { stdio: "inherit" });
+    const project = this.#page === "catalog" ? undefined : this.#task?.project.id;
+    const target = approval ? ["--approval", approval] : project ? ["--context-project", project] : [];
+    const child = spawn(cli, [...args, "tui", ...target], { stdio: "inherit" });
     child.once("close", (code) => {
       this.#homeOpen = false;
       if (this.#closed) return;
@@ -193,6 +198,11 @@ class TaskTerminal implements Component {
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && data === "q")) return this.#exit();
     if (matchesKey(data, "f3")) return this.#openHome();
+    if (matchesKey(data, "f5") && this.#page === "conversation") {
+      const plan = this.#homePlans.at(-1);
+      if (plan) this.#openHome(plan.digest);
+      return;
+    }
     if (matchesKey(data, "escape")) {
       if (this.#page === "project") this.#page = "conversation";
       else if (this.#page === "conversation") void this.#navigate(() => this.#loadCatalog());
@@ -238,7 +248,10 @@ class TaskTerminal implements Component {
         const state = status === "complete" ? "" : ` · ${status}`;
         return `${name}${state}\n${text}${diagnostic ? `\n${diagnostic}` : ""}`;
       }).join("\n\n");
-      help = "F2 Project · F3 Home & Approvals · Esc Tasks · Ctrl+C Disconnect";
+      const plan = this.#homePlans.at(-1);
+      if (plan) body += `\n\nHome Change Plan · ${plan.command}\n${plan.digest}`;
+      const review = plan ? " · F5 Review Plan" : "";
+      help = `F2 Project · F3 Home & Approvals${review} · Esc Tasks · Ctrl+C Disconnect`;
     }
     const width = process.stdout.columns || 80;
     this.#heading.setText(truncateToWidth(display(heading), width));

@@ -3,7 +3,7 @@ import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
-  MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
+  HomePlan, MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
 } from "./task-protocol.ts";
 
 type TaskRow = { id: string; project: string; created_at: number };
@@ -121,8 +121,12 @@ export class TaskStore {
     if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);
     const { events, lastSeq } = this.events(id, 0);
     const messages = new Map<string, TaskMessage>();
-    for (const event of events) updateMessages(messages, event);
-    return { task, messages: [...messages.values()], lastSeq };
+    const homePlans: HomePlan[] = [];
+    for (const event of events) {
+      if (event.type === "home.plan.previewed") homePlans.push(event.plan);
+      else updateMessages(messages, event);
+    }
+    return { task, messages: [...messages.values()], lastSeq, ...(homePlans.length ? { homePlans } : {}) };
   }
 
   accept(id: string, requestId: string, message: string): { receipt: MessageReceipt; accepted: boolean } {
