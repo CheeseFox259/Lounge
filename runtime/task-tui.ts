@@ -372,7 +372,7 @@ class TaskTerminal implements Component {
       this.#lastSeq = lastSeq;
       if (this.#connectionError || events.some((event) =>
         event.type.startsWith("repository.") || event.type === "home.plan.previewed" || event.type === "dispatch.updated" ||
-        event.type === "codex.request.updated")) {
+        event.type === "codex.request.updated" || event.type === "dispatch.handoff")) {
         await this.#readRepositories(task);
       } else if ((this.#page === "project" || this.#pendingApprovals > 0)
         && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {

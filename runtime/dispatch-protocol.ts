@@ -28,6 +28,8 @@ export type DispatchProposal = {
   authority: DispatchAuthority;
   tools: string[];
   retryOf?: string;
+  handoffId?: string;
+  writeEpoch?: number;
 };
 
 export type DispatchState = "pending" | "denied" | "stale" | "running" | "complete" | "blocked" | "failed" | "interrupted" | "unknown";
@@ -75,15 +77,54 @@ export type Dispatch = DispatchProposal & {
   diagnostic?: string;
   stopEvidence?: "confirmed" | "tool-processes-unconfirmed";
   worktreeIdentity?: DispatchWorktreeIdentity;
+  writeRevokedAt?: number;
   continuation?: DispatchContinuationReceipt;
 };
+
+export type HandoffSummary = {
+  goal: string;
+  decisions: string[];
+  checks: string[];
+  openQuestions: string[];
+  nextStep: string;
+};
+export type HandoffBrief = {
+  schemaVersion: 1;
+  source: { dispatchId: string; runId: string; sessionId: string; resultId: string; boundary: string };
+  worktree: string;
+  summary: HandoffSummary;
+  digest: string;
+};
+export type DispatchHandoff = {
+  id: string;
+  taskId: string;
+  projectId: string;
+  sourceId: string;
+  writerId: string;
+  target: { harness: "codex"; scope: string; role: string };
+  state: "waiting" | "review" | "blocked" | "transferred" | "cancelled";
+  stopRequested?: boolean;
+  brief?: HandoffBrief;
+  dispatchId?: string;
+  diagnostic?: string;
+  recovery?: string;
+  canRetryTarget?: boolean;
+};
+export type HandoffView = { handoff?: DispatchHandoff; dispatch?: Dispatch };
 
 export type DispatchEvent =
   | { type: "dispatch.updated"; dispatchId: string; projectId: string; runId?: string;
       state: DispatchState; diagnostic?: string; codex?: CodexRunBinding }
+  | { type: "dispatch.handoff"; dispatchId: string; projectId: string; handoffId: string; state: DispatchHandoff["state"] }
   | { type: "dispatch.output"; dispatchId: string; projectId: string; runId: string; text: string; replace?: boolean };
 
 export type DispatchRequests = {
+  "dispatch.handoff-request": { params: { id: string; dispatch: string; scope: string; role: string }; result: HandoffView };
+  "dispatch.handoff-show": { params: { id: string; dispatch: string }; result: HandoffView };
+  "dispatch.handoff-preview": { params: { id: string; dispatch: string }; result: HandoffView };
+  "dispatch.handoff-cancel": { params: { id: string; dispatch: string }; result: HandoffView };
+  "dispatch.handoff-stop": { params: { id: string; dispatch: string }; result: HandoffView };
+  "dispatch.handoff-retry": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.propose": { params: { id: string; project?: string; scope: string; role: string;
     instructions: string; ref?: string; harness?: string; retryOf?: string }; result: { dispatch: Dispatch } };
   "dispatch.list": { params: { id: string }; result: { dispatches: Dispatch[] } };

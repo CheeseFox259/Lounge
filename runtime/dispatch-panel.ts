@@ -3,7 +3,7 @@ import { Input, matchesKey } from "@earendil-works/pi-tui";
 import { NativeRequestPanel } from "./codex/native-request-panel.ts";
 import type { NativeRequest } from "./codex/native-request-types.ts";
 import { call } from "./task-rpc.ts";
-import type { Dispatch, DispatchHistory } from "./dispatch-protocol.ts";
+import type { Dispatch, DispatchHandoff, DispatchHistory } from "./dispatch-protocol.ts";
 import type { Task } from "./task-protocol.ts";
 
 const fields = [
@@ -24,6 +24,11 @@ export class DispatchPanel {
   #dispatches: Dispatch[] = [];
   #detail?: Dispatch;
   #history?: DispatchHistory;
+  #handoff?: DispatchHandoff;
+  #handoffOpen = false;
+  #handoffField?: "scope" | "role";
+  #handoffScope = "";
+  #confirmStop = false;
   #continuing = false;
   #continueAttempt?: { message: string; requestId: string };
   #nativeRequests: NativeRequest[] = [];
@@ -44,7 +49,8 @@ export class DispatchPanel {
     this.#render = render;
     this.#input.focused = true;
     this.#input.onSubmit = (value) => {
-      if (this.#continuing) void this.#sendContinuation(value);
+      if (this.#handoffField) void this.#enterHandoff(value);
+      else if (this.#continuing) void this.#sendContinuation(value);
       else void this.#nextField(value);
     };
   }
@@ -86,12 +92,14 @@ export class DispatchPanel {
 
   async #readDetail(selected: Dispatch, mode: "open" | "refresh"): Promise<void> {
     const params = { id: this.#task.id, dispatch: selected.id };
-    const [{ dispatch, output }, native] = await Promise.all([
+    const [{ dispatch, output }, native, handoff] = await Promise.all([
       call(this.#socket, "dispatch.show", params),
       selected.harness === "codex" ? call(this.#socket, "codex.requests", params) : undefined,
+      selected.harness === "pi" && selected.receipt?.runId ? call(this.#socket, "dispatch.handoff-show", params) : undefined,
     ]);
     if (mode === "refresh" && this.#detail?.id !== selected.id) return;
     this.#detail = dispatch;
+    this.#handoff = handoff?.handoff;
     this.#output = output;
     this.#nativeRequests = native?.requests ?? [];
     this.#native?.update(this.#nativeRequests);
@@ -101,6 +109,69 @@ export class DispatchPanel {
     await this.#readDetail(selected, "open");
     this.#history = undefined;
     this.#render("top");
+  }
+
+  async #enterHandoff(value: string): Promise<void> {
+    const detail = this.#detail;
+    if (!detail || this.#busy || !value.trim()) return;
+    if (this.#handoffField === "scope") {
+      this.#handoffScope = value.trim();
+      this.#handoffField = "role";
+      this.#input.setValue("minimal-coding");
+      this.#render("top");
+      return;
+    }
+    await this.#operate(async () => {
+      const { handoff } = await call(this.#socket, "dispatch.handoff-request", {
+        id: this.#task.id, dispatch: detail.id, scope: this.#handoffScope, role: value.trim(),
+      });
+      this.#handoff = handoff;
+      this.#handoffField = undefined;
+      this.#render("top");
+    });
+  }
+
+  #openHandoff(): void {
+    this.#handoffOpen = true;
+    this.#confirmStop = false;
+    if (!this.#handoff || this.#handoff.state === "cancelled") {
+      this.#handoffField = "scope";
+      this.#input.setValue("");
+    }
+    this.#render("top");
+  }
+
+  #handleHandoff(data: string): void {
+    if (this.#busy) return;
+    if (this.#handoffField) {
+      this.#input.handleInput(data);
+      return;
+    }
+    if (data === "n" && this.#handoff?.state === "cancelled") return this.#openHandoff();
+    if (data === "s" && this.#detail?.state === "running" && this.#handoff?.state === "waiting" && !this.#handoff.stopRequested) {
+      this.#confirmStop = true;
+      this.#render("top");
+      return;
+    }
+    const action = this.#confirmStop && matchesKey(data, "enter") ? "dispatch.handoff-stop"
+      : this.#confirmStop ? undefined
+      : data === "p" ? "dispatch.handoff-preview"
+      : data === "x" ? "dispatch.handoff-cancel"
+      : data === "t" ? "dispatch.handoff-retry" : undefined;
+    if (!action || !this.#detail) return;
+    const dispatch = this.#detail.id;
+    this.#confirmStop = false;
+    void this.#operate(async () => {
+      const result = await call(this.#socket, action, { id: this.#task.id, dispatch });
+      if ((action === "dispatch.handoff-preview" || action === "dispatch.handoff-retry")
+          && result.handoff?.state === "review" && result.dispatch) {
+        this.#handoffOpen = false;
+        await this.#choose(result.dispatch);
+      } else {
+        this.#handoff = result.handoff;
+        this.#render("top");
+      }
+    });
   }
 
   #openNative(detail: Dispatch): void {
@@ -178,7 +249,11 @@ export class DispatchPanel {
     }
     if (matchesKey(data, "escape")) {
       if (this.#busy) return true;
-      if (this.#continuing) {
+      if (this.#confirmStop) this.#confirmStop = false;
+      else if (this.#handoffOpen) {
+        this.#handoffOpen = false;
+        this.#handoffField = undefined;
+      } else if (this.#continuing) {
         this.#continuing = false;
         this.#continueAttempt = undefined;
       } else if (this.#field >= 0) this.#field = -1;
@@ -189,13 +264,16 @@ export class DispatchPanel {
       void this.#operate(() => this.refresh());
       return true;
     }
-    if (this.editing) {
+    if (this.#handoffOpen) this.#handleHandoff(data);
+    else if (this.editing) {
       this.#input.handleInput(data);
     } else if (this.#detail) {
       const choice = matchesKey(data, "f8") ? "approve" : matchesKey(data, "f9") ? "deny" : undefined;
       const detail = this.#detail;
       if (data === "a" && this.#nativeRequests.length > 0 && !this.#busy) {
         this.#openNative(detail);
+      } else if (data === "w" && detail.harness === "pi" && detail.receipt?.runId) {
+        this.#openHandoff();
       } else if (data === "h" && detail.receipt?.runId) {
         void this.#operate(() => this.#readHistory());
       } else if (data === "o" && this.#history?.nextCursor) {
@@ -236,7 +314,7 @@ export class DispatchPanel {
   }
 
   get editing(): boolean {
-    return this.#field >= 0 || this.#continuing || Boolean(this.#native?.editing);
+    return this.#field >= 0 || Boolean(this.#handoffField) || this.#continuing || Boolean(this.#native?.editing);
   }
 
   editor(width: number): string[] {
@@ -267,6 +345,7 @@ export class DispatchPanel {
     }
 
     if (this.#native) return this.#native.body(detail);
+    if (this.#handoffOpen) return this.#handoffBody(detail);
     const { target, authority, receipt, codex } = detail;
     const nativePending = this.#nativeRequests.filter(({ state }) => state === "pending").length;
     const name = detail.harness === "codex" ? "Codex" : "Pi";
@@ -292,7 +371,7 @@ export class DispatchPanel {
       `Role  ${detail.role}`, `Preset  ${authority.preset.id} · ${authority.preset.revision}`,
       `Approved scope  ${authority.scope}`, `Device grant  ${authority.grant}`,
       `Operations  ${authority.operations.join(", ")} · Tools  ${detail.tools.join(", ")}`,
-      "Instructions", detail.instructions, `Digest  ${detail.digest}`, ...(receipt ? [`Receipt  ${receipt.id}`] : []),
+      detail.handoffId ? "Handoff brief" : "Instructions", detail.instructions, `Digest  ${detail.digest}`, ...(receipt ? [`Receipt  ${receipt.id}`] : []),
       ...(receipt?.runId ? [`Run  ${receipt.runId}`] : []), ...(detail.diagnostic ? [detail.diagnostic] : []),
       ...(detail.pi ? [`Pi session  ${detail.pi.sessionId}`, `Model  ${detail.pi.provider}/${detail.pi.model}`] : []),
       ...(codex ? [
@@ -305,21 +384,50 @@ export class DispatchPanel {
     ].join("\n");
   }
 
+  #handoffBody(detail: Dispatch): string {
+    const handoff = this.#handoff;
+    const lines = ["Hand Pi's worktree to Codex", `Worktree  ${detail.target.worktree}`, `Pi dispatch  ${detail.id}`, ""];
+    if (this.#handoffField) return [...lines, this.#handoffField === "scope" ? "Approved writable Codex scope" : "Approved Codex role"].join("\n");
+    if (!handoff) return lines.join("\n");
+    const { target, state, stopRequested, brief, diagnostic, recovery, dispatchId } = handoff;
+    const progress = state === "waiting" && detail.state === "running"
+      ? stopRequested ? "Waiting for Pi and its tools to stop" : "Waiting for the current Pi turn to finish"
+      : diagnostic ?? state;
+    return [...lines, `Recipient  Codex · ${target.role} · ${target.scope}`, `Handoff  ${progress}`,
+      ...(dispatchId ? [`Codex dispatch  ${dispatchId}`] : []), ...(recovery ? [recovery] : []),
+      ...(this.#confirmStop ? ["", "Stop the active Pi turn and wait for its tools to exit?"] : []),
+      ...(brief ? ["", "Handoff brief", brief.summary.goal, ...brief.summary.decisions, ...brief.summary.checks,
+        ...brief.summary.openQuestions, brief.summary.nextStep, `Brief digest  ${brief.digest}`] : []),
+    ].join("\n");
+  }
+
   help(): string {
     if (this.#notice) return this.#notice;
     if (this.#busy) return "Contacting the Lounge daemon…";
     if (this.#native) return this.#native.help();
+    if (this.#handoffOpen) {
+      if (this.#handoffField) return "Enter Continue · Esc Cancel";
+      if (this.#confirmStop) return "Enter Confirm stop · Esc Keep waiting";
+      const handoff = this.#handoff;
+      if (handoff?.state === "cancelled") return "n New handoff · Esc Dispatch";
+      if (handoff?.state === "transferred") {
+        return handoff.canRetryTarget ? "t Retry target dispatch · Esc Dispatch" : "Esc Dispatch";
+      }
+      return [this.#detail?.state === "running" ? handoff?.stopRequested ? "" : "s Stop Pi turn" : "p Preview handoff",
+        handoff?.sourceId === handoff?.writerId ? "x Cancel handoff" : "", "Esc Dispatch"].filter(Boolean).join(" · ");
+    }
     if (this.#continuing) return "Enter Continue with new input · Esc Cancel";
     if (this.#field >= 0) return "Enter Continue · Esc Cancel";
     if (this.#detail?.state === "pending") return "F8 Approve · F9 Deny · PgUp/PgDn Review · Esc Dispatches";
     if (this.#history) return [
-      "h Latest history", this.#history.nextCursor ? "o Older" : "", this.#history.continueBlocked ? "" : "r Continue",
+      "h Latest history", this.#detail?.harness === "pi" ? "w Codex handoff" : "", this.#history.nextCursor ? "o Older" : "", this.#history.continueBlocked ? "" : "r Continue",
       this.#nativeRequests.length ? "a Review native requests" : "",
       "PgUp/PgDn Scroll", "Esc Dispatch",
     ].filter(Boolean).join(" · ");
     if (this.#detail) return [
       this.#nativeRequests.length ? "a Review native requests" : "",
       this.#detail.receipt?.runId ? "h History" : "",
+      this.#detail.harness === "pi" && this.#detail.receipt?.runId ? "w Codex handoff" : "",
       this.#detail.receipt?.runId && this.#detail.state !== "running" ? "r Continue" : "",
       "PgUp/PgDn Scroll", "End Latest output", "Esc Dispatches",
     ].filter(Boolean).join(" · ");

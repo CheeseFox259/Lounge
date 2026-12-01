@@ -92,6 +92,24 @@ def add_commands(commands, flags):
 
 
     for action, description in (
+        ("request", "Request Codex takeover at Pi's next turn boundary"),
+        ("show", "Read handoff progress and recovery details"),
+        ("preview", "Prepare a handoff brief and an independently reviewable dispatch"),
+        ("cancel", "Cancel a handoff before transfer"),
+        ("stop", "Confirm stopping the active Pi turn for handoff"),
+        ("retry", "Prepare to retry a failed handoff target"),
+    ):
+        parser = actions.add_parser(f"dispatch-handoff-{action}", parents=[flags], help=description)
+        parser.add_argument("id")
+        parser.add_argument("dispatch")
+        if action == "request":
+            parser.add_argument("--scope", required=True)
+            parser.add_argument("--role", required=True)
+
+    summary = actions.add_parser("handoff-summary", parents=[flags], help="Validate a structured handoff summary")
+    summary.add_argument("path", type=Path)
+
+    for action, description in (
         ("run-status", "Read repositories and dispatch statuses"),
         ("event-wait", "Read or briefly wait for dispatch and result events"),
         ("result-read", "Read work evidence returned to the task"),
@@ -251,6 +269,10 @@ def connect(layout: Layout, identity: str | None, project: str | None, *, as_jso
 
 
 def run(layout: Layout, args) -> Result | None:
+    if args.action == "handoff-summary":
+        from .handoff import summary_data
+        summary, _ = summary_data(args.path)
+        return Result({"summary": summary})
     if args.action == "scope-evidence":
         from .task_repository import scope_evidence
         return scope_evidence(layout, args.project, args.scope)

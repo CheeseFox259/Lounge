@@ -6,7 +6,7 @@ import { CodexNativeRequests } from "./codex/native-requests.ts";
 import { createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
-import type { DispatchAuthority } from "./dispatch-protocol.ts";
+import type { DispatchAuthority, HandoffSummary } from "./dispatch-protocol.ts";
 import { homeCli, homeTools, readHomeFact } from "./home-tools.ts";
 import { isOrchestrationMethod, Orchestration } from "./orchestration.ts";
 import { orchestrationTools } from "./orchestration-tools.ts";
@@ -26,6 +26,7 @@ type HomeResult = {
   scopeEvidence: RepositoryScope;
   operations: HomeApprovalRecord[];
   authority: DispatchAuthority;
+  summary: HandoffSummary;
 };
 export type DaemonOptions = {
   socketPath: string;
@@ -242,6 +243,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         nativeRequests = new CodexNativeRequests(store);
         dispatches = new DispatchService({
           state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch(nativeRequests.connect)]]),
+          validateHandoff: (path) => homeQuery("summary", ["task", "handoff-summary", "--", path]),
           repository: (id, project) => {
             const task = store.get(id);
             if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);

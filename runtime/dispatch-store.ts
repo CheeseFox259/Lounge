@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { TaskError } from "./task-protocol.ts";
-import type { Dispatch, DispatchContinuationReceipt, DispatchEvent, DispatchProposal, DispatchReceipt } from "./dispatch-protocol.ts";
+import type {
+  Dispatch, DispatchContinuationReceipt, DispatchEvent, DispatchHandoff, DispatchProposal, DispatchReceipt,
+} from "./dispatch-protocol.ts";
 import type { OrchestrationEvent, ResultDelivery, WorkEvidence, WorkOutcome, WorkResult } from "./orchestration-protocol.ts";
 
 const OUTPUT_LIMIT = 128 * 1024;
@@ -37,6 +39,11 @@ export class DispatchStore {
         task_id TEXT NOT NULL REFERENCES task(id), request_id TEXT NOT NULL, record TEXT NOT NULL,
         PRIMARY KEY(task_id, request_id)
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS dispatch_handoff (
+        id TEXT PRIMARY KEY, task_id TEXT NOT NULL REFERENCES task(id),
+        source_id TEXT NOT NULL REFERENCES task_dispatch(id), record TEXT NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS dispatch_handoff_source ON dispatch_handoff(task_id, source_id);
       CREATE TABLE IF NOT EXISTS dispatch_continuation (
         dispatch_id TEXT NOT NULL REFERENCES task_dispatch(id), request_id TEXT NOT NULL,
         message TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY (dispatch_id, request_id)
@@ -73,6 +80,8 @@ export class DispatchStore {
   continue(dispatch: Dispatch, requestId: string, message: string): DispatchContinuationReceipt {
     return this.#transaction(() => {
       const current = this.show(dispatch.taskId, dispatch.id).dispatch;
+      const ownership = this.continuationOwnership(current);
+      if (ownership) throw new TaskError(4, ownership);
       if (current.state !== dispatch.state || current.continuation?.requestId !== dispatch.continuation?.requestId) {
         throw new TaskError(4, "Run changed since it was reviewed");
       }
@@ -88,14 +97,99 @@ export class DispatchStore {
   }
 
   propose(id: string, proposal: DispatchProposal): Dispatch {
+    return this.#transaction(() => this.#propose(id, proposal));
+  }
+
+  #propose(id: string, proposal: DispatchProposal): Dispatch {
     const digest = createHash("sha256").update(JSON.stringify({ id, ...proposal })).digest("hex");
     const dispatch: Dispatch = { id, ...proposal, digest, state: "pending", createdAt: Date.now() };
+    this.#db.prepare("INSERT INTO task_dispatch(id, task_id, state, record) VALUES (?, ?, ?, ?)")
+      .run(id, proposal.taskId, dispatch.state, JSON.stringify(dispatch));
+    this.#changed(dispatch);
+    return dispatch;
+  }
+
+  handoff(taskId: string, sourceId: string): DispatchHandoff | undefined {
+    const row = this.#db.prepare(`SELECT record FROM dispatch_handoff WHERE task_id = ? AND source_id = ?
+      ORDER BY rowid DESC LIMIT 1`).get(taskId, sourceId) as ResultRow | undefined;
+    return row && JSON.parse(row.record) as DispatchHandoff;
+  }
+
+  #handoffById(taskId: string, id: string): DispatchHandoff | undefined {
+    const row = this.#db.prepare("SELECT record FROM dispatch_handoff WHERE task_id = ? AND id = ?")
+      .get(taskId, id) as ResultRow | undefined;
+    return row && JSON.parse(row.record) as DispatchHandoff;
+  }
+
+  startHandoff(handoff: DispatchHandoff): DispatchHandoff {
     return this.#transaction(() => {
-      this.#db.prepare("INSERT INTO task_dispatch(id, task_id, state, record) VALUES (?, ?, ?, ?)")
-        .run(id, proposal.taskId, dispatch.state, JSON.stringify(dispatch));
-      this.#changed(dispatch);
-      return dispatch;
+      const previous = this.handoff(handoff.taskId, handoff.sourceId);
+      if (previous && previous.state !== "cancelled") {
+        if (JSON.stringify(previous.target) !== JSON.stringify(handoff.target)) {
+          throw new TaskError(4, "An existing handoff must be cancelled before changing its recipient");
+        }
+        return previous;
+      }
+      this.#db.prepare("INSERT INTO dispatch_handoff VALUES (?, ?, ?, ?)")
+        .run(handoff.id, handoff.taskId, handoff.sourceId, JSON.stringify(handoff));
+      this.#handoffChanged(handoff);
+      return handoff;
     });
+  }
+
+  updateHandoff(previous: DispatchHandoff, change: Partial<DispatchHandoff>, proposal?: DispatchProposal): DispatchHandoff {
+    return this.#transaction(() => {
+      if (JSON.stringify(this.#handoffById(previous.taskId, previous.id)) !== JSON.stringify(previous)) {
+        throw new TaskError(4, "Handoff changed. Review its current state.");
+      }
+      if (proposal && previous.dispatchId) throw new TaskError(4, "Handoff already has a dispatch to review");
+      const updated = { ...previous, ...change };
+      if (previous.dispatchId && previous.dispatchId !== updated.dispatchId) {
+        const { dispatch } = this.show(previous.taskId, previous.dispatchId);
+        if (dispatch.state === "pending") this.#stale(dispatch, "Handoff no longer refers to this approval");
+      }
+      if (proposal) {
+        updated.dispatchId = randomUUID();
+        this.#propose(updated.dispatchId, proposal);
+      }
+      this.#saveHandoff(updated);
+      return updated;
+    });
+  }
+
+  #saveHandoff(handoff: DispatchHandoff): void {
+    this.#db.prepare("UPDATE dispatch_handoff SET record = ? WHERE id = ?")
+      .run(JSON.stringify(handoff), handoff.id);
+    this.#handoffChanged(handoff);
+  }
+
+  #handoffChanged(handoff: DispatchHandoff): void {
+    this.#append(handoff.taskId, { type: "dispatch.handoff", dispatchId: handoff.sourceId,
+      projectId: handoff.projectId, handoffId: handoff.id, state: handoff.state });
+  }
+
+  continuationOwnership(dispatch: Dispatch): string | undefined {
+    if (dispatch.writeRevokedAt !== undefined) return "This worktree's write authority transferred to another dispatch";
+    const handoff = this.handoff(dispatch.taskId, dispatch.id)
+      ?? (dispatch.handoffId && this.#handoffById(dispatch.taskId, dispatch.handoffId));
+    if (handoff && handoff.writerId === dispatch.id && ["waiting", "review", "blocked"].includes(handoff.state)) {
+      return "A handoff is stopping new turns on this worktree. Review or cancel the handoff.";
+    }
+  }
+
+  assertHandoffApproval(dispatch: Dispatch): Dispatch {
+    const handoff = this.#handoffById(dispatch.taskId, dispatch.handoffId!);
+    if (!handoff || handoff.state !== "review" || handoff.dispatchId !== dispatch.id) {
+      throw new TaskError(4, "This handoff approval is no longer current");
+    }
+    const { dispatch: writer } = this.show(dispatch.taskId, handoff.writerId);
+    const epoch = writer.writeEpoch ?? 1;
+    if (writer.state === "running" || writer.stopEvidence !== "confirmed" || writer.writeRevokedAt !== undefined
+        || dispatch.writeEpoch !== epoch + 1 || writer.target.worktree !== dispatch.target.worktree
+        || !writer.worktreeIdentity || writer.target.project.id !== dispatch.target.project.id) {
+      throw new TaskError(4, "The current writer or its stop evidence changed before transfer");
+    }
+    return writer;
   }
 
   list(taskId: string): Dispatch[] {
@@ -119,6 +213,18 @@ export class DispatchStore {
       const receipt: DispatchReceipt = { id: randomUUID(), dispatchId: prior.id, digest: prior.digest, decision, at: Date.now(),
         ...(decision === "approve" ? { runId: randomUUID() } : {}) };
       const updated: Dispatch = { ...prior, receipt, state: decision === "approve" ? "running" : "denied" };
+      if (prior.handoffId) {
+        const writer = this.assertHandoffApproval(prior);
+        const handoff = this.#handoffById(prior.taskId, prior.handoffId)!;
+        if (decision === "approve") {
+          this.#update({ ...writer, writeRevokedAt: receipt.at });
+          updated.worktreeIdentity = writer.worktreeIdentity;
+          this.#saveHandoff({ ...handoff, state: "transferred", writerId: prior.id, diagnostic: undefined, recovery: undefined });
+        } else {
+          this.#saveHandoff({ ...handoff, state: "blocked", dispatchId: undefined,
+            diagnostic: "Codex dispatch was denied", recovery: "Preview again or cancel the handoff" });
+        }
+      }
       this.#update(updated);
       return updated;
     });
@@ -127,8 +233,18 @@ export class DispatchStore {
   stale(taskId: string, id: string, diagnostic: string): void {
     this.#transaction(() => {
       const { dispatch } = this.show(taskId, id);
-      if (dispatch.state === "pending") this.#update({ ...dispatch, state: "stale", diagnostic });
+      if (dispatch.state !== "pending") return;
+      this.#stale(dispatch, diagnostic);
+      const handoff = dispatch.handoffId && this.#handoffById(taskId, dispatch.handoffId);
+      if (handoff && handoff.state === "review" && handoff.dispatchId === dispatch.id) {
+        this.#saveHandoff({ ...handoff, state: "blocked", dispatchId: undefined, diagnostic,
+          recovery: "Preview the handoff again after checking the worktree and Codex scope" });
+      }
     });
+  }
+
+  #stale(dispatch: Dispatch, diagnostic: string): void {
+    this.#update({ ...dispatch, state: "stale", diagnostic });
   }
 
   observe(dispatch: Dispatch, change: Partial<Pick<Dispatch,
@@ -136,6 +252,7 @@ export class DispatchStore {
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id).dispatch;
       if (prior.state === "running" && prior.receipt?.runId === dispatch.receipt?.runId
+          && prior.writeEpoch === dispatch.writeEpoch && prior.writeRevokedAt === undefined
           && prior.continuation?.requestId === dispatch.continuation?.requestId) {
         this.#update({ ...prior, ...change });
       }
@@ -225,6 +342,7 @@ export class DispatchStore {
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id);
       if (prior.dispatch.state !== "running" || prior.dispatch.receipt?.runId !== runId
+          || prior.dispatch.writeEpoch !== dispatch.writeEpoch || prior.dispatch.writeRevokedAt !== undefined
           || prior.dispatch.continuation?.requestId !== dispatch.continuation?.requestId) return;
       this.#db.prepare("UPDATE task_dispatch SET output = ? WHERE id = ?")
         .run(((replace ? "" : prior.output) + text).slice(-OUTPUT_LIMIT), dispatch.id);
