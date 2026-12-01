@@ -55,6 +55,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
     "runtime/dispatch-sandbox.ts", "runtime/dispatch-service.ts", "runtime/dispatch-store.ts",
     "runtime/dispatch-worktree.ts",
+    "runtime/orchestration.ts", "runtime/orchestration-protocol.ts", "runtime/orchestration-tools.ts",
 }
 FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
 THIRD_PARTY_LICENSES = {

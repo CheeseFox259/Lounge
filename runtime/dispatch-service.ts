@@ -1,11 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Dispatch, DispatchAuthority, DispatchProposal } from "./dispatch-protocol.ts";
+import type { WorkCheck, WorkEvidence } from "./orchestration-protocol.ts";
 import type { DispatchStore } from "./dispatch-store.ts";
-import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, privateRunDirectory } from "./dispatch-worktree.ts";
+import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory } from "./dispatch-worktree.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
 
-export type DispatchObservation = { type: "session"; path: string } | { type: "output"; text: string };
+export type DispatchObservation =
+  | { type: "session"; path: string } | { type: "output"; text: string }
+  | { type: "report"; outcome: "complete" | "blocked"; summary: string }
+  | { type: "check"; check: WorkCheck };
 
 export type DispatchAdapter = {
   validate(): Promise<void>;
@@ -48,13 +52,15 @@ export class DispatchService {
       const instructions = text(params.instructions, "Instructions", 65_536);
       const ref = text(params.ref ?? "HEAD", "Git starting point", 255);
       const harness = text(params.harness ?? "pi", "Harness", 64);
+      const retryOf = params.retryOf === undefined ? undefined : taskId(params.retryOf);
       const adapter = this.#adapter(harness);
       await adapter.validate();
       const authority = await this.#options.authority(scope, role, project.id, harness, task);
       const worktree = join(this.#options.state, "dispatch", id, "checkout");
       const target = await inspectDispatchTarget(authority.project, ref, worktree);
       const proposal: DispatchProposal = { taskId: task, harness, role, instructions, target, authority,
-        tools: adapter.tools(authority.operations) };
+        tools: adapter.tools(authority.operations), ...(retryOf && { retryOf }) };
+      store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       return { dispatch: store.propose(id, proposal) };
     }
@@ -92,7 +98,8 @@ export class DispatchService {
   }
 
   async #check(dispatch: Dispatch, requireVacant = true): Promise<void> {
-    const { repository, authority } = this.#options;
+    const { repository, authority, store } = this.#options;
+    if (requireVacant) store.checkRetry(dispatch);
     const project = repository(dispatch.taskId, dispatch.target.project.id);
     const current = await authority(dispatch.authority.scope, dispatch.role, project.id, dispatch.harness, dispatch.taskId);
     const adapter = this.#adapter(dispatch.harness);
@@ -127,23 +134,44 @@ export class DispatchService {
     const directory = join(this.#options.state, "dispatch", dispatch.id);
     const parent = join(this.#options.state, "dispatch");
     const store = this.#options.store;
+    const evidence: WorkEvidence = { worktree: dispatch.target.worktree, baseCommit: dispatch.target.commit, checks: [] };
+    let finalReport: Extract<DispatchObservation, { type: "report" }> | undefined;
+    let diagnostic: string | undefined;
+    let checkoutReady = false;
     try {
       await privateRunDirectory(parent, true);
       await privateRunDirectory(directory);
       if (this.#stop.signal.aborted) return;
       await createDispatchWorktree(dispatch.target);
+      checkoutReady = true;
       if (this.#stop.signal.aborted) return;
       await this.#check(dispatch, false);
       const adapter = this.#adapter(dispatch.harness);
       await adapter.run(dispatch, directory, (event) => {
         if (this.#stop.signal.aborted) return;
         if (event.type === "session") store.observe(dispatch, { sessionPath: event.path });
-        if (event.type === "output") store.output(dispatch, event.text);
+        else if (event.type === "output") store.output(dispatch, event.text);
+        else if (event.type === "report") finalReport = { ...event, summary: event.summary.slice(0, 4_000) };
+        else if (event.type === "check" && evidence.checks.length < 64) {
+          evidence.checks.push({ ...event.check, command: event.check.command.slice(0, 2_000) });
+        }
       }, this.#stop.signal);
-      if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "complete" });
     } catch (error) {
-      if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "failed", diagnostic: gitDiagnostic(error) });
+      diagnostic = gitDiagnostic(error);
     }
+    if (this.#stop.signal.aborted) return;
+    if (checkoutReady) {
+      try {
+        evidence.git = await inspectWorkEvidence(dispatch.target);
+      } catch (error) {
+        evidence.gitDiagnostic = gitDiagnostic(error);
+      }
+    }
+    if (this.#stop.signal.aborted) return;
+    const output = store.show(dispatch.taskId, dispatch.id).output;
+    const outcome = diagnostic ? "failed" : finalReport?.outcome ?? "complete";
+    const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
+    store.finish(dispatch, { outcome, summary, evidence, diagnostic });
   }
 
   close(): void {

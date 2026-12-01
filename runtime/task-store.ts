@@ -194,7 +194,9 @@ export class TaskStore {
       if (event.type === "home.plan.previewed") homePlans.push(event.plan);
       else updateMessages(messages, event);
     }
-    return { task, messages: [...messages.values()], lastSeq, ...(homePlans.length ? { homePlans } : {}) };
+    const results = this.dispatches.results(id).reverse();
+    return { task, messages: [...messages.values()], lastSeq, ...(homePlans.length && { homePlans }),
+      ...(results.length && { results }) };
   }
 
   accept(id: string, requestId: string, message: string): { receipt: MessageReceipt; accepted: boolean } {

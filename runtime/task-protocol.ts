@@ -1,5 +1,7 @@
 import type { Dispatch, DispatchEvent, DispatchRequests } from "./dispatch-protocol.ts";
 
+import type { OrchestrationEvent, OrchestrationRequests, WorkResult } from "./orchestration-protocol.ts";
+
 export type Project = {
   id: string;
   name: string;
@@ -62,6 +64,7 @@ export type HomePlan = { digest: string; command: string };
 
 export type TaskEventData =
   | DispatchEvent
+  | OrchestrationEvent
   | { type: "task.opened" }
   | { type: "repository.added"; projectId: string }
   | { type: "repository.scope-linked"; projectId: string; scopeId: string }
@@ -72,10 +75,10 @@ export type TaskEventData =
   | { type: "cuckoo.notice"; notice: CuckooNotice };
 
 export type TaskEvent = TaskEventData & { seq: number; taskId: string; at: number };
-export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number; homePlans?: HomePlan[] };
+export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number; homePlans?: HomePlan[]; results?: WorkResult[] };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
-export type Requests = DispatchRequests & {
+export type Requests = DispatchRequests & OrchestrationRequests & {
   ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };

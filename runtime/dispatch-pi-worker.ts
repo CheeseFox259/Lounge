@@ -3,8 +3,9 @@ import { mkdir } from "node:fs/promises";
 import {
   createAgentSession, createBashToolDefinition, createEditToolDefinition, createExtensionRuntime,
   createReadToolDefinition, createWriteToolDefinition, ModelRuntime, SessionManager, SettingsManager,
-  type ResourceLoader, type ToolDefinition,
+  type BashOperations, type ResourceLoader, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
+import { contentText } from "@earendil-works/pi-ai";
 import { configuredModel } from "./task-model.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import type { Dispatch } from "./dispatch-protocol.ts";
@@ -23,6 +24,19 @@ function headless<Params extends ToolDefinition["parameters"], Details, State>(
 ): ToolDefinition {
   const { renderCall, renderResult, ...definition } = tool;
   return { ...definition, executionMode: "sequential" };
+}
+
+function report(text: string): { outcome: "complete" | "blocked"; summary: string } {
+  try {
+    const parsed = JSON.parse(text) as { outcome?: unknown; summary?: unknown } | null;
+    if ((parsed?.outcome === "complete" || parsed?.outcome === "blocked")
+        && typeof parsed.summary === "string" && parsed.summary.trim()) {
+      return { outcome: parsed.outcome, summary: parsed.summary };
+    }
+  } catch {
+    // Ordinary final answers also form a work report.
+  }
+  return { outcome: "complete", summary: text };
 }
 
 async function run(dispatch: Dispatch, directory: string): Promise<void> {
@@ -49,7 +63,8 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
     }),
     getSystemPrompt: () => `${dispatch.authority.roleInstructions}\nApproved repository: ${dispatch.target.project.id}\n`
       + `Worktree: ${worktree}\nStarting commit: ${dispatch.target.commit}\n`
-      + "Use the provided tools within this worktree. Report the changes and validation you performed.",
+      + "Use the provided tools within this worktree. Report the changes and validation you performed. "
+      + 'If the work is blocked, end with a JSON object containing "outcome": "blocked" and a "summary" of what is needed.',
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [],
     getAppendSystemPromptSources: () => [],
@@ -60,11 +75,23 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
   const history = join(directory, "sessions");
   await mkdir(history, { mode: 0o700 });
   const sessionManager = SessionManager.create(worktree, history);
+  const bash: BashOperations = {
+    async exec(command, cwd, options) {
+      let exitCode: number | null = null;
+      try {
+        const result = await sandbox.bash.exec(command, cwd, options);
+        exitCode = result.exitCode;
+        return result;
+      } finally {
+        send({ type: "check", check: { command: command.slice(0, 2_000), exitCode } });
+      }
+    },
+  };
   const customTools = [
     headless(createReadToolDefinition(worktree, { operations: sandbox.read, autoResizeImages: false })),
     headless(createEditToolDefinition(worktree, { operations: sandbox.edit })),
     headless(createWriteToolDefinition(worktree, { operations: sandbox.write })),
-    headless(createBashToolDefinition(worktree, { operations: sandbox.bash, exposeSessionEnvironment: false })),
+    headless(createBashToolDefinition(worktree, { operations: bash, exposeSessionEnvironment: false })),
   ].filter((tool) => dispatch.tools.includes(tool.name));
   const { session } = await createAgentSession({
     cwd: worktree, agentDir: directory, model, modelRuntime, thinkingLevel: "off", settingsManager,
@@ -94,6 +121,7 @@ async function run(dispatch: Dispatch, directory: string): Promise<void> {
       throw new Error(detail || "Pi did not complete this run");
     }
     if (last.stopReason === "length") throw new Error("Pi reached its output limit");
+    send({ type: "report", ...report(contentText(last.content)) });
   } finally {
     stop.signal.removeEventListener("abort", abort);
     session.dispose();

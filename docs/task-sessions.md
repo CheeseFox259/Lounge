@@ -73,3 +73,22 @@ lounge task dispatch-decide plan-1 DISPATCH_ID DIGEST approve --json
 ```
 
 重试相同派遣和决定会返回原回执。用 `task events` 按任务游标读取 `dispatch.updated` 和 `dispatch.output` 事件。
+
+## 异步委派与工作回报
+
+在任务对话中说明要委派的目标。Lounge 可查看当前任务的仓库与已关联范围，选用匹配的角色。需要独立审阅时，可用已批准的 Reviewer 范围并要求提供文件、行号和影响。提出派遣后，在 F6 的详情按 F8 批准对应摘要。父任务可继续处理其他事项。
+
+Pi 退出后，完成、阻塞或失败的回报进入原会话。可以在对话里询问回报证据，再决定下一步。启动后断开 TUI 不影响运行。恢复后的历史保留已有结果和被中断的尝试。用 `--retry-of DISPATCH_ID` 指定新尝试替代哪次已经批准的派遣。新尝试使用独立工作树和独立确认，前一尝试晚些收到的结果标记为 `late`。
+
+```sh
+lounge task run-status plan-1 --json
+lounge task event-wait plan-1 --after 15 --dispatch DISPATCH_ID --wait-ms 5000 --json
+lounge task result-read plan-1 --run RUN_ID --json
+lounge task result-publish plan-1 --run RUN_ID --request-id handover-1 --note '下一步补齐审阅清单' --json
+```
+
+`event-wait` 补读同一任务的派遣与结果事件，可选短暂等待。处理完返回页后使用 `lastSeq` 继续。每个运行产生一个 `result.recorded`，引用任务、仓库、派遣、运行和原生会话。已有结果可以用 `result-publish` 转交给原任务并添加备注，同一请求 ID 和内容返回同一回执。
+
+开发宿主可通过任务上下文使用 `run.status`、`dispatch.request`、`event.wait`、`result.read` 和 `result.publish`。`dispatch.request` 保存待人工确认的提案。`result.publish` 引用宿主已结算的结果。回报中 `evidence.git` 是宿主在运行退出后的工作树观察。 `checks` 记录派遣期间实际执行的沙箱命令和退出码。整合时要在选定提交和组合候选上运行所需检查。
+
+角色选择、后台继续工作和返回结果的交互沿用了 Paseo 的编排做法。 [Paseo 编排技能的固定版本](https://github.com/getpaseo/paseo/blob/8be985cb27b6a787e2945df1476c0ed2a22b9a02/skills/paseo/SKILL.md)

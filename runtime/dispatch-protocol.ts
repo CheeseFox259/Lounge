@@ -26,9 +26,10 @@ export type DispatchProposal = {
   target: DispatchTarget;
   authority: DispatchAuthority;
   tools: string[];
+  retryOf?: string;
 };
 
-export type DispatchState = "pending" | "denied" | "stale" | "running" | "complete" | "failed" | "interrupted";
+export type DispatchState = "pending" | "denied" | "stale" | "running" | "complete" | "blocked" | "failed" | "interrupted";
 
 export type DispatchReceipt = {
   id: string;
@@ -55,7 +56,7 @@ export type DispatchEvent =
 
 export type DispatchRequests = {
   "dispatch.propose": { params: { id: string; project?: string; scope: string; role: string;
-    instructions: string; ref?: string; harness?: string }; result: { dispatch: Dispatch } };
+    instructions: string; ref?: string; harness?: string; retryOf?: string }; result: { dispatch: Dispatch } };
   "dispatch.list": { params: { id: string }; result: { dispatches: Dispatch[] } };
   "dispatch.show": { params: { id: string; dispatch: string }; result: { dispatch: Dispatch; output: string } };
   "dispatch.decide": { params: { id: string; dispatch: string; digest: string; decision: "approve" | "deny" };
