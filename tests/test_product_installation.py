@@ -2,20 +2,26 @@ import hashlib
 from http.server import HTTPServer
 import json
 import os
+import platform
 import select
 from pathlib import Path
 import shutil
 import signal
 import stat
+import struct
 import subprocess
 import sys
 import tarfile
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from test_kimi_pdf_capability import OfflineModel, tool_call
+from lounge.contracts import MACOS_DESKTOP, MACOS_NODE
 from lounge.files import File, payload
+from lounge.product import verify_macos_runtime
+from lounge.result import LoungeError
 from tools.skill_resources import folder_hash
 
 
@@ -62,6 +68,33 @@ class ProductInstallationTest(unittest.TestCase):
         with tarfile.open(archive) as distribution:
             distribution.extractall(directory, filter="data")
         return directory
+
+    def test_macos_runtime_checks_binary_architecture_without_a_developer_toolchain(self):
+        architecture = platform.machine()
+        headers = {
+            "arm64": struct.pack("<8I", 0xfeedfacf, 0x0100000c, 0, 2, 0, 0, 0, 0),
+            "x86_64": struct.pack("<8I", 0xfeedfacf, 0x01000007, 3, 2, 0, 0, 0, 0),
+        }
+        library = "Lounge.app/Contents/Frameworks/libnode.127.dylib"
+        for name in (MACOS_NODE, MACOS_DESKTOP, library):
+            target = self.root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(headers[architecture])
+        runtime = {"architecture": architecture, "nodeLibrary": library, "signing": "adhoc"}
+        run = subprocess.run
+
+        def run_with_signed_fixtures(command, **kwargs):
+            if command[0] == "/usr/bin/codesign":
+                return subprocess.CompletedProcess(command, 0, "", "Signature=adhoc\n")
+            return run(command, **kwargs)
+
+        with patch.dict(os.environ, DEVELOPER_DIR=str(self.root / "missing toolchain")), \
+                patch("subprocess.run", side_effect=run_with_signed_fixtures):
+            verify_macos_runtime(self.root, runtime)
+            other = next(header for arch, header in headers.items() if arch != architecture)
+            (self.root / library).write_bytes(other)
+            with self.assertRaisesRegex(LoungeError, "architecture does not match Product Manifest"):
+                verify_macos_runtime(self.root, runtime)
 
     def test_archive_is_verifiable_reproducible_and_allowlisted(self):
         archive, manifest_digest = self.archive("first")

@@ -5,19 +5,22 @@ from pathlib import Path, PurePosixPath
 import platform
 import shlex
 import stat
+from struct import unpack_from
 import subprocess
 import sys
 
 from . import adapters
 from .changes import Change, Operations, file_record
 from .contracts import CHAR_PIN, HOME_TEMPLATES, MACOS_APP, MACOS_DESKTOP, MACOS_NODE, install_receipt, manifest, sha256
-from .files import File, checked_path, digest, inspect_file, json_object, payload, read_document
+from .files import File, checked_path, digest, inspect_file, json_object, payload, read_document, regular_file
 from .layout import Layout, guard_native, overlapping_paths
 from .result import LoungeError, Result
 
 
 MANIFEST = "product-manifest.json"
 RECEIPT = "install-receipt.json"
+# The build accepts thin 64-bit binaries for these two architectures.
+MACH_O_CPU = {"arm64": (0x0100000c, 0), "x86_64": (0x01000007, 3)}
 
 
 def receipt(state: Path) -> dict | None:
@@ -78,10 +81,12 @@ def read_bundle(root: Path) -> tuple[dict, File, dict[str, File]]:
 def verify_macos_runtime(root: Path, runtime: dict) -> None:
     if sys.platform != "darwin" or platform.machine() != runtime["architecture"]:
         raise LoungeError(3, f"This Product requires macOS {runtime['architecture']}")
+    expected = (0xfeedfacf, *MACH_O_CPU[runtime["architecture"]])
     for name in (MACOS_NODE, MACOS_DESKTOP, runtime["nodeLibrary"]):
         target = checked_path(root, name)
-        architectures = macos_tool("/usr/bin/lipo", "-archs", target).stdout.strip()
-        if architectures != runtime["architecture"]:
+        with regular_file(target) as opened:
+            header = opened[0].read(32) if opened is not None else b""
+        if len(header) != 32 or unpack_from("<III", header) != expected:
             raise LoungeError(4, f"Runtime architecture does not match Product Manifest: {target}")
     for name in (MACOS_APP, MACOS_NODE):
         target = checked_path(root, name)
