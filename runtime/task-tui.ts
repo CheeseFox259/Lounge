@@ -2,14 +2,24 @@ import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import {
-  Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
+  HStack, Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
 } from "@earendil-works/pi-tui";
-import { updateMessages, type Project, type Task, type TaskMessage } from "./task-protocol.ts";
+import { updateMessages, type Project, type RepositoryView, type Task, type TaskMessage } from "./task-protocol.ts";
 import { call } from "./task-rpc.ts";
 
 type CatalogEntry = { task: Task } | { project: Project };
-type Page = "catalog" | "conversation" | "project";
+type Page = "catalog" | "conversation" | "project" | "repository-picker";
+const WIDE_TERMINAL = 80;
+const REPOSITORY_REFRESH_MS = 3_000;
+
+function revealSelection(view: ScrollView, index: number): void {
+  const { scrollTop, viewportHeight } = view;
+  if (index < scrollTop) view.scrollTo(index, { disableFollow: true });
+  if (viewportHeight > 0 && index >= scrollTop + viewportHeight) {
+    view.scrollTo(index - viewportHeight + 1, { disableFollow: true });
+  }
+}
 
 function display(value: string): string {
   return value.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "�");
@@ -20,22 +30,31 @@ class TaskTerminal implements Component {
   readonly #homeCommand: readonly string[];
   readonly #tui: TuiAltScreen;
   readonly #input = new Input({ prompt: "Send to Lounge › " });
-  readonly #heading = new Text("");
+  readonly #heading: Component = { invalidate() {}, render: (width) => this.#renderHeading(width) };
   readonly #body = new Text("");
   readonly #footer = new Text("");
   readonly #scroll = new ScrollView({
     invalidate: () => this.#body.invalidate(),
-    render: (width) => this.#page === "catalog" && this.#catalog.length
-      ? this.#catalog.map((entry, index) => {
-        const label = "task" in entry ? `Resume ${entry.task.project.id} · ${entry.task.id}`
-          : `Start · ${entry.project.name} (${entry.project.id})`;
-        return truncateToWidth(display(`${index === this.#selection ? "›" : " "} ${label}`), width);
-      })
-      : this.#body.render(width),
+    render: (width) => this.#renderBody(width),
   }, { primary: true, follow: "end" });
+  readonly #repositoryNavigation = new ScrollView({
+    invalidate() {},
+    render: (width) => this.#renderNavigation(width),
+  }, { follow: "none" });
+  readonly #scopeInput = new Input({ prompt: "Approved scope ID › " });
   readonly #messages = new Map<string, TaskMessage>();
   #catalog: CatalogEntry[] = [];
   #selection = 0;
+  #repositories: RepositoryView[] = [];
+  #pendingApprovals = 0;
+  #repositoryRead = 0;
+  #lastRepositoryRead = 0;
+  #groupSelection = 0;
+  #activeRepository?: string;
+  #navigating = false;
+  #repositoryPicker: Project[] = [];
+  #pickerOrigin: Page = "conversation";
+  #editingScope = false;
   #lastSeq = 0;
   #page: Page = "catalog";
   #task?: Task;
@@ -55,15 +74,27 @@ class TaskTerminal implements Component {
     this.#tui = new TuiAltScreen(new ProcessTerminal(), true);
     const input = this.#input;
     const editor: Component = {
-      invalidate: () => input.invalidate(),
-      render: (width) => this.#page === "conversation" ? input.render(width) : [],
+      invalidate: () => { input.invalidate(); this.#scopeInput.invalidate(); },
+      render: (width) => {
+        if (this.#navigating && width < WIDE_TERMINAL) return [];
+        if (this.#editingScope) return this.#scopeInput.render(width);
+        return this.#page === "conversation" ? input.render(width) : [];
+      },
     };
+    const body = new HStack([
+      { component: this.#repositoryNavigation, basis: 20, grow: 1,
+        visible: ({ width }) => this.#hasGroups() && (width >= WIDE_TERMINAL || this.#navigating) },
+      { component: this.#scroll, basis: 29, grow: 4,
+        visible: ({ width }) => width >= WIDE_TERMINAL || !this.#navigating },
+    ], { gap: 2 });
     this.#tui.setLayoutRoot(new VStack([
-      this.#heading, { component: this.#scroll, basis: 1, grow: 1 }, this.#footer, editor,
+      this.#heading, { component: body, basis: 1, grow: 1 }, this.#footer, editor,
     ]));
     input.onSubmit = (text) => void this.#send(text.trim());
+    this.#scopeInput.onSubmit = (value) => void this.#linkScope(value.trim());
     this.#tui.setFocus(this);
     input.focused = true;
+    this.#scopeInput.focused = true;
   }
 
   async run(id: string, project: string): Promise<void> {
@@ -100,6 +131,7 @@ class TaskTerminal implements Component {
     this.#catalog = [...tasks.map((task) => ({ task })), ...projects.map((project) => ({ project }))];
     this.#selection = 0;
     this.#page = "catalog";
+    this.#navigating = false;
     this.#scroll.scrollTo(0, { disableFollow: true });
   }
 
@@ -115,9 +147,72 @@ class TaskTerminal implements Component {
     for (const message of messages) this.#messages.set(message.id, message);
     this.#lastSeq = lastSeq;
     this.#page = "conversation";
+    this.#navigating = false;
+    this.#editingScope = false;
+    this.#groupSelection = 0;
+    this.#activeRepository = undefined;
     this.#input.setValue("");
     this.#attempt = undefined;
     this.#scroll.scrollToEnd();
+    await this.#readRepositories(task);
+  }
+
+  async #readRepositories(task = this.#task): Promise<void> {
+    if (!task) return;
+    const read = ++this.#repositoryRead;
+    this.#lastRepositoryRead = Date.now();
+    const view = await call(this.#socket, "repositories", { id: task.id });
+    if (this.#task !== task || this.#repositoryRead !== read) return;
+    this.#repositories = view.repositories;
+    this.#pendingApprovals = view.pendingApprovals;
+  }
+
+  async #refreshRepositoryView(): Promise<void> {
+    const task = this.#task;
+    try {
+      await this.#readRepositories(task);
+    } catch (error) {
+      if (this.#task === task) this.#notice = error instanceof Error ? error.message : "Unable to refresh repositories";
+    }
+    if (this.#task === task) this.#render();
+  }
+
+  #hasGroups(): boolean {
+    return this.#page === "conversation" || this.#page === "project";
+  }
+
+  #selectedRepository(): RepositoryView | undefined {
+    return this.#repositories.find(({ project }) => project.id === this.#activeRepository) ?? this.#repositories[0];
+  }
+
+  async #pickRepository(): Promise<void> {
+    const { projects } = await call(this.#socket, "projects");
+    const current = new Set(this.#repositories.map(({ project }) => project.id));
+    this.#repositoryPicker = projects.filter((project) => !current.has(project.id));
+    this.#pickerOrigin = this.#page;
+    this.#page = "repository-picker";
+    this.#navigating = false;
+    this.#selection = 0;
+    this.#scroll.scrollTo(0, { disableFollow: true });
+  }
+
+  async #addRepository(project: string): Promise<void> {
+    if (!this.#task) return;
+    await call(this.#socket, "add-repository", { id: this.#task.id, project });
+    await this.#readRepositories();
+    this.#page = this.#pickerOrigin;
+    this.#scroll.scrollToEnd();
+  }
+
+  async #linkScope(scope: string): Promise<void> {
+    const repository = this.#selectedRepository();
+    const task = this.#task;
+    if (!repository || !task || !scope) return;
+    await this.#navigate(async () => {
+      await call(this.#socket, "link-scope", { id: task.id, project: repository.project.id, scope });
+      await this.#readRepositories();
+      this.#editingScope = false;
+    });
   }
 
   async #poll(): Promise<void> {
@@ -131,6 +226,11 @@ class TaskTerminal implements Component {
         if (event.seq > this.#lastSeq) updateMessages(this.#messages, event);
       }
       this.#lastSeq = lastSeq;
+      if (this.#connectionError || events.some((event) => event.type.startsWith("repository."))) {
+        await this.#readRepositories(task);
+      } else if (this.#page === "project" && Date.now() - this.#lastRepositoryRead >= REPOSITORY_REFRESH_MS) {
+        void this.#refreshRepositoryView();
+      }
       if (events.length || this.#connectionError) {
         this.#connectionError = "";
         this.#render();
@@ -188,7 +288,7 @@ class TaskTerminal implements Component {
     if (!cli) return;
     this.#homeOpen = true;
     this.#tui.stop({ preserveScreen: true });
-    const project = this.#page === "catalog" ? undefined : this.#task?.project.path;
+    const project = this.#hasGroups() ? this.#selectedRepository()?.project.path : undefined;
     const child = spawn(cli, [...args, "tui", ...(project ? ["--project", project] : [])], { stdio: "inherit" });
     child.once("close", (code) => {
       this.#homeOpen = false;
@@ -197,62 +297,140 @@ class TaskTerminal implements Component {
       this.#tui.start();
       this.#render();
       this.#tui.renderNow(true);
+      void this.#refreshRepositoryView();
     });
     child.once("error", () => { this.#notice = "Home controls could not open"; });
   }
 
+  #handleGroupInput(data: string): void {
+    if (matchesKey(data, "escape") || matchesKey(data, "tab")) this.#navigating = false;
+    if (matchesKey(data, "up")) this.#groupSelection = Math.max(0, this.#groupSelection - 1);
+    if (matchesKey(data, "down")) this.#groupSelection = Math.min(this.#repositories.length, this.#groupSelection + 1);
+    revealSelection(this.#repositoryNavigation, this.#groupSelection + 1);
+    if (matchesKey(data, "enter")) {
+      this.#activeRepository = this.#repositories[this.#groupSelection - 1]?.project.id;
+      this.#page = this.#activeRepository ? "project" : "conversation";
+      this.#navigating = false;
+      if (this.#activeRepository) {
+        this.#scroll.scrollTo(0, { disableFollow: true });
+        void this.#refreshRepositoryView();
+      } else this.#scroll.scrollToEnd();
+    }
+  }
+
+  #handleCatalogInput(data: string): void {
+    const choosingRepository = this.#page === "repository-picker";
+    const entries = choosingRepository ? this.#repositoryPicker : this.#catalog;
+    if (matchesKey(data, "up")) this.#selection = Math.max(0, this.#selection - 1);
+    if (matchesKey(data, "down")) this.#selection = Math.min(Math.max(0, entries.length - 1), this.#selection + 1);
+    revealSelection(this.#scroll, this.#selection);
+    if (!matchesKey(data, "enter")) return;
+    if (choosingRepository) {
+      const selected = this.#repositoryPicker[this.#selection];
+      if (selected) void this.#navigate(() => this.#addRepository(selected.id));
+    } else {
+      const selected = this.#catalog[this.#selection];
+      if (selected) void this.#navigate(() => "task" in selected
+        ? this.#open(selected.task.id) : this.#start(selected.project.id));
+    }
+  }
+
   handleInput(data: string): void {
     if (matchesKey(data, "ctrl+c") || (this.#page === "catalog" && data === "q")) return this.#exit();
-    if (matchesKey(data, "f3")) return this.#openHome();
-    if (matchesKey(data, "escape")) {
-      if (this.#page === "project") this.#page = "conversation";
+    if (this.#editingScope) {
+      if (matchesKey(data, "escape")) this.#editingScope = false;
+      else this.#scopeInput.handleInput(data);
+    } else if (matchesKey(data, "f3")) return this.#openHome();
+    else if (this.#navigating) this.#handleGroupInput(data);
+    else if (matchesKey(data, "tab") && this.#hasGroups()) this.#navigating = true;
+    else if (matchesKey(data, "f4") && this.#hasGroups()) void this.#navigate(() => this.#pickRepository());
+    else if (matchesKey(data, "escape")) {
+      if (this.#page === "repository-picker") this.#page = this.#pickerOrigin;
+      else if (this.#page === "project") { this.#page = "conversation"; this.#scroll.scrollToEnd(); }
       else if (this.#page === "conversation") void this.#navigate(() => this.#loadCatalog());
-    } else if (this.#page === "catalog") {
-      if (matchesKey(data, "up")) this.#selection = Math.max(0, this.#selection - 1);
-      if (matchesKey(data, "down")) this.#selection = Math.min(Math.max(0, this.#catalog.length - 1), this.#selection + 1);
-      const { scrollTop, viewportHeight } = this.#scroll;
-      if (this.#selection < scrollTop) this.#scroll.scrollTo(this.#selection, { disableFollow: true });
-      if (viewportHeight > 0 && this.#selection >= scrollTop + viewportHeight) {
-        this.#scroll.scrollTo(this.#selection - viewportHeight + 1, { disableFollow: true });
-      }
-      if (matchesKey(data, "enter")) {
-        const selected = this.#catalog[this.#selection];
-        if (selected) void this.#navigate(() => "task" in selected
-          ? this.#open(selected.task.id) : this.#start(selected.project.id));
-      }
+    } else if (this.#page === "catalog" || this.#page === "repository-picker") {
+      this.#handleCatalogInput(data);
     } else if (this.#page === "conversation") {
-      if (matchesKey(data, "f2")) this.#page = "project";
-      else if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      if (matchesKey(data, "f2")) {
+        this.#page = "project";
+        this.#scroll.scrollTo(0, { disableFollow: true });
+        void this.#refreshRepositoryView();
+      } else if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
       else if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
       else this.#input.handleInput(data);
+    } else if (this.#page === "project") {
+      if (matchesKey(data, "f7")) { this.#editingScope = true; this.#scopeInput.setValue(""); }
+      if (matchesKey(data, "pageUp")) this.#tui.scrollBy(-8);
+      if (matchesKey(data, "pageDown")) this.#tui.scrollBy(8);
+      if (data === "r") void this.#refreshRepositoryView();
     }
     this.#render();
   }
 
+  #renderBody(width: number): readonly string[] {
+    const labels = this.#page === "catalog" ? this.#catalog.map((entry) => "task" in entry
+      ? `Resume ${entry.task.project.id} · ${entry.task.id}`
+      : `Start · ${entry.project.name} (${entry.project.id})`)
+      : this.#page === "repository-picker" ? this.#repositoryPicker.map((project) => `${project.name} (${project.id})`)
+      : [];
+    if (!labels.length) return this.#body.render(width);
+    return labels.map((label, index) => truncateToWidth(display(`${index === this.#selection ? "›" : " "} ${label}`), width));
+  }
+
+  #renderNavigation(width: number): readonly string[] {
+    const labels = ["Task conversation", ...this.#repositories.map(({ project, state }) => `Repository ${project.id} · ${state}`)];
+    return ["Repositories", ...labels.map((label, index) =>
+      truncateToWidth(display(`${this.#navigating && index === this.#groupSelection ? "›" : " "} ${label}`), width))];
+  }
+
+  #renderHeading(width: number): readonly string[] {
+    if (!this.#task || this.#page === "catalog") {
+      return [truncateToWidth("Agent Lounge · Tasks and registered projects", width)];
+    }
+    const task = `Task ${this.#task.id}`;
+    const counts = `${this.#repositories.length} repositories · ${this.#pendingApprovals} pending approvals`;
+    const compactCounts = `${this.#repositories.length} repos · ${this.#pendingApprovals} pending`;
+    const combined = `${counts} · ${task}`;
+    const lines = combined.length <= width ? [combined] : [counts.length <= width ? counts : compactCounts, task];
+    if (this.#page === "repository-picker") lines.push("Add registered repository");
+    return lines.map((line) => truncateToWidth(display(line), width));
+  }
+
   #render(): void {
-    const heading = this.#task && this.#page !== "catalog"
-      ? `Agent Lounge · ${this.#task.project.id} · Task ${this.#task.id}`
-      : "Agent Lounge · Tasks and registered projects";
     let body: string;
     let help: string;
     if (this.#page === "catalog") {
       body = "No registered projects. Register one with lounge project add.";
       help = "↑/↓ Choose · Enter Open · F3 Home & Approvals · Ctrl+C Exit";
-    } else if (this.#page === "project" && this.#task) {
-      const { project } = this.#task;
-      body = [project.name, `Registration  ${project.id}`, `Location  ${project.path}`,
-        `Git root  ${project.gitRoot ?? "Unavailable"}`, `Guidance  ${project.guidance ?? "None registered"}`].join("\n");
-      help = "Esc Conversation · Ctrl+C Disconnect";
+    } else if (this.#page === "repository-picker") {
+      body = "All registered repositories are already part of this task.";
+      help = "↑/↓ Choose · Enter Add repository · Esc Return";
+    } else if (this.#page === "project") {
+      const repository = this.#selectedRepository();
+      const project = repository?.project;
+      const scopes = repository?.scopes.map((scope) => [
+        `${scope.id} · ${scope.harness} / ${scope.role} · ${scope.state}`,
+        `Requested ${scope.operations.join(", ") || "none"} · Effective ${scope.effectiveOperations.join(", ") || "none"}${
+          scope.enforcement === "advisory" ? " (advisory)" : ""}`,
+        scope.diagnostic,
+      ].filter(Boolean).join("\n")).join("\n\n");
+      body = project ? [
+        `Repository ${project.id}`, `Status  ${repository.state}`, repository.diagnostic,
+        `Location  ${project.path}`, `Git root  ${project.gitRoot ?? "Unavailable"}`,
+        project.worktree?.path ? `Worktree  ${project.worktree.path}` : undefined,
+        `Guidance  ${project.guidance ?? "None registered"}`, "", scopes || "No approved task scope linked",
+      ].filter((line) => line !== undefined).join("\n") : "No registered repository";
+      help = this.#editingScope ? "Enter Link scope · Esc Cancel" : "Tab Repositories · F7 Link scope · R Refresh · Esc Conversation";
     } else {
       body = [...this.#messages.values()].map(({ role, status, text, diagnostic }) => {
         const name = role === "user" ? "You" : "Lounge";
         const state = status === "complete" ? "" : ` · ${status}`;
         return `${name}${state}\n${text}${diagnostic ? `\n${diagnostic}` : ""}`;
       }).join("\n\n");
-      help = "F2 Project · F3 Home & Approvals · Esc Tasks · Ctrl+C Disconnect";
+      help = "Tab Repositories · F4 Add · F2 Details · F3 Home · Esc Tasks";
     }
+    if (this.#navigating) help = "↑/↓ Choose · Enter Open · Tab Return";
     const width = process.stdout.columns || 80;
-    this.#heading.setText(truncateToWidth(display(heading), width));
     this.#body.setText(display(body));
     this.#footer.setText(truncateToWidth(display(this.#connectionError || this.#notice || help), width));
     this.#tui.requestRender();

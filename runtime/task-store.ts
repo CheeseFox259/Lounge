@@ -3,7 +3,8 @@ import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
-  CuckooNotice, MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
+  CuckooNotice, MessageReceipt, Project, RepositoryMembership, RepositoryScope, Task, TaskEvent, TaskEventData,
+  TaskMessage, TaskSnapshot,
 } from "./task-protocol.ts";
 
 type TaskRow = { id: string; project: string; created_at: number };
@@ -49,6 +50,16 @@ export class TaskStore {
       CREATE TABLE IF NOT EXISTS task_turn (
         task_id TEXT PRIMARY KEY REFERENCES task(id), assistant_id TEXT NOT NULL
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS task_repository (
+        task_id TEXT NOT NULL REFERENCES task(id), project_id TEXT NOT NULL, project TEXT NOT NULL,
+        PRIMARY KEY(task_id, project_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS task_repository_scope (
+        scope_id TEXT PRIMARY KEY COLLATE NOCASE, task_id TEXT NOT NULL, project_id TEXT NOT NULL, evidence TEXT NOT NULL,
+        FOREIGN KEY(task_id, project_id) REFERENCES task_repository(task_id, project_id)
+      ) STRICT;
+      INSERT OR IGNORE INTO task_repository(task_id, project_id, project)
+        SELECT id, json_extract(project, '$.id'), project FROM task;
     `);
     this.#transaction(() => {
       const pending = this.#db.prepare("SELECT task_id, assistant_id FROM task_turn").all() as
@@ -86,6 +97,7 @@ export class TaskStore {
       }
       const createdAt = Date.now();
       this.#db.prepare("INSERT INTO task VALUES (?, ?, ?)").run(id, JSON.stringify(project), createdAt);
+      this.#db.prepare("INSERT INTO task_repository VALUES (?, ?, ?)").run(id, project.id, JSON.stringify(project));
       this.append(id, { type: "task.opened" });
       return { id, project, createdAt };
     });
@@ -99,6 +111,53 @@ export class TaskStore {
   list(): Task[] {
     const rows = this.#db.prepare("SELECT * FROM task ORDER BY created_at DESC, id").all() as TaskRow[];
     return rows.map(decodeTask);
+  }
+
+  repositories(id: string): RepositoryMembership[] {
+    if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+    const rows = this.#db.prepare("SELECT project_id, project FROM task_repository WHERE task_id = ? ORDER BY rowid")
+      .all(id) as { project_id: string; project: string }[];
+    const scopeRows = this.#db.prepare("SELECT project_id, evidence FROM task_repository_scope WHERE task_id = ? ORDER BY scope_id")
+      .all(id) as { project_id: string; evidence: string }[];
+    const scopes = new Map<string, RepositoryScope[]>();
+    for (const row of scopeRows) {
+      const entries = scopes.get(row.project_id) ?? [];
+      entries.push(JSON.parse(row.evidence) as RepositoryScope);
+      scopes.set(row.project_id, entries);
+    }
+    return rows.map((row) => ({ project: JSON.parse(row.project) as Project, scopes: scopes.get(row.project_id) ?? [] }));
+  }
+
+  repository(id: string, projectId: string): RepositoryMembership {
+    const repository = this.repositories(id).find(({ project }) => project.id.toLowerCase() === projectId.toLowerCase());
+    if (!repository) throw new TaskError(3, `Repository ${projectId} is not part of task ${id}`);
+    return repository;
+  }
+
+  addRepository(id: string, project: Project): RepositoryMembership {
+    if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
+    return this.#transaction(() => {
+      const { changes } = this.#db.prepare("INSERT OR IGNORE INTO task_repository VALUES (?, ?, ?)")
+        .run(id, project.id, JSON.stringify(project));
+      if (changes) this.append(id, { type: "repository.added", projectId: project.id });
+      return this.repository(id, project.id);
+    });
+  }
+
+  linkRepositoryScope(id: string, scope: RepositoryScope): void {
+    const projectId = this.repository(id, scope.projectId).project.id;
+    this.#transaction(() => {
+      const previous = this.#db.prepare("SELECT task_id, project_id, evidence FROM task_repository_scope WHERE scope_id = ?")
+        .get(scope.id) as { task_id: string; project_id: string; evidence: string } | undefined;
+      if (previous && (previous.task_id !== id || previous.project_id !== projectId)) {
+        throw new TaskError(4, `Scope ${scope.id} is already linked to another task or repository`);
+      }
+      if (previous?.evidence === JSON.stringify(scope)) return;
+      this.#db.prepare(`INSERT INTO task_repository_scope VALUES (?, ?, ?, ?)
+        ON CONFLICT(scope_id) DO UPDATE SET scope_id = excluded.scope_id, evidence = excluded.evidence`)
+        .run(scope.id, id, projectId, JSON.stringify(scope));
+      this.append(id, { type: "repository.scope-linked", projectId, scopeId: scope.id });
+    });
   }
 
   append(id: string, event: TaskEventData): void {

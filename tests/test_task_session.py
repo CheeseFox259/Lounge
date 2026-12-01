@@ -50,9 +50,9 @@ class TaskSessionTest(unittest.TestCase):
         self.assertEqual(process.stderr, "")
         return json.loads(process.stdout)["facts"]
 
-    def terminal(self, *args, height=24):
+    def terminal(self, *args, height=24, width=100):
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, 100, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         try:
             process = subprocess.Popen([CLI, "--home", self.home, *args], cwd=self.root, env=self.env,
                                        stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
@@ -308,3 +308,93 @@ class TaskSessionTest(unittest.TestCase):
         snapshot = self.command("task", "show", identity)
         self.assertEqual(snapshot["messages"][-1]["status"], "interrupted")
         self.assertEqual(len(self.requests), 1)
+
+    def register_second_repository(self):
+        repo = self.root / "second"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", repo], check=True)
+        command = ("project", "add", "other", "--path", str(repo))
+        self.apply_plan(*command)
+        return repo
+
+    def apply_plan(self, *args):
+        plan = self.command(*args)["plan"]
+        self.command(*args, "--apply", plan["digest"])
+
+    def test_one_task_keeps_approved_repository_scopes_isolated_after_a_grant_is_revoked(self):
+        other = self.register_second_repository()
+        self.addCleanup(lambda: self.command("task", "stop"))
+        self.command("task", "start", "demo", "--id", "shared")
+        self.command("task", "add-repository", "shared", "other")
+        for repo, scope in (("demo", "demo-dev"), ("other", "other-dev")):
+            self.apply_plan("project", "grant", repo, "--harness", "pi", "--operation", "read")
+            self.apply_plan("door", "scope", scope, "--project", repo, "--harness", "pi",
+                            "--role", "reviewer", "--operation", "read")
+
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "demo-dev", code=4)
+        self.command("task", "link-scope", "shared", "--project", "demo", "--scope", "demo-dev")
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "other-dev")
+        self.command("task", "start", "demo", "--id", "undesired")
+        self.command("task", "link-scope", "undesired", "--project", "demo", "--scope", "demo-dev", code=4)
+        self.command("task", "stop")
+
+        repositories = self.command("task", "repositories", "shared")["repositories"]
+        self.assertEqual([(row["project"]["id"], row["project"]["gitRoot"], row["scopes"][0]["effectiveOperations"])
+                          for row in repositories], [("demo", str(self.repo), ["read"]), ("other", str(other), ["read"])])
+
+        self.apply_plan("project", "revoke", "demo", "--harness", "pi")
+        repositories = self.command("task", "repositories", "shared")["repositories"]
+        demo, second = (row["scopes"][0] for row in repositories)
+        self.assertEqual((demo["state"], demo["effectiveOperations"]), ("blocked", []))
+        self.assertEqual((second["state"], second["effectiveOperations"]), ("current", ["read"]))
+        self.command("task", "add-repository", "undesired", "other")
+        self.apply_plan("door", "scope", "OTHER-dev", "--project", "other", "--harness", "pi",
+                        "--role", "reviewer", "--operation", "read")
+        self.command("task", "link-scope", "undesired", "--project", "other", "--scope", "OTHER-dev", code=4)
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "OTHER-dev")
+        child = other / "child"
+        child.mkdir()
+        subprocess.run(["git", "init", "-q", child], check=True)
+        self.apply_plan("project", "add", "child", "--path", str(child))
+        self.command("task", "link-scope", "shared", "--project", "other", "--scope", "OTHER-dev", code=4)
+
+        repositories = self.command("task", "repositories", "shared")["repositories"]
+        self.assertEqual(repositories[1]["scopes"][0]["effectiveOperations"], [])
+
+    def test_repository_groups_remain_visible_on_wide_and_can_switch_on_narrow(self):
+        other = self.register_second_repository()
+        self.addCleanup(lambda: self.command("task", "stop"))
+        self.command("task", "start", "demo", "--id", "grouped")
+
+        wide = self.terminal("task", "connect", "grouped", width=105)
+        self.expect(wide, "Task conversation")
+        os.write(wide[1], b"\x1bOS")
+        self.expect(wide, "Add registered repository")
+        os.write(wide[1], b"\r")
+        self.expect(wide, "2 repositories · 0 pending approvals")
+        os.write(wide[1], b"\t\x1b[B\x1b[B\r")
+        self.expect(wide, f"/{other.name}")
+        self.apply_plan("project", "grant", "other", "--harness", "pi", "--operation", "read")
+        self.apply_plan("door", "scope", "from-tui", "--project", "other", "--harness", "pi",
+                        "--role", "reviewer", "--operation", "read")
+        os.write(wide[1], b"\x1b[18~")
+        self.expect(wide, "Approved scope ID")
+        os.write(wide[1], b"from-tui\r")
+        self.expect(wide, "Effective read (advisory)")
+        (other / "GUIDANCE.md").write_text("Updated repository guidance\n")
+        self.apply_plan("project", "update", "other", "--guidance", "GUIDANCE.md")
+        self.expect(wide, "GUIDANCE.md")
+        self.apply_plan("project", "revoke", "other", "--harness", "pi")
+        self.expect(wide, "Effective none")
+
+        narrow = self.terminal("task", "connect", "grouped", width=46)
+        self.expect(narrow, "2 repositories · 0 pending approvals")
+        os.write(narrow[1], b"\t")
+        self.expect(narrow, "Task conversation")
+        os.write(narrow[1], b"\x1b[B\x1b[B\r")
+        self.expect(narrow, "Git root")
+
+        compact = self.terminal("task", "connect", "grouped", width=28)
+        self.expect(compact, "2 repos · 0 pending")
+        os.write(compact[1], b"\x1bOS")
+        self.expect(compact, "Add registered repository")
