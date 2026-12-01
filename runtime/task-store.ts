@@ -221,10 +221,10 @@ export class TaskStore {
     return true;
   }
 
-  events(id: string, after: number): { events: TaskEvent[]; lastSeq: number } {
+  events(id: string, after: number, limit = -1): { events: TaskEvent[]; lastSeq: number } {
     if (!this.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
-    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq")
-      .all(id, after) as EventRow[];
+    const rows = this.#db.prepare("SELECT seq, at, payload FROM task_event WHERE task_id = ? AND seq > ? ORDER BY seq LIMIT ?")
+      .all(id, after, limit) as EventRow[];
     const events = rows.map(({ seq, at, payload }) => ({
       ...(JSON.parse(payload) as TaskEventData), seq, at, taskId: id,
     }));

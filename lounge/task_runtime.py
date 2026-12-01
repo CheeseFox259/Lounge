@@ -163,6 +163,7 @@ def add_commands(commands, flags):
         ("tool-save", "Save a task tool definition from a JSON file"),
         ("tool-invoke", "Invoke an exact task tool revision"),
         ("tool-receipt", "Read task tool invocation receipts"),
+        ("tool-continue", "Continue an interrupted task tool invocation"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=description)
         parser.add_argument("id")
@@ -178,6 +179,9 @@ def add_commands(commands, flags):
             parser.add_argument("--request-id")
         if action == "tool-receipt":
             parser.add_argument("--invocation-id")
+        if action == "tool-continue":
+            parser.add_argument("invocation_id")
+            parser.add_argument("--request-id", required=True)
 
 
 def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
@@ -405,6 +409,8 @@ def _tool_params(args) -> dict:
                            if key in definition})
         if args.action == "tool-invoke":
             params.update(input=json.loads(args.input), requestId=args.request_id or str(uuid4()))
+        if args.action == "tool-continue":
+            params["requestId"] = args.request_id
     except (OSError, ValueError) as error:
         raise LoungeError(2, f"Could not read task tool JSON: {error}") from error
     return params
