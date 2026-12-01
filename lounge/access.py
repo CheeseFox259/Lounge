@@ -12,13 +12,14 @@ from .projects import (Index, Project, catalog_precondition, find, home_operatio
 from .result import LoungeError, Result
 
 
-PERMISSIONS = {"read", "write", "shell"}
+PROJECT_OPERATIONS = {"read", "write", "shell"}
+PERMISSIONS = PROJECT_OPERATIONS | {"service"}
 ROLES = {
-    "minimal-coding": PERMISSIONS,
-    "daily-coding": PERMISSIONS,
+    "minimal-coding": PROJECT_OPERATIONS,
+    "daily-coding": PROJECT_OPERATIONS,
     "reviewer": {"read"},
-    "frontend": PERMISSIONS,
-    "backend": PERMISSIONS,
+    "frontend": PROJECT_OPERATIONS,
+    "backend": PROJECT_OPERATIONS,
     "project-manager": {"read", "write"},
     "researcher": {"read", "shell"},
 }
@@ -235,6 +236,9 @@ def permission_facts(layout: Layout, project: Project, harness: str, task: str, 
             task_scope = operations_list(recorded["operations"])
             preset_revision = recorded.get("presetRevision")
     role_scope = role_permissions(layout, role, preset_revision)
+    if "read" in role_scope and "service" in (task_scope | device):
+        # Service is a managed task tool permission. It never installs a native tool.
+        role_scope = role_scope | {"service"}
     effective = device & task_scope & role_scope if binding != "drift" and Path(project.path).is_dir() else set()
     # These entries constrain managed launch requests. They provide no native enforcement observation.
     state = "advisory" if effective else "unknown"

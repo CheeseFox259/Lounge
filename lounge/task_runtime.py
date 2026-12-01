@@ -160,12 +160,25 @@ def add_commands(commands, flags):
         ("tool-invoke", "Invoke an exact task tool revision"),
         ("tool-receipt", "Read task tool invocation receipts"),
         ("tool-continue", "Continue an interrupted task tool invocation"),
+        ("tool-capabilities", "Inspect current capabilities of an exact task tool revision"),
+        ("tool-grant", "Grant one directory, reviewed script, or service endpoint to an exact revision"),
+        ("tool-revoke", "Revoke a named capability on an exact revision"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=description)
         parser.add_argument("id")
-        if action in {"tool-show", "tool-invoke"}:
+        if action in {"tool-show", "tool-invoke", "tool-capabilities", "tool-grant", "tool-revoke"}:
             parser.add_argument("tool_id")
-            parser.add_argument("--revision", type=int, required=action == "tool-invoke")
+            parser.add_argument("--revision", type=int, required=action != "tool-show")
+        if action == "tool-interface":
+            parser.add_argument("--tool-id")
+            parser.add_argument("--revision", type=int)
+        if action in {"tool-grant", "tool-revoke"}:
+            parser.add_argument("--name", required=True)
+        if action == "tool-grant":
+            parser.add_argument("--project", required=True)
+            parser.add_argument("--scope", required=True)
+            parser.add_argument("--kind", required=True, choices=("directory", "script", "service"))
+            parser.add_argument("--target", required=True, help="project-relative directory/script path, or fixed HTTPS URL")
         if action == "tool-save":
             parser.add_argument("definition", type=Path)
             parser.add_argument("--tool-id")
@@ -389,7 +402,7 @@ def run(layout: Layout, args) -> Result | None:
 
 def _tool_params(args) -> dict:
     keys = {"tool_id": "toolId", "revision": "revision", "base_revision": "baseRevision",
-            "invocation_id": "invocationId"}
+            "invocation_id": "invocationId", **{key: key for key in ("project", "scope", "kind", "name", "target")}}
     params = {"id": args.id, **{name: getattr(args, key) for key, name in keys.items()
                                   if getattr(args, key, None) is not None}}
     try:

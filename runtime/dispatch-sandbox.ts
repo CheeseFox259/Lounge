@@ -17,7 +17,7 @@ function profile(worktree: string, writable: boolean, processes: boolean): strin
   return [
     "(version 1)", "(deny default)",
     `(allow process-exec sysctl-read ${processes ? "process-fork" : ""})`,
-    `(allow file-read-metadata ${ancestors.join(" ")})`,
+    ancestors.length ? `(allow file-read-metadata ${ancestors.join(" ")})` : "",
     '(allow file-read* (literal "/") (subpath "/System/Library") (subpath "/Library/Apple/System")',
     ' (subpath "/usr/lib") (subpath "/usr/bin") (subpath "/bin") (literal "/dev/null") (literal "/dev/urandom")',
     ` (literal "/private/etc/localtime") ${directory})`,
@@ -27,7 +27,8 @@ function profile(worktree: string, writable: boolean, processes: boolean): strin
   ].join(" ");
 }
 
-type ProcessOptions = { signal?: AbortSignal; timeout: number; input?: string; onData: (data: Buffer) => void };
+type ProcessOptions = { signal?: AbortSignal; timeout: number; input?: string; onData: (data: Buffer) => void;
+  onErrorData?: (data: Buffer) => void };
 type ProcessResult = { exitCode: number | null };
 
 export class WorktreeSandbox {
@@ -75,6 +76,11 @@ export class WorktreeSandbox {
     return this.#tool(["/bin/cat", path]);
   }
 
+  runReviewedScript(source: string): Promise<Buffer> {
+    if (this.#writable) throw new Error("Reviewed scripts require a read-only sandbox");
+    return this.#tool([shell, "--noprofile", "--norc", "-s"], source);
+  }
+
   async #inside(path: string, missing: boolean): Promise<void> {
     const suffix = relative(this.#worktree, path);
     if (!isAbsolute(path) || suffix === ".." || suffix.startsWith(`..${sep}`) || isAbsolute(suffix)
@@ -104,19 +110,22 @@ export class WorktreeSandbox {
 
   async #tool(args: string[], input?: string): Promise<Buffer> {
     const chunks: Buffer[] = [];
+    const errors: Buffer[] = [];
     const limit = new AbortController();
     let total = 0;
+    const collect = (destination: Buffer[]) => (data: Buffer) => {
+      total += data.length;
+      if (total > 2 * 1024 * 1024) limit.abort(new Error("Confined tool output exceeds 2 MiB"));
+      else destination.push(data);
+    };
     const result = await this.#process(this.#toolProfile, args, {
-      timeout: 10, input, signal: limit.signal,
-      onData: (data) => {
-        total += data.length;
-        if (total > 2 * 1024 * 1024) limit.abort(new Error("File read exceeds 2 MiB"));
-        else chunks.push(data);
-      },
+      timeout: 10, input, signal: limit.signal, onData: collect(chunks), onErrorData: collect(errors),
     });
-    const buffer = Buffer.concat(chunks);
-    if (result.exitCode !== 0) throw new Error(buffer.toString().trim().slice(0, 1000) || "Confined file operation failed");
-    return buffer;
+    if (result.exitCode !== 0) {
+      const message = Buffer.concat(errors.length ? errors : chunks).toString().trim().slice(0, 1000);
+      throw new Error(message || "Confined command failed");
+    }
+    return Buffer.concat(chunks);
   }
 
   #process(policy: string, args: string[], options: ProcessOptions): Promise<ProcessResult> {
@@ -138,14 +147,14 @@ export class WorktreeSandbox {
         }
       };
       let size = 0;
-      const forward = (data: Buffer) => {
+      const forward = (receive: (data: Buffer) => void) => (data: Buffer) => {
         size += data.length;
         if (size > 4 * 1024 * 1024) terminate();
-        else options.onData(data);
+        else receive(data);
       };
       signal.addEventListener("abort", terminate, { once: true });
-      child.stdout?.on("data", forward);
-      child.stderr?.on("data", forward);
+      child.stdout?.on("data", forward(options.onData));
+      child.stderr?.on("data", forward(options.onErrorData ?? options.onData));
       child.stdin?.on("error", () => {});
       child.stdin?.end(options.input);
       child.once("error", reject);

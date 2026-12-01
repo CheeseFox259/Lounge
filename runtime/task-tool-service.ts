@@ -2,12 +2,14 @@ import { readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
 import { compile } from "@earendil-works/pi-schema";
 import { TaskError, taskId } from "./task-protocol.ts";
+import type { TaskToolCapabilities } from "./task-tool-capabilities.ts";
 import { boundedToolJson, checkToolSource, CodemodeTaskToolExecutor, TOOL_HOST_API_VERSION, toolDiagnostic } from "./task-tool-executor.ts";
 import type { TaskToolMethod, TaskToolRequests, ToolCaller, ToolInvocation, ToolSchema, ToolVersion } from "./task-tool-protocol.ts";
 import type { TaskStore } from "./task-store.ts";
 
 export const taskToolSkill = readFileSync(new URL("../skills/local/task-tools/SKILL.md", import.meta.url), "utf8");
-const methods = ["tool.interface", "tool.list", "tool.show", "tool.save", "tool.invoke", "tool.receipt", "tool.continue"] as const;
+const methods = ["tool.interface", "tool.list", "tool.catalog", "tool.show", "tool.save", "tool.invoke", "tool.receipt", "tool.continue",
+  "tool.capabilities", "tool.grant", "tool.revoke"] as const;
 
 export function isTaskToolMethod(method: unknown): method is TaskToolMethod {
   return methods.some((allowed) => method === allowed);
@@ -81,12 +83,14 @@ function schema(value: unknown, label: string): ToolSchema {
 export class TaskToolService {
   readonly #store: TaskStore;
   readonly #executor: CodemodeTaskToolExecutor;
+  readonly #capabilities: TaskToolCapabilities;
   readonly #stop = new AbortController();
   readonly #executions = new Set<Promise<ToolInvocation>>();
 
-  constructor(store: TaskStore, executor: CodemodeTaskToolExecutor) {
+  constructor(store: TaskStore, executor: CodemodeTaskToolExecutor, capabilities: TaskToolCapabilities) {
     this.#store = store;
     this.#executor = executor;
+    this.#capabilities = capabilities;
   }
 
   request<K extends TaskToolMethod>(id: string, method: K, params: Record<string, unknown>, caller?: ToolCaller,
@@ -96,9 +100,16 @@ export class TaskToolService {
     if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
     if (!this.#store.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
     const tools = this.#store.tools;
+    const exactVersion = () => tools.show(id, taskId(params.toolId), revision(params.revision));
     switch (method) {
-      case "tool.interface": return { hostApiVersion: TOOL_HOST_API_VERSION, declarations: this.#executor.declarations(), skill: taskToolSkill };
+      case "tool.interface": {
+        const capabilities = params.toolId === undefined && params.revision === undefined
+          ? undefined : await this.#capabilities.views(exactVersion(), this.#signal(signal));
+        const available = capabilities?.filter(({ state }) => state === "available").map(({ capability }) => capability);
+        return { hostApiVersion: TOOL_HOST_API_VERSION, declarations: this.#executor.declarations(available), skill: taskToolSkill, capabilities };
+      }
       case "tool.list": return { tools: tools.list(id) };
+      case "tool.catalog": return { revisions: tools.catalog(id) };
       case "tool.show": return { version: tools.show(id, taskId(params.toolId),
         params.revision === undefined ? undefined : revision(params.revision)) };
       case "tool.save": {
@@ -120,6 +131,15 @@ export class TaskToolService {
         return { continuation };
       }
       case "tool.receipt": return { invocations: tools.receipts(id, params.invocationId === undefined ? undefined : taskId(params.invocationId)) };
+      case "tool.capabilities": return { capabilities: await this.#capabilities.views(exactVersion(), this.#signal(signal)) };
+      case "tool.grant": {
+        if (caller.kind !== "user") throw new TaskError(4, "Only the user can grant tool capabilities");
+        return { capability: await this.#capabilities.grant(exactVersion(), params, this.#signal(signal)) };
+      }
+      case "tool.revoke": {
+        if (caller.kind !== "user") throw new TaskError(4, "Only the user can revoke tool capabilities");
+        return { capability: tools.revoke(exactVersion(), taskId(params.name)) };
+      }
     }
   }
 

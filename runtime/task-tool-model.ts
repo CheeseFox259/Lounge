@@ -28,7 +28,8 @@ export function taskToolModelTools(service: TaskToolService, taskId: string, ass
   }
 
   return [
-    tool("lounge_tool_interface", "Read the generated tool host API and authoring instructions.", obj({}), "tool.interface"),
+    tool("lounge_tool_interface", "Read the generated tool host API and authoring instructions. Give a tool ID and revision to inspect its available capabilities.",
+      obj({ toolId: opt(str()), revision: opt(int({ minimum: 1 })) }), "tool.interface"),
     tool("lounge_tool_list", "List the latest revisions of tools created in this task.", obj({}), "tool.list"),
     tool("lounge_tool_show", "Read a task tool's source and interface. Omit revision for the latest definition.",
       obj({ toolId: str(), revision: opt(int({ minimum: 1 })) }), "tool.show"),
