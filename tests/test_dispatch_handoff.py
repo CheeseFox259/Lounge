@@ -1,3 +1,4 @@
+from contextlib import closing
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import unittest
+from uuid import uuid4
 
 import test_codex_dispatch
 from test_task_session import CLI, TaskSessionFixture
@@ -339,13 +341,13 @@ int main(void) {
         self.command("task", "stop")
         os.kill(pid, signal.SIGKILL)
         db = next((self.root / "state").rglob("tasks.sqlite"))
-        with sqlite3.connect(db) as state:
+        with closing(sqlite3.connect(db)) as state, state:
             state.execute("""UPDATE task_dispatch SET record = json_set(record,
-                '$.codexBoot.host', 'different-host', '$.codexBoot.session', 'different-boot') WHERE id = ?""",
-                (source["id"],))
+                '$.codexBoot.host', 'different-host', '$.codexBoot.session', ?) WHERE id = ?""",
+                (str(uuid4()), source["id"]))
         self.assertEqual(self.handoff("preview", source)["handoff"]["state"], "blocked")
         self.command("task", "stop")
-        with sqlite3.connect(db) as state:
+        with closing(sqlite3.connect(db)) as state, state:
             state.execute("UPDATE task_dispatch SET record = json_set(record, '$.codexBoot.host', ?) WHERE id = ?",
                           (stopped["codexBoot"]["host"], source["id"]))
         review = self.handoff("preview", source)
