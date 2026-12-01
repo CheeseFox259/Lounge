@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { chmodSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { createCodexDispatch } from "./dispatch-codex.ts";
 import { piDispatch } from "./dispatch-pi.ts";
 import { DispatchService } from "./dispatch-service.ts";
 import type { DispatchAuthority } from "./dispatch-protocol.ts";
@@ -224,7 +225,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
         chmodSync(socketPath, 0o600);
         store = new TaskStore(join(state, "tasks.sqlite"));
         dispatches = new DispatchService({
-          state, store: store.dispatches, adapters: new Map([["pi", piDispatch]]),
+          state, store: store.dispatches, adapters: new Map([["pi", piDispatch], ["codex", createCodexDispatch()]]),
           repository: (id, project) => {
             const task = store.get(id);
             if (!task) throw new TaskError(3, `Unknown Lounge task: ${id}`);

@@ -29,7 +29,9 @@ export class DispatchStore {
     transaction(() => {
       const rows = db.prepare("SELECT record FROM task_dispatch WHERE state = 'running'").all() as DispatchRow[];
       for (const row of rows) {
-        this.#update({ ...decode(row), state: "interrupted", diagnostic: "Daemon stopped during this run. Inspect its worktree and history." });
+        const dispatch = decode(row);
+        const state = dispatch.harness === "codex" ? "unknown" : "interrupted";
+        this.#update({ ...dispatch, state, diagnostic: "Daemon stopped during this run. Inspect its worktree and history." });
       }
     });
   }
@@ -77,7 +79,7 @@ export class DispatchStore {
     });
   }
 
-  observe(dispatch: Dispatch, change: Partial<Pick<Dispatch, "sessionPath" | "state" | "diagnostic">>): void {
+  observe(dispatch: Dispatch, change: Partial<Pick<Dispatch, "sessionPath" | "state" | "diagnostic" | "codex">>): void {
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id).dispatch;
       if (prior.state === "running" && prior.receipt?.runId === dispatch.receipt?.runId) {
@@ -86,16 +88,16 @@ export class DispatchStore {
     });
   }
 
-  output(dispatch: Dispatch, text: string): void {
+  output(dispatch: Dispatch, text: string, replace = false): void {
     const runId = dispatch.receipt?.runId;
-    if (!runId || !text) return;
+    if (!runId || (!text && !replace)) return;
     this.#transaction(() => {
       const prior = this.show(dispatch.taskId, dispatch.id);
       if (prior.dispatch.state !== "running" || prior.dispatch.receipt?.runId !== runId) return;
       this.#db.prepare("UPDATE task_dispatch SET output = ? WHERE id = ?")
-        .run((prior.output + text).slice(-OUTPUT_LIMIT), dispatch.id);
+        .run(((replace ? "" : prior.output) + text).slice(-OUTPUT_LIMIT), dispatch.id);
       this.#append(dispatch.taskId, { type: "dispatch.output", dispatchId: dispatch.id,
-        projectId: dispatch.target.project.id, runId, text });
+        projectId: dispatch.target.project.id, runId, text, ...(replace ? { replace } : {}) });
     });
   }
 
@@ -108,6 +110,6 @@ export class DispatchStore {
   #changed(dispatch: Dispatch): void {
     this.#append(dispatch.taskId, { type: "dispatch.updated", dispatchId: dispatch.id,
       projectId: dispatch.target.project.id, state: dispatch.state, runId: dispatch.receipt?.runId,
-      diagnostic: dispatch.diagnostic });
+      diagnostic: dispatch.diagnostic, codex: dispatch.codex });
   }
 }

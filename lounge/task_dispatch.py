@@ -13,7 +13,7 @@ def authority(layout, scope, role, project_id, harness):
             raise LoungeError(3, "Recover the outstanding Home operation before dispatching")
         _, selected = access.document_at(layout, access.local_path(layout, "tasks", scope))
         if selected is None:
-            raise LoungeError(3, "Dispatch requires an approved Pi task scope")
+            raise LoungeError(3, f"Dispatch requires an approved {harness} task scope")
         selected = access.task_scope_record(selected)
         item = presets.resolve(layout, role, selected.get("presetRevision"))
         approved, project, allowed, conditions = preset_sessions.task_scope(layout, scope, harness, item)

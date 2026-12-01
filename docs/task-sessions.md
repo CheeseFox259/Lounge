@@ -73,3 +73,5 @@ lounge task dispatch-decide plan-1 DISPATCH_ID DIGEST approve --json
 ```
 
 重试相同派遣和决定会返回原回执。用 `task events` 按任务游标读取 `dispatch.updated` 和 `dispatch.output` 事件。
+
+派遣列表按 c 可提出 Codex 派遣。Codex 会话使用设备的 Native State，并在运行详情显示独立的原生线程与回合。 [Codex 派遣](codex-dispatch.md)

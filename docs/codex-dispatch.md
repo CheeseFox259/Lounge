@@ -1,0 +1,20 @@
+# Codex 派遣
+
+使用 macOS 上的 Codex CLI 0.172.0。先在 Home 批准项目的 Codex 设备授权与角色范围。派遣接受允许读取和 Shell 的范围。范围另有写入权时，原生沙箱允许修改本次派遣的工作树。
+
+在任务 TUI 中按 F6 打开派遣，按 c 填写 Codex 范围、角色、Git 起点和指令。F8 批准看到的提案，F9 拒绝。已批准的运行详情显示已核对的 Codex 线程和回合，再按 End 查看最新输出。断开 TUI 后可以返回同一任务补读运行结果。
+
+守护进程使用设备上已有的 `CODEX_HOME` 或默认为 `~/.codex`。启动回合前从已批准的工作树读取登记的项目指导文件，并核对 App Server 版本、原生状态目录、工作树和有效原生权限。受管回合使用限定工作树的权限配置，禁用工具的网络访问和原生权限提升。当前范围支持未启用 MCP 服务器的 Codex Native State。守护进程重启时，尚未结算的 Codex 运行标为 `unknown`，等待核实。
+
+## 版本和来源
+
+协议来自用 `codex app-server generate-ts --experimental` 从 Codex CLI 0.172.0 生成的绑定。所用契约对应提交 `3d86e43b075adeba2193ec5c22ac92f55afd82e6`。 [App Server 协议源码](https://github.com/openai/codex/tree/3d86e43b075adeba2193ec5c22ac92f55afd82e6/codex-rs/app-server-protocol)
+
+`runtime/codex/line-reader.ts` 沿用 Paseo 的字节分帧器并适配 Node 的 TypeScript 类型擦除。`runtime/codex/transport.ts` 改编 Paseo 的请求映射、JSONL 读写和退出逻辑，加入原生字符串或数字请求 ID、字节上限、请求超时、同步回执关联和公开的服务端应答入口。移植源固定为 `8be985cb27b6a787e2945df1476c0ed2a22b9a02`，Copyright (c) 2025-present Mohamed Boudra，Apache-2.0。 [Paseo 分帧器](https://github.com/getpaseo/paseo/blob/8be985cb27b6a787e2945df1476c0ed2a22b9a02/packages/server/src/server/agent/providers/jsonl-frame-decoder.ts) · [Paseo 传输](https://github.com/getpaseo/paseo/blob/8be985cb27b6a787e2945df1476c0ed2a22b9a02/packages/server/src/server/agent/providers/codex/app-server-transport.ts)
+
+## 运行接口
+
+- 原生请求由 `createCodexDispatch(onConnect)` 暴露已核对的连接。`CodexTransport.onServerRequest` 保留原始请求 ID 的串或数字类型。`respond`、`reject` 发送应答。`subscribeNotifications` 可另行订阅原生通知，返回取消函数。`closed` 使该连接上的请求失效。
+- `Dispatch.codex` 和 `dispatch.updated` 持久保存 Native State、线程、会话、回合、连接代次、模型和权限。若结果为 `unknown`，核实原生历史后再决定是否继续。`initializeCodex` 和 `verifyCodexThread` 提供启动及显式恢复时需要的检查。
+- `runCodexTurn` 绑定回合并投影流式文本。消费者遇到 `dispatch.output.replace` 应使用该文本替换前一份输出，普通事件追加内容。
+- `CodexTransport.request` 可发送原生中断等操作。匹配回合的终态及 `exited` 确认 App Server 状态。转移写入权还需核实子进程和后台写入。

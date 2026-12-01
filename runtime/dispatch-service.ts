@@ -1,3 +1,4 @@
+import type { CodexRunBinding } from "./codex/types.ts";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { Dispatch, DispatchAuthority, DispatchProposal } from "./dispatch-protocol.ts";
@@ -5,7 +6,19 @@ import type { DispatchStore } from "./dispatch-store.ts";
 import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, privateRunDirectory } from "./dispatch-worktree.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
 
-export type DispatchObservation = { type: "session"; path: string } | { type: "output"; text: string };
+export type DispatchObservation =
+  | { type: "session"; path: string }
+  | { type: "output"; text: string; replace?: boolean }
+  | { type: "codex"; binding: CodexRunBinding };
+
+export class DispatchRunError extends Error {
+  readonly state: "unknown" | "interrupted" | "failed";
+
+  constructor(state: DispatchRunError["state"], message: string) {
+    super(message);
+    this.state = state;
+  }
+}
 
 export type DispatchAdapter = {
   validate(): Promise<void>;
@@ -138,11 +151,15 @@ export class DispatchService {
       await adapter.run(dispatch, directory, (event) => {
         if (this.#stop.signal.aborted) return;
         if (event.type === "session") store.observe(dispatch, { sessionPath: event.path });
-        if (event.type === "output") store.output(dispatch, event.text);
+        if (event.type === "output") store.output(dispatch, event.text, event.replace);
+        if (event.type === "codex") store.observe(dispatch, { codex: event.binding });
       }, this.#stop.signal);
       if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "complete" });
     } catch (error) {
-      if (!this.#stop.signal.aborted) store.observe(dispatch, { state: "failed", diagnostic: gitDiagnostic(error) });
+      if (!this.#stop.signal.aborted) {
+        const state = error instanceof DispatchRunError ? error.state : "failed";
+        store.observe(dispatch, { state, diagnostic: gitDiagnostic(error) });
+      }
     }
   }
 
