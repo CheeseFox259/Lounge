@@ -14,7 +14,7 @@ import sys
 import time
 from uuid import uuid4
 
-from .files import private_directory
+from .files import checked_path, private_directory
 from .layout import Layout
 from .result import LoungeError, Result
 
@@ -26,6 +26,7 @@ def add_commands(commands, flags):
         ("start", "Open a task for a registered project"), ("list", "List Lounge task sessions"),
         ("show", "Read a saved conversation"), ("events", "Read events after a cursor"),
         ("send", "Send a message to Lounge"), ("connect", "Open the task conversation TUI"),
+        ("desktop", "Start this Home's macOS Cuckoo development app"),
         ("stop", "Stop this Home's task daemon"),
     ):
         parser = actions.add_parser(action, parents=[flags], help=help_text)
@@ -59,25 +60,22 @@ def _call(endpoint: Path, method: str, params: dict | None = None) -> dict:
     return response["result"]
 
 
-def _running(endpoint: Path) -> bool:
+def _running(endpoint: Path) -> dict | None:
     try:
         info = endpoint.lstat()
     except FileNotFoundError:
-        return False
+        return None
     if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise LoungeError(3, f"Unsafe Lounge daemon socket: {endpoint}")
     try:
-        _call(endpoint, "ping")
+        return _call(endpoint, "ping")
     except OSError as error:
         if error.errno in {errno.ENOENT, errno.ECONNREFUSED}:
-            return False
+            return None
         raise
-    return True
 
 
 def _paths(layout: Layout) -> tuple[Path, Path]:
-    from .files import checked_path
-
     identity = hashlib.sha256(os.fsencode(layout.home)).hexdigest()
     state = checked_path(layout.state, f"lounge-tasks/{identity}")
     for directory in (layout.state, state.parent, state):
@@ -109,23 +107,34 @@ def _owner_active(descriptor: int) -> bool:
     return False
 
 
-def _launch(layout: Layout, state: Path, endpoint: Path, owner: int) -> None:
-    endpoint.unlink(missing_ok=True)
+def _launch(layout: Layout, state: Path, endpoint: Path, owner: int, *, desktop: bool) -> dict:
     node, runtime = _node(layout)
+    command = [node, "--disable-warning=ExperimentalWarning", str(runtime / "daemon-main.ts")]
+    env = dict(os.environ)
+    if desktop:
+        if sys.platform != "darwin" or not layout.source:
+            raise LoungeError(3, "The desktop development app requires macOS and --source")
+        app = layout.product / "desktop/.build/Lounge.app/Contents/MacOS/Lounge"
+        if not app.is_file():
+            raise LoungeError(3, "Build the Cuckoo development app with desktop/build.sh /path/to/char")
+        private_directory(checked_path(state, "cuckoo"), create=True)
+        command = [str(app), str(runtime / "desktop-main.cjs")]
+        env["LOUNGE_OWNER_FD"] = str(owner)
+    endpoint.unlink(missing_ok=True)
     log_path = state / "daemon.log"
     with os.fdopen(os.open(log_path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW, 0o600), "ab") as log:
         child = subprocess.Popen(
-            [node, "--disable-warning=ExperimentalWarning", str(runtime / "daemon-main.ts"), str(endpoint),
+            [*command, str(endpoint),
              str(state), str(layout.product / "bin/lounge"), str(layout.home), "source" if layout.source else "installed"],
-            stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=state, start_new_session=True, pass_fds=(owner,),
+            stdin=subprocess.DEVNULL, stdout=log, stderr=log, cwd=state, env=env, start_new_session=True, pass_fds=(owner,),
         )
     # The inherited descriptor holds the ownership lock even if the socket disappears.
     os.ftruncate(owner, 0)
     os.write(owner, str(child.pid).encode())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline and child.poll() is None:
-        if _running(endpoint):
-            return
+        if response := _running(endpoint):
+            return response
         time.sleep(0.04)
     if child.poll() is None:
         child.terminate()
@@ -133,13 +142,15 @@ def _launch(layout: Layout, state: Path, endpoint: Path, owner: int) -> None:
     raise LoungeError(3, f"Lounge daemon could not start. See {log_path}")
 
 
-def _daemon(layout: Layout, endpoint: Path, state: Path, *, stop: bool) -> dict | None:
+def _daemon(layout: Layout, endpoint: Path, state: Path, *, stop: bool, desktop: bool = False) -> dict | None:
     flags = os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW
     with os.fdopen(os.open(state / "daemon.lock", flags, 0o600), "rb") as startup:
         fcntl.flock(startup, fcntl.LOCK_EX)
         ready = _running(endpoint)
         if ready and not stop:
-            return None
+            if desktop and not ready.get("desktop"):
+                raise LoungeError(3, "This Home already has a headless Lounge daemon. Stop it before starting Cuckoo.")
+            return ready
         owner = os.open(state / "owner.lock", flags, 0o600)
         try:
             if ready:
@@ -155,8 +166,7 @@ def _daemon(layout: Layout, endpoint: Path, state: Path, *, stop: bool) -> dict 
                 raise LoungeError(3, f"Lounge daemon (PID {pid}) still owns Local State and its socket is unavailable")
             if stop:
                 return {"stopped": False}
-            _launch(layout, state, endpoint, owner)
-            return None
+            return _launch(layout, state, endpoint, owner, desktop=desktop)
         finally:
             os.close(owner)
 
@@ -181,6 +191,8 @@ def run(layout: Layout, args) -> Result | None:
     state, endpoint = _paths(layout)
     if args.action == "stop":
         return Result(_daemon(layout, endpoint, state, stop=True) or {})
+    if args.action == "desktop":
+        return Result(_daemon(layout, endpoint, state, stop=False, desktop=True) or {})
     _daemon(layout, endpoint, state, stop=False)
     params = {}
     if args.action == "start":

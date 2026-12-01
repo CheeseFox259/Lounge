@@ -164,6 +164,14 @@ class TaskSessionTest(unittest.TestCase):
         self.assertEqual([event["seq"] for event in events],
                          sorted({event["seq"] for event in events}))
         self.assertTrue(all(event["seq"] > partial["lastSeq"] for event in events))
+        settled, notification = events[-2:]
+        self.assertEqual(settled["type"], "message.settled")
+        self.assertEqual(notification["type"], "cuckoo.notice")
+        self.assertEqual(notification["notice"], {
+            "id": settled["messageId"], "at": notification["notice"]["at"], "reason": "turnEnded",
+            "locator": {"taskId": identity, "repositoryId": "demo", "sessionId": identity},
+            "label": f"demo · {identity}", "projectPath": str(self.repo),
+        })
         self.assertEqual([message["text"] for message in snapshot["messages"]],
                          ["你好，看看这个任务", "first-portion final-portion"])
 
@@ -197,6 +205,15 @@ class TaskSessionTest(unittest.TestCase):
         self.wait_for(lambda: len(self.requests) == 2)
         self.assertTrue(any("first-portion final-portion" in str(message["content"])
                             for message in self.requests[-1]["messages"]))
+
+    def test_desktop_start_keeps_a_live_headless_daemon(self):
+        self.addCleanup(lambda: self.command("task", "stop"))
+        task = self.command("task", "start", "demo", "--id", "before-desktop")["task"]
+        owner = next((self.root / "state").rglob("owner.lock"))
+        pid = owner.read_text()
+        self.command("task", "desktop", code=3)
+        self.assertEqual(owner.read_text(), pid)
+        self.assertEqual(self.command("task", "list")["tasks"], [task])
 
     def test_active_reply_becomes_interrupted_without_replaying_the_model(self):
         self.model_endpoint()

@@ -1,0 +1,171 @@
+--- a/Package.swift
++++ b/Package.swift
+@@ -3,7 +3,7 @@
+
+ let package = Package(
+     name: "Char",
+-    platforms: [.macOS(.v13)],
++    platforms: [.macOS("13.5")],
+     products: [
+         .library(name: "CharCore", targets: ["CharCore"]),
+         .library(name: "CharObservations", targets: ["CharObservations"]),
+@@ -23,7 +23,8 @@
+         .target(name: "CharObservations", dependencies: ["CharCore"]),
+         .target(name: "CharPlatform", dependencies: ["CharCore"]),
+         .target(name: "CharPluginHost", dependencies: ["CharCore"]),
+-        .executableTarget(name: "CharApp", dependencies: ["CharCore", "CharObservations", "CharPlatform", "CharPluginHost"]),
++        .target(name: "NodeBridge", cxxSettings: [.define("NODE_SHARED_MODE")]),
++        .executableTarget(name: "CharApp", dependencies: ["CharCore", "CharObservations", "CharPlatform", "CharPluginHost", "NodeBridge"]),
+         .executableTarget(name: "CharAppearanceScript"),
+         .executableTarget(name: "CharHook", dependencies: ["CharCore", "CharObservations"]),
+         .executableTarget(name: "CharPackageCheck", dependencies: ["CharCore", "CharPlatform"]),
+@@ -33,5 +34,6 @@
+         .executableTarget(name: "CharObservationChecks", dependencies: ["CharObservations"], path: "Tests/CharObservationChecks"),
+         .executableTarget(name: "CharPlatformChecks", dependencies: ["CharPlatform"], path: "Tests/CharPlatformChecks", exclude: ["Fixtures"])
+     ],
+-    swiftLanguageModes: [.v5]
++    swiftLanguageModes: [.v5],
++    cxxLanguageStandard: .cxx20
+ )
+--- a/Sources/CharApp/Entry.swift
++++ b/Sources/CharApp/Entry.swift
+@@ -2,10 +2,6 @@
+
+ @main struct CharEntry {
+     @MainActor static func main() {
+-        let application = NSApplication.shared
+-        let delegate = AppDelegate()
+-        application.delegate = delegate
+-        application.setActivationPolicy(.accessory)
+-        withExtendedLifetime(delegate) { application.run() }
++        exit(LoungeDesktop.run())
+     }
+ }
+--- a/Sources/CharApp/Runtime.swift
++++ b/Sources/CharApp/Runtime.swift
+@@ -156,10 +156,7 @@
+         PerformanceWork.stage("init.begin")
+         smoke = CommandLine.arguments.contains("--smoke") || CommandLine.arguments.contains("--capability-smoke") || CommandLine.arguments.contains("--interaction-smoke")
+         demo = smoke || CommandLine.arguments.contains("--demo")
+-        let preview = Bundle.main.object(forInfoDictionaryKey: "CharAppearancePreview") as? Bool == true
+-        let directory = demo ? FileManager.default.temporaryDirectory.appendingPathComponent("Char-fixture-\(UUID().uuidString)")
+-            : preview ? Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("Profile")
+-            : CharSettingsStore.defaultFileURL.deletingLastPathComponent()
++        let directory = LoungeDesktop.shared.state
+         store = CharSettingsStore(fileURL: directory.appendingPathComponent("settings.json"))
+         companionPreferencesURL = directory.appendingPathComponent("companion.json")
+         pluginStore = try? IntegrationPluginStore(directory: directory.appendingPathComponent("integrations"),
+@@ -171,19 +168,34 @@
+         let uiImages = DecodedImageCache(budget:2*1024*1024)
+         interfaceImages = uiImages
+         skinStore = try? PetSkinStore(directory: directory.appendingPathComponent("skins"),interfaceImages:uiImages)
++        if let skinStore, !FileManager.default.fileExists(atPath: directory.appendingPathComponent("example-skin-installed").path),
++           let sample = Bundle.main.resourceURL?.appendingPathComponent("Skins/example.charpet") {
++            do {
++                let id = "example.cream-square"
++                if !skinStore.skins.contains(where: { $0.id == id }) { try skinStore.importPackage(at: sample) }
++                try skinStore.select(id: id)
++                try Data().write(to: directory.appendingPathComponent("example-skin-installed"))
++            } catch { fputs("Cuckoo could not install Cream Square: \(error)\n", stderr) }
++        }
+         PerformanceWork.stage("init.skins")
+         let loaded: CharSettings
+         let loadMessage: String
+-        do { loaded = try store.load(); loadMessage = "" }
+-        catch { loaded = CharSettings(); loadMessage = (loaded.language == .chinese ? "无法读取设置：" : "Could not load preferences: ") + error.localizedDescription }
+-        let initialSettings = demo ? CharSettings(filterSeconds: 0, launchAtLogin: false) : loaded
++        let defaults = CharSettings(filterSeconds: 0, launchAtLogin: false)
++        do {
++            loaded = FileManager.default.fileExists(atPath: store.fileURL.path) ? try store.load() : defaults
++            loadMessage = ""
++        } catch {
++            loaded = defaults
++            loadMessage = (loaded.language == .chinese ? "无法读取设置：" : "Could not load preferences: ") + error.localizedDescription
++        }
++        let initialSettings = loaded
+         settings = initialSettings
+         let engine = AttentionRouter(settings: initialSettings)
+         router = engine
+         snapshot = engine.snapshot
+         platform = demo ? nil : MacOSPlatform()
+-        login = demo ? nil : LoginItemController()
+-        worker = demo ? nil : ObservationWorker()
++        login = nil
++        worker = nil
+         super.init()
+         PerformanceWork.stage("init.services")
+         if smoke {
+@@ -210,7 +222,6 @@
+         installMemoryPressureHandling()
+         performanceMonitor.targets = { [weak self] in self?.performanceTargets() ?? [] }
+         prepareDocumentationDemo()
+-        initializeCapabilityHost()
+         PerformanceWork.stage("start.capabilities")
+         panel = CompanionPanel(runtime: self)
+         refreshSkins()
+@@ -388,7 +399,9 @@
+                   (selected.occurrence != nil && router.nextVisit(for: selected.key.workEnd)?.occurrence == selected.occurrence) else {
+                 if let source { releaseOrigin(source) }; busy = false; publish(); return
+             }
+-            let outcome = await visitCapability(selected.key.workEnd, nativeID: selected.key.nativeID, target: selected.target)
++            let outcome = selected.key.workEnd == LoungeDesktop.workEnd
++                ? await LoungeDesktop.shared.visit(selected.key.nativeID)
++                : await visitCapability(selected.key.workEnd, nativeID: selected.key.nativeID, target: selected.target)
+             if outcome != .unavailable { panel.surface.dismissFeedback(for: selected.key.workEnd) }
+             router.completeVisit(selected, outcome: outcome, sourceAnchor: source, at: Date())
+             if let source, router.snapshot.hold?.anchor.id != source.id { releaseOrigin(source) }
+@@ -448,7 +461,7 @@
+         publish(forceRefresh: true)
+     }
+     func setLogin(_ enabled: Bool) {
+-        guard !demo else { return }
++        guard canManageLoginAtLogin else { return }
+         do {
+             _ = try login?.setEnabled(enabled)
+             settings.launchAtLogin = enabled
+@@ -510,7 +523,7 @@
+         if settingsWindow == nil {
+             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 580, height: 720),
+                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)
+-            window.title = localized("Char 设置", "Char Settings")
++            window.title = localized("Lounge 设置", "Lounge Settings")
+             window.collectionBehavior = [.fullScreenNone]
+             window.standardWindowButton(.miniaturizeButton)?.isHidden = true
+             window.standardWindowButton(.zoomButton)?.isHidden = true
+--- a/Sources/CharApp/RuntimePlugins.swift
++++ b/Sources/CharApp/RuntimePlugins.swift
+@@ -13,7 +13,7 @@
+         }!
+     }
+     var enabledWorkEnds: Set<WorkEnd> {
+-        Set(pluginEntries.filter(\.enabled).compactMap { $0.plugin.workEnd })
++        [LoungeDesktop.workEnd]
+     }
+     var externallyMonitoredWorkEnds: Set<WorkEnd> {
+         (capabilityHost?.monitoredWorkEnds ?? []).intersection(enabledWorkEnds)
+--- a/Sources/CharApp/StatusBarController.swift
++++ b/Sources/CharApp/StatusBarController.swift
+@@ -37,10 +37,10 @@
+         home.isEnabled = runtime.snapshot.hold != nil && !runtime.busy
+         add(runtime.settings.soundEnabled ? runtime.localized("静音提醒", "Mute notifications") : runtime.localized("取消静音", "Unmute notifications"), action: #selector(mute), to: menu)
+         menu.addItem(.separator())
+-        add(runtime.localized("退出 Char", "Quit Char"), action: #selector(quit), to: menu)
++        add(runtime.localized("退出 Lounge", "Quit Lounge"), action: #selector(quit), to: menu)
+         menu.autoenablesItems = false
+         item.menu = menu
+-        item.button?.toolTip = "Char"
++        item.button?.toolTip = "Lounge"
+     }
+     @discardableResult private func add(_ title: String, action: Selector, to menu: NSMenu) -> NSMenuItem {
+         let row = NSMenuItem(title: title, action: action, keyEquivalent: "")
+--- a/Sources/CharApp/CompanionPanel.swift
++++ b/Sources/CharApp/CompanionPanel.swift
+@@ -932,7 +932,7 @@
+         let menu = NSMenu()
+         for (title, selector) in [(runtime.localized("回城 (Ctrl+B)", "Return (Ctrl+B)"), #selector(homeAction)), (runtime.localized("设置…", "Settings…"), #selector(settingsAction)),
+                                   (runtime.settings.soundEnabled ? runtime.localized("静音", "Mute") : runtime.localized("取消静音", "Unmute"), #selector(muteAction)),
+-                                  (runtime.localized("结束回城", "End return"), #selector(endAction)), (runtime.localized("退出 Char", "Quit Char"), #selector(quitAction))] {
++                                  (runtime.localized("结束回城", "End return"), #selector(endAction)), (runtime.localized("退出 Lounge", "Quit Lounge"), #selector(quitAction))] {
+             let item = NSMenuItem(title: title, action: selector, keyEquivalent: ""); item.target = self
+             if selector == #selector(endAction) || selector == #selector(homeAction) { item.isEnabled = runtime.snapshot.hold != nil }
+             menu.addItem(item)

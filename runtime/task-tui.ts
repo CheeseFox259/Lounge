@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import {
   Input, ProcessTerminal, ScrollView, Text, TuiAltScreen, VStack, matchesKey,
   truncateToWidth, type Component,
@@ -73,6 +74,16 @@ class TaskTerminal implements Component {
     this.#render();
     this.#tui.start();
     this.#timer = setInterval(() => void this.#poll(), 130);
+    const acknowledgment = process.env.LOUNGE_CUCKOO_VISIT;
+    if (acknowledgment && this.#task) {
+      try {
+        writeFileSync(acknowledgment, JSON.stringify({ taskId: this.#task.id, repositoryId: this.#task.project.id,
+          sessionId: this.#task.id }), { flag: "wx", mode: 0o600 });
+      } catch (error) {
+        this.#notice = `Unable to confirm Cuckoo visit: ${error instanceof Error ? error.message : "unknown error"}`;
+        this.#render();
+      }
+    }
   }
 
   #exit(): void {

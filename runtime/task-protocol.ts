@@ -13,6 +13,16 @@ export type Task = {
   createdAt: number;
 };
 
+export type SessionLocator = { taskId: string; repositoryId: string; sessionId: string };
+export type CuckooNotice = {
+  id: string;
+  at: number;
+  reason: "turnEnded" | "failure" | "approval" | "question" | "rateLimit" | "contextExhausted" | "unclassified";
+  locator: SessionLocator;
+  label: string;
+  projectPath: string;
+};
+
 export type MessageStatus = "streaming" | "complete" | "failed" | "interrupted";
 export type TaskMessage = {
   id: string;
@@ -27,14 +37,15 @@ export type TaskEventData =
   | { type: "task.opened" }
   | { type: "message.opened"; message: TaskMessage }
   | { type: "message.delta"; messageId: string; delta: string }
-  | { type: "message.settled"; messageId: string; status: Exclude<MessageStatus, "streaming">; text?: string; diagnostic?: string };
+  | { type: "message.settled"; messageId: string; status: Exclude<MessageStatus, "streaming">; text?: string; diagnostic?: string }
+  | { type: "cuckoo.notice"; notice: CuckooNotice };
 
 export type TaskEvent = TaskEventData & { seq: number; taskId: string; at: number };
 export type TaskSnapshot = { task: Task; messages: TaskMessage[]; lastSeq: number };
 export type MessageReceipt = { taskId: string; requestId: string; messageId: string; assistantId: string };
 
 export type Requests = {
-  ping: { params: undefined; result: { pid: number } };
+  ping: { params: undefined; result: { pid: number; desktop?: true } };
   stop: { params: undefined; result: { stopped: boolean } };
   projects: { params: undefined; result: { projects: Project[] } };
   start: { params: { project: string; id?: string }; result: { task: Task } };

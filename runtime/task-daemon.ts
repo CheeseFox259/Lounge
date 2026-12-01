@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { replyTo } from "./task-model.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
-import type { Project } from "./task-protocol.ts";
+import type { CuckooNotice, Project, Task, TaskEventData } from "./task-protocol.ts";
 import { TaskStore } from "./task-store.ts";
 
 const exec = promisify(execFile);
@@ -21,9 +21,11 @@ export type DaemonOptions = {
   home: string;
   source: boolean;
   onStop: () => void;
+  desktop?: true;
+  onNotice?: (notice: CuckooNotice) => void;
 };
 
-export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop }: DaemonOptions) {
+export async function startTaskDaemon({ socketPath, state, cli, home, source, onStop, desktop, onNotice }: DaemonOptions) {
   let store: TaskStore;
   let stopping = false;
   let closed = false;
@@ -49,7 +51,7 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
     const params = request.params ?? {};
     if (stopping && request.method !== "stop") throw new TaskError(3, "Lounge daemon is stopping");
     switch (request.method) {
-      case "ping": return { pid: process.pid };
+      case "ping": return { pid: process.pid, ...(desktop && { desktop }) };
       case "stop": stopping = true; return { stopped: true };
       case "projects": return { projects: await homeQuery("projects", ["project", "list"]) };
       case "start": {
@@ -89,17 +91,33 @@ export async function startTaskDaemon({ socketPath, state, cli, home, source, on
   }
 
   async function runReply(id: string, messageId: string, assistantId: string, text: string) {
+    const snapshot = store.snapshot(id);
     let answer: string;
     try {
-      answer = await replyTo(store.snapshot(id), messageId, text, (delta) => {
+      answer = await replyTo(snapshot, messageId, text, (delta) => {
         if (!stopping) store.append(id, { type: "message.delta", messageId: assistantId, delta });
       });
     } catch (error) {
-      if (!stopping) store.settle(id, { type: "message.settled", messageId: assistantId, status: "failed",
+      settleReply(snapshot.task, { type: "message.settled", messageId: assistantId, status: "failed",
         diagnostic: error instanceof Error ? error.message : "Lounge reply failed" });
       return;
     }
-    if (!stopping) store.settle(id, { type: "message.settled", messageId: assistantId, status: "complete", text: answer });
+    settleReply(snapshot.task, { type: "message.settled", messageId: assistantId, status: "complete", text: answer });
+  }
+
+  function settleReply({ id, project }: Task, event: Extract<TaskEventData, { type: "message.settled" }>) {
+    if (stopping) return;
+    const notice: CuckooNotice = {
+      id: event.messageId, at: Date.now(), reason: event.status === "failed" ? "failure" : "turnEnded",
+      locator: { taskId: id, repositoryId: project.id, sessionId: id }, label: `${project.name} · ${id}`,
+      projectPath: project.path,
+    };
+    store.settle(id, event, notice);
+    try {
+      onNotice?.(notice);
+    } catch (error) {
+      console.error("Unable to present Cuckoo notice", error);
+    }
   }
 
   const server = createServer((socket) => {

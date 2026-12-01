@@ -3,7 +3,7 @@ import { closeSync, lstatSync, openSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { TaskError, updateMessages } from "./task-protocol.ts";
 import type {
-  MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
+  CuckooNotice, MessageReceipt, Project, Task, TaskEvent, TaskEventData, TaskMessage, TaskSnapshot,
 } from "./task-protocol.ts";
 
 type TaskRow = { id: string; project: string; created_at: number };
@@ -148,9 +148,10 @@ export class TaskStore {
     });
   }
 
-  settle(id: string, event: Extract<TaskEventData, { type: "message.settled" }>): void {
+  settle(id: string, event: Extract<TaskEventData, { type: "message.settled" }>, notice: CuckooNotice): void {
     this.#transaction(() => {
       this.append(id, event);
+      this.append(id, { type: "cuckoo.notice", notice });
       this.#db.prepare("DELETE FROM task_turn WHERE task_id = ? AND assistant_id = ?").run(id, event.messageId);
     });
   }

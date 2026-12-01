@@ -78,6 +78,19 @@ lounge door review claude --project demo --task review-1 --base HEAD \
 - 输出按严重度排列，并给出文件、版本侧、行号、原文证据、影响、未运行检查及不确定项。`lounge status --task review-1 --effective` 读取环境回执。回执保留 Preset 修订、固定基线和范围摘要。审查正文与源文件内容只出现在本次运行中。
 - 自定义只读 Preset 使用 `--preset namespace/name --revision DIGEST`。先保存修订并对实际运行的 Harness 执行 `preset install`，再用完整 identity 审批任务角色。该路由允许 `code.read` 和 `code.search`，不加载额外资源，不委派。`preset release review-1` 释放任务环境，`preset restore review-1` 核对原修订、项目和授权。应用恢复后，再提供文件范围和本次授权启动新的独立审查。
 
+## macOS Cuckoo 开发包
+
+在 macOS 13.5 或更新版本的图形登录会话中，从 Lounge 源码检出运行以下命令。需要 Swift 6 工具链、包含头文件和共享库的 Homebrew Node，以及已包含固定提交的本地 Char Git 仓库。可用 `LOUNGE_NODE_PREFIX` 选择共享库与头文件所在目录。
+
+```sh
+npm ci --prefix runtime
+desktop/build.sh /path/to/char
+bin/lounge --source --home /path/to/home task desktop
+bin/lounge --source --home /path/to/home task connect
+```
+
+构建输出为 `desktop/.build/Lounge.app`。守护进程在同一进程中运行桌宠和 Pi。点击完成或失败提醒的 Lounge 气泡，macOS Terminal 会打开对应任务。点击 Cuckoo 或按 `Ctrl+B` 可回到此前的应用或 Char 能识别的标签页。断开 TUI 后 Cuckoo 会继续运行。通过菜单退出 Lounge，或对同一 Home 运行 `task stop`。如果该 Home 已运行无界面守护进程，先结束该守护进程再启动桌面。
+
 ## Desktop 与 Handoff
 
 为 Antigravity 审批项目设备授权和 `daily-coding` 任务范围后，运行 `lounge door desktop TASK` 查看项目根目录、获准操作和固定 Daily Coding 定义。按输出在 Antigravity Desktop 打开原生 Project，创建命名会话，并在 Desktop 核对模型和权限预设。此路径通过原生 Project 和显式角色指引选择环境。使用原生会话查看 Diff 和浏览器。Reviewer 使用独立的 CLI 只读路径。
