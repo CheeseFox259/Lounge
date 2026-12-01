@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryDirectory
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,6 +21,7 @@ from lounge.files import File, digest, inspect_file, payload, write_file
 from lounge.layout import DEVELOPMENT_VERSION
 from lounge.result import LoungeError
 from tools.presets import PACKAGED_SKILLS
+from tools.product_runtime import macos_runtime
 
 
 PACKAGED_SKILL_FILES = {
@@ -50,7 +52,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "docs/v1.0-workbench-evidence.md",
     "docs/task-sessions.md",
     "runtime/package.json", "runtime/package-lock.json",
-    "runtime/home-tools.ts", "runtime/daemon-main.ts", "runtime/task-daemon.ts", "runtime/task-model.ts",
+    "runtime/home-tools.ts", "runtime/daemon-main.ts", "runtime/desktop-main.cjs", "runtime/task-daemon.ts", "runtime/task-model.ts",
     "runtime/task-protocol.ts", "runtime/task-repositories.ts", "runtime/task-rpc.ts", "runtime/task-store.ts", "runtime/task-tui.ts",
     "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
     "runtime/dispatch-pi-history.ts", "runtime/codex/history.ts",
@@ -139,6 +141,10 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", default=DEVELOPMENT_VERSION)
     parser.add_argument("--archive", type=Path, help="also write a reproducible tar.gz and a SHA-256 sidecar")
+    parser.add_argument("--macos", action="store_true", help="include the signed macOS App and pinned task runtime")
+    parser.add_argument("--char", type=Path, help="local checkout containing the pinned Char commit")
+    parser.add_argument("--node-source", type=Path, help="pinned Node source configured and built with --shared")
+    parser.add_argument("--signing-identity", default="-", help="codesign identity for the app and native runtime")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--ref", help="build from files in this Git revision")
     source.add_argument("--working-tree", action="store_true", help="build an unpinned development bundle")
@@ -148,13 +154,26 @@ def main() -> int:
             raise LoungeError(2, "An unpinned bundle requires a development version")
         ref = git("rev-parse", "--verify", "--end-of-options", f"{args.ref}^{{commit}}").decode().strip() if args.ref else None
         files = product_files(ref)
+        runtime = None
+        runtime_licenses = {}
+        if args.macos:
+            if sys.platform != "darwin" or args.char is None or args.node_source is None:
+                raise LoungeError(2, "--macos requires macOS, --char and --node-source")
+            with TemporaryDirectory(prefix="lounge-build-") as temp:
+                runtime_files, runtime_licenses, runtime = macos_runtime(
+                    Path(temp).resolve(), ROOT, ref, args.char.resolve(), args.node_source.resolve(), args.signing_identity,
+                    files["runtime/package.json"], files["runtime/package-lock.json"],
+                    files["runtime/assets/cuckoo/char-revision.txt"],
+                )
+            files.update(runtime_files)
         document = manifest({
             "schemaVersion": 1, "version": args.version, "sourceCommit": ref, "platforms": ["darwin"],
             "python": ">=3.11", "entrypoint": "bin/lounge", "verification": ["doctor", "version"],
             "migrationVersion": 1, "generators": PRODUCT_GENERATORS, "thirdPartyNotices": THIRD_PARTY_NOTICES,
             "files": [{"path": name, "kind": "home-template" if name.startswith("templates/") else "product",
-                       **file.state(), "license": THIRD_PARTY_LICENSES.get(name, FIRST_PARTY)}
+                       **file.state(), "license": runtime_licenses.get(name, THIRD_PARTY_LICENSES.get(name, FIRST_PARTY))}
                       for name, file in sorted(files.items())],
+            **({"macosRuntime": runtime} if runtime else {}),
         })
         data = payload(document)
         files["product-manifest.json"] = File(data)

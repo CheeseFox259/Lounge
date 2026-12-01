@@ -28,11 +28,21 @@ int LoungeRunNode(int argc, const char* const* argv, void (*receiver)(const char
             v8::Context::Scope contextScope(setup->context());
             auto callback = v8::Function::New(setup->context(), [](const v8::FunctionCallbackInfo<v8::Value>& call) {
                 if (call.Length() != 1 || !call[0]->IsString()) return;
-                auto* receiver = static_cast<void (**)(const char*)>(call.Data().As<v8::External>()->Value(
-                    v8::kExternalPointerTypeTagDefault));
+                auto external = call.Data().As<v8::External>();
+#if V8_MAJOR_VERSION >= 14
+                auto* receiver = static_cast<void (**)(const char*)>(external->Value(v8::kExternalPointerTypeTagDefault));
+#else
+                auto* receiver = static_cast<void (**)(const char*)>(external->Value());
+#endif
                 v8::String::Utf8Value message(call.GetIsolate(), call[0]);
                 if (*message) (*receiver)(*message);
-            }, v8::External::New(isolate, &receiver, v8::kExternalPointerTypeTagDefault)).ToLocalChecked();
+            },
+#if V8_MAJOR_VERSION >= 14
+            v8::External::New(isolate, &receiver, v8::kExternalPointerTypeTagDefault)
+#else
+            v8::External::New(isolate, &receiver)
+#endif
+            ).ToLocalChecked();
             auto global = setup->context()->Global();
             global->Set(setup->context(), v8::String::NewFromUtf8Literal(isolate, "loungeDesktop"), callback).Check();
             node::SetProcessExitHandler(setup->env(), [&](node::Environment* env, int code) {

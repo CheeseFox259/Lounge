@@ -7,13 +7,14 @@ from dataclasses import dataclass
 import fcntl
 import os
 from pathlib import Path
+from struct import Struct
 import time
 from uuid import uuid4
 
 from .contracts import file_state, record, sha256
 from .dependencies import dependency_state
 from .files import (File, checked_path, digest, digest_file, directory_identity, inspect_file, payload, private_directory,
-                    read_document, relative, write_document, write_file)
+                    read_document, relative, sync_directory, write_document, write_file)
 from .result import LoungeError, Result
 
 
@@ -21,6 +22,10 @@ PLAN_FIELDS = ("operationId scope intent inputDigest createdAt expiresAt steps d
                "externalEffects preconditions")
 JOURNAL_STATES = ("applying", "completed", "rolling-back", "rolled-back", "partial")
 STEP_STATES = ("pending", "writing", "completed", "failed", "rolled-back", "needs-recovery")
+# Large Products use fixed-width journal updates so each file write can keep its
+# recovery checkpoint without serializing the entire inventory each time.
+JOURNAL_UPDATE = Struct(">qB")
+LARGE_JOURNAL_STEPS = 256
 
 
 @dataclass(frozen=True)
@@ -65,6 +70,17 @@ def read_journal(path: Path, key: str) -> dict | None:
         if (not isinstance(step, dict) or set(step) != {"target", "state"}
                 or step["state"] not in STEP_STATES or not isinstance(step["target"], str)):
             raise LoungeError(4, f"Invalid operation journal step at {path}")
+    if journal["state"] in {"applying", "rolling-back", "partial"} and len(journal["steps"]) >= LARGE_JOURNAL_STEPS:
+        update_file = inspect_file(path.with_suffix(".updates"))
+        if update_file:
+            size = len(update_file.content) // JOURNAL_UPDATE.size * JOURNAL_UPDATE.size
+            for position, state in JOURNAL_UPDATE.iter_unpack(update_file.content[:size]):
+                if position == -1 and state < len(JOURNAL_STATES):
+                    journal["state"] = JOURNAL_STATES[state]
+                elif 0 <= position < len(journal["steps"]) and state < len(STEP_STATES):
+                    journal["steps"][position]["state"] = STEP_STATES[state]
+                else:
+                    raise LoungeError(4, f"Invalid operation journal update at {path}")
     return journal
 
 
@@ -158,6 +174,27 @@ class Operations:
 
     def write_log(self, path: Path, journal: dict) -> None:
         write_document(path, journal)
+
+    def write_progress(self, path: Path, journal: dict, position: int = -1) -> None:
+        if len(journal["steps"]) < LARGE_JOURNAL_STEPS:
+            self.write_log(path, journal)
+            return
+        state = (JOURNAL_STATES.index(journal["state"]) if position == -1
+                 else STEP_STATES.index(journal["steps"][position]["state"]))
+        file = checked_path(path.parent, path.with_suffix(".updates").name)
+        new = not file.exists()
+        descriptor = os.open(file, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, 0o600)
+        try:
+            size = os.fstat(descriptor).st_size
+            if trailing := size % JOURNAL_UPDATE.size:
+                os.ftruncate(descriptor, size - trailing)
+            if os.write(descriptor, JOURNAL_UPDATE.pack(position, state)) != JOURNAL_UPDATE.size:
+                raise OSError(f"Incomplete operation journal update at {file}")
+            os.fsync(descriptor)
+            if new:
+                sync_directory(file.parent)
+        finally:
+            os.close(descriptor)
 
     def saved_plan(self, key: str) -> tuple[dict, list]:
         saved = read_document(self.directory / f"{key}.plan.json")
@@ -343,12 +380,12 @@ class Operations:
             if observed not in expected:
                 raise LoungeError(4, f"Input drift at {target}")
             steps.append((target, before, after, observed))
-        journal = {
-            "schemaVersion": 1, "digest": key, "scope": self.scope, "state": "applying",
-            "steps": [{"target": str(target), "state": "completed" if observed == after else "pending"}
-                      for target, _, after, observed in steps],
-        }
-        self.write_log(log, journal)
+        if journal is None:
+            journal = {
+                "schemaVersion": 1, "digest": key, "scope": self.scope, "state": "applying",
+                "steps": [{"target": str(target), "state": "pending"} for target, _, _, _ in steps],
+            }
+            self.write_log(log, journal)
         write_document(self.active_path, {"digest": key})
         for position, (target, _, after, observed) in enumerate(steps):
             state = journal["steps"][position]
@@ -357,15 +394,17 @@ class Operations:
                     raise LoungeError(4, f"Input drift at {target}")
                 if observed != after:
                     state["state"] = "writing"
-                    self.write_log(log, journal)
+                    self.write_progress(log, journal, position)
                     write_file(target, after)
                 if inspect_file(target) != after:
                     raise LoungeError(4, f"Change could not be verified at {target}")
-                state["state"] = "completed"
-                self.write_log(log, journal)
+                if state["state"] != "completed":
+                    state["state"] = "completed"
+                    self.write_progress(log, journal, position)
             except (LoungeError, OSError) as error:
                 if state["state"] == "pending":
                     state["state"] = "failed"
+                    self.write_progress(log, journal, position)
                 return self.rollback(targets, journal, log, error)
         try:
             self.check_preconditions(plan["preconditions"])
@@ -378,7 +417,7 @@ class Operations:
     def rollback(self, steps: list, journal: dict, log: Path, cause: Exception | None = None, *,
                  approved_targets: set[Path] | None = None) -> Result:
         journal["state"] = "rolling-back"
-        self.write_log(log, journal)
+        self.write_progress(log, journal)
         diagnostics = [str(cause)] if cause else []
         partial = False
         for position in reversed(range(len(steps))):
@@ -399,9 +438,12 @@ class Operations:
                 step["state"] = "needs-recovery"
                 partial = True
                 diagnostics.append(str(error))
-            self.write_log(log, journal)
+            self.write_progress(log, journal, position)
         journal["state"] = "partial" if partial else "rolled-back"
-        self.write_log(log, journal)
+        if partial:
+            self.write_progress(log, journal)
+        else:
+            self.write_log(log, journal)
         if partial:
             code = 5
         elif isinstance(cause, LoungeError):

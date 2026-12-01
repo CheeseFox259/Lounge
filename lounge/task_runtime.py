@@ -15,8 +15,10 @@ import time
 from uuid import uuid4
 
 from . import task_dispatch
-from .files import checked_path, private_directory
+from .contracts import MACOS_DESKTOP, MACOS_NODE, manifest
+from .files import checked_path, private_directory, read_document
 from .layout import Layout
+from .product import MANIFEST, verify_macos_runtime
 from .result import LoungeError, Result
 
 
@@ -27,7 +29,7 @@ def add_commands(commands, flags):
         ("start", "Open a task for a registered project"), ("list", "List Lounge task sessions"),
         ("show", "Read a saved conversation"), ("events", "Read events after a cursor"),
         ("send", "Send a message to Lounge"), ("connect", "Open the task conversation TUI"),
-        ("desktop", "Start this Home's macOS Cuckoo development app"),
+        ("desktop", "Start this Home's macOS Cuckoo app"),
         ("stop", "Stop this Home's task daemon"),
         ("repositories", "List repositories and effective task scope"),
         ("add-repository", "Add a registered repository to an existing task"),
@@ -213,9 +215,9 @@ def _paths(layout: Layout) -> tuple[Path, Path]:
     return state, sockets / f"{key}.sock"
 
 
-def _node(layout: Layout) -> tuple[str, Path]:
+def _node(layout: Layout, bundled: bool) -> tuple[str, Path]:
     runtime = layout.product / "runtime"
-    node = shutil.which("node")
+    node = str(layout.product / MACOS_NODE) if bundled else shutil.which("node")
     if node is None or not all((runtime / "node_modules" / "@earendil-works" / package).is_dir()
                                for package in ("pi-ai", "pi-codemode")):
         raise LoungeError(3, "Lounge tasks require Node 22.19+ and the locked runtime dependencies. "
@@ -232,13 +234,17 @@ def _owner_active(descriptor: int) -> bool:
 
 
 def _launch(layout: Layout, state: Path, endpoint: Path, owner: int, *, desktop: bool) -> dict:
-    node, runtime = _node(layout)
+    document = None if layout.source else read_document(checked_path(layout.product, MANIFEST))
+    bundled = manifest(document).get("macosRuntime") if document is not None else None
+    if bundled:
+        verify_macos_runtime(layout.product, bundled)
+    node, runtime = _node(layout, bool(bundled))
     command = [node, "--disable-warning=ExperimentalWarning", str(runtime / "daemon-main.ts")]
     env = dict(os.environ, LOUNGE_RUNTIME_NODE=node)
     if desktop:
-        if sys.platform != "darwin" or not layout.source:
-            raise LoungeError(3, "The desktop development app requires macOS and --source")
-        app = layout.product / "desktop/.build/Lounge.app/Contents/MacOS/Lounge"
+        if sys.platform != "darwin" or not (layout.source or bundled):
+            raise LoungeError(3, "Desktop Cuckoo requires a macOS Product or a macOS source checkout")
+        app = layout.product / (MACOS_DESKTOP if bundled else f"desktop/.build/{MACOS_DESKTOP}")
         if not app.is_file():
             raise LoungeError(3, "Build the Cuckoo development app with desktop/build.sh /path/to/char")
         private_directory(checked_path(state, "cuckoo"), create=True)

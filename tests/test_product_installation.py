@@ -15,6 +15,7 @@ from threading import Thread
 import unittest
 
 from test_kimi_pdf_capability import OfflineModel, tool_call
+from lounge.files import File, payload
 from tools.skill_resources import folder_hash
 
 
@@ -535,3 +536,35 @@ class ProductInstallationTest(unittest.TestCase):
         self.assertEqual(resumed["facts"]["operation"]["state"], "completed")
         self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")
         self.assertEqual(self.install(bundle)["facts"]["plan"]["steps"], [])
+
+    def test_large_product_keeps_exact_recovery_state_after_file_write(self):
+        bundle = self.extract(self.archive("large-product")[0])
+        manifest_path = bundle / "product-manifest.json"
+        manifest = json.loads(manifest_path.read_bytes())
+        for index in range(260):
+            name = f"fixture/{index:04d}.txt"
+            target = bundle / name
+            target.parent.mkdir(exist_ok=True)
+            file = File(f"fixture {index}\n".encode())
+            target.write_bytes(file.content)
+            manifest["files"].append({"path": name, "kind": "product", "license": "MIT", **file.state()})
+        manifest_path.write_bytes(payload(manifest))
+        plan = self.install(bundle)["facts"]["plan"]
+        fixture = [step for step in plan["steps"] if step["path"].startswith("fixture/")]
+        previous, interrupted, pending = (Path(step["target"]) for step in fixture[39:42])
+        command = (*self.install_command(bundle), "--json")
+        self.interrupt_after_replace(command, plan["digest"], interrupted)
+        self.assertTrue(previous.is_file())
+        self.assertTrue(interrupted.is_file())
+        self.assertFalse(pending.exists())
+        repair = (str(bundle / "bin/lounge"), "--home", str(self.home), "repair", "--operation", plan["digest"], "--json")
+        facts = json.loads(self.run_command(*repair))["facts"]
+        self.assertTrue(facts["canResume"])
+        steps = {step["target"]: step["state"] for step in facts["operation"]["steps"]}
+        self.assertEqual([steps[str(path)] for path in (previous, interrupted, pending)],
+                         ["completed", "writing", "pending"])
+        updates = next((Path(self.env["XDG_STATE_HOME"]) / "agent-lounge/operations").glob("*.updates"))
+        with updates.open("ab") as stream:
+            stream.write(b"\x00")  # An interruption before a complete journal record.
+        self.run_command(*repair, "--apply", plan["digest"])
+        self.assertEqual(self.installed("doctor")["facts"]["installation"]["state"], "healthy")

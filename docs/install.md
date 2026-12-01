@@ -18,6 +18,23 @@ tar -xzf agent-lounge.tar.gz -C agent-lounge-bundle
 
 首次使用见 [快速上手](quickstart.md)。更多命令和结果字段见 [管理 CLI](lounge-cli.md)。运行目标与原生权限边界见 [支持矩阵](support-matrix.md)。第三方来源见 [第三方声明](third-party.md)。
 
+## macOS 任务运行时
+
+包含 `macosRuntime` 的 Product 随包交付 Node、Pi SDK、Codemode 和 Cuckoo。安装完成后，运行 `lounge task connect` 在终端打开已有任务，或运行 `lounge task desktop` 启动桌面 Cuckoo。若守护进程已经以终端模式运行，先执行 `lounge task stop`，再启动桌面。Codex 派遣使用本机的 Codex CLI 和原生认证。
+
+构建完整发行物需要 Xcode 工具链、npm 和包含固定 Char 提交的源码库。从 [Node.js 发布目录](https://nodejs.org/dist/v22.19.0/) 取得 `node-v22.19.0.tar.xz`，校验下列摘要后再解包构建。
+
+```sh
+printf '%s\n' '0272acfce50ce9ad060288321b1092719a7f19966f81419835410c59c09daa46  node-v22.19.0.tar.xz' | shasum -a 256 -c
+tar -xf node-v22.19.0.tar.xz
+(cd node-v22.19.0 && ./configure --shared --without-npm --without-corepack &&
+  make -j8 LDFLAGS=-Wl,-headerpad_max_install_names)
+python3 tools/build-product.py --ref COMMIT --version VERSION --output BUNDLE \
+  --archive agent-lounge.tar.gz --macos --char /path/to/char --node-source ./node-v22.19.0
+```
+
+构建产物匹配执行构建的架构。构建器默认使用 ad hoc 签名。持有合适的证书时，可用 `--signing-identity IDENTITY` 签名。Product Manifest 记录架构、签名类型、运行时来源与文件摘要。归档校验值仍由分发者经可信渠道提供。
+
 ## 选择 Harness
 
 把 `--harness pi`、`--harness codex`、`--harness claude`、`--harness kimi` 或 `--harness antigravity` 加到预检、计划和应用命令中。可重复指定不同 Harness，也可在基础安装后重新审阅计划来增加入口。可用的 CLI 会生成一个 `lounge-<harness>`，在选择的 Home 中调用计划里列出的原生可执行文件。选择 Claude Code 时，新 Home 会获得引用 `AGENTS.md` 的 `CLAUDE.md` 模板，已有文件由用户保留。原生许可、项目信任、认证、模型和会话由各 Harness 管理。
