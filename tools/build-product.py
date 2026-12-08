@@ -21,7 +21,7 @@ from lounge.files import File, digest, inspect_file, payload, write_file
 from lounge.layout import DEVELOPMENT_VERSION
 from lounge.result import LoungeError
 from tools.presets import PACKAGED_SKILLS
-from tools.product_runtime import macos_runtime
+from tools.product_runtime import macos_runtime, production_packages
 
 
 PACKAGED_SKILL_FILES = {
@@ -182,6 +182,7 @@ def main() -> int:
     parser.add_argument("--version", default=DEVELOPMENT_VERSION)
     parser.add_argument("--archive", type=Path, help="also write a reproducible tar.gz and a SHA-256 sidecar")
     parser.add_argument("--macos", action="store_true", help="include the signed macOS terminal runtime")
+    parser.add_argument("--node-packages", action="store_true", help="include locked production runtime/node_modules for system Node")
     parser.add_argument("--node-source", type=Path, help="pinned Node source configured and built with --shared")
     parser.add_argument("--node-archive", type=Path, help="official Node source archive used for the shared build")
     parser.add_argument("--signing-identity", default="-", help="codesign identity for the native runtime")
@@ -205,6 +206,14 @@ def main() -> int:
                     args.node_archive.resolve(), args.signing_identity,
                     files["runtime/package.json"], files["runtime/package-lock.json"],
                     files["runtime/assets/cuckoo/char-revision.txt"],
+                )
+            files.update(runtime_files)
+        elif args.node_packages:
+            with TemporaryDirectory(prefix="lounge-npm-") as temp:
+                staging = Path(temp).resolve()
+                (staging / "runtime").mkdir(parents=True, exist_ok=True)
+                runtime_files, runtime_licenses = production_packages(
+                    staging, files["runtime/package.json"], files["runtime/package-lock.json"],
                 )
             files.update(runtime_files)
         document = manifest({

@@ -82,7 +82,7 @@ def manifest(value: dict) -> dict:
         if not isinstance(entry["path"], str):
             raise LoungeError(4, "Invalid Product file path")
         path = relative(entry["path"])
-        if any(part.startswith(".") for part in Path(path).parts) and not (has_macos and path == PI_PROVIDER_MANIFEST):
+        if any(part.startswith(".") for part in Path(path).parts) and path != PI_PROVIDER_MANIFEST:
             raise LoungeError(4, f"Private path is not a Product file: {path}")
         path_key = normalize("NFC", path).casefold()
         if path_key in file_keys:
