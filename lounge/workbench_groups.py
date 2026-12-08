@@ -13,6 +13,7 @@ from .contracts import sha256
 from .files import checked_path, digest, payload, private_directory, read_document, write_document
 from .result import LoungeError, Result
 from .inventory import resource_inventory
+from .skill_security import scan_skill_bundle
 from .workbench_native import EDITIONS, executable, model_contrast, native_runtime, verify_projection
 from .workbench_preview import SELECTOR, preview_inputs
 
@@ -97,6 +98,10 @@ def verify_bundle(manifest, files, runtimes):
     selector = next((item for item in manifest["resources"] if item["id"] == SELECTOR), None)
     if selector and selector["decision"] == "retire" and "pi" in runtimes:
         raise LoungeError(4, "The Perfect Pi group requires its scoped implementation selector")
+    scan = scan_skill_bundle(files)
+    if scan["verdict"] == "block":
+        summary = "; ".join(f"{item['rule']}:{item['path']}" for item in scan["findings"] if item["severity"] == "block")
+        raise LoungeError(4, f"Workbench static security scan blocked candidate bundle: {summary}")
     with tempfile.TemporaryDirectory(prefix="lounge-group-verify-") as temporary:
         sandbox = Path(temporary).resolve()
         bundle = sandbox / "bundle"
@@ -110,7 +115,7 @@ def verify_bundle(manifest, files, runtimes):
             checks.append(with_customizations(manifest, check))
     return {"schemaVersion": 1, "status": "READY_TO_INSTALL", "candidateDigest": manifest["candidateDigest"],
             "resolvedFiles": manifest["artifacts"], "nativeChecks": checks, "runtimes": runtimes,
-            "verificationPolicy": "complete-fixed-combination"}
+            "securityScan": scan, "verificationPolicy": "complete-fixed-combination"}
 
 
 def with_customizations(manifest, check):
@@ -153,9 +158,11 @@ def verify_candidate(directory, identity, args):
 
 def reviewed_receipt(directory, manifest):
     receipt = read_record(directory, "verification.json", fault=3)
+    scan = receipt.get("securityScan")
     if (receipt.get("status") != "READY_TO_INSTALL" or receipt.get("candidateDigest") != manifest["candidateDigest"]
             or receipt.get("resolvedFiles") != manifest["artifacts"]
-            or receipt.get("verificationPolicy") != "complete-fixed-combination"):
+            or receipt.get("verificationPolicy") != "complete-fixed-combination"
+            or not isinstance(scan, dict) or scan.get("unscoredIsUnsafe") is not True or scan.get("verdict") == "block"):
         raise LoungeError(4, "Revision has no current combined verification receipt")
     return receipt
 

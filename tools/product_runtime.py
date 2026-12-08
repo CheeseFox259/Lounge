@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from hashlib import file_digest
-from io import BytesIO
 import os
 from pathlib import Path
 import re
@@ -10,7 +9,7 @@ import shutil
 import subprocess
 import tarfile
 
-from lounge.contracts import MACOS_APP, MACOS_NODE, NODE_SOURCE_SHA256, NODE_VERSION, PI_PROVIDER_MANIFEST
+from lounge.contracts import MACOS_NODE, NODE_SOURCE_SHA256, NODE_VERSION, PI_PROVIDER_MANIFEST
 from lounge.files import File, digest, inspect_file, json_object
 from lounge.result import LoungeError
 
@@ -19,23 +18,20 @@ def capture(*arguments: str | Path) -> str:
     return subprocess.check_output(arguments, text=True).strip()
 
 
-def build_desktop(staging: Path, root: Path, ref: str | None, char: Path, node_source: Path, pin: File) -> Path:
-    if ref:
-        archive = subprocess.check_output(["git", "-C", root, "archive", ref, "desktop"])
-        with tarfile.open(fileobj=BytesIO(archive)) as tree:
-            tree.extractall(staging, filter="data")
-    else:
-        shutil.copytree(root / "desktop", staging / "desktop", ignore=shutil.ignore_patterns(".build"))
-    pin_path = staging / "runtime/assets/cuckoo/char-revision.txt"
-    pin_path.parent.mkdir(parents=True)
-    pin_path.write_bytes(pin.content)
-    script = staging / "desktop/build.sh"
-    subprocess.run(["/bin/bash", script, char], env={**os.environ, "LOUNGE_NODE_SOURCE": str(node_source)},
-                   stdout=os.sys.stderr, check=True)
-    app = staging / "desktop/.build/Lounge.app"
-    target = staging / MACOS_APP
-    app.rename(target)
-    return target
+def probe_node_sqlite_fts5(node: Path) -> None:
+    result = subprocess.run(
+        [
+            str(node),
+            "-e",
+            "const { DatabaseSync } = require('node:sqlite'); "
+            "const db = new DatabaseSync(':memory:'); "
+            "db.exec('CREATE VIRTUAL TABLE fts_probe USING fts5(body)');",
+        ],
+        capture_output=True, text=True, check=False, timeout=10,
+    )
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "").strip()
+        raise LoungeError(4, f"Bundled Node runtime lacks required SQLite FTS5 support: {detail}")
 
 
 def dependencies(binary: Path) -> list[str]:
@@ -119,8 +115,8 @@ def verify_node_source(archive: Path, source: Path) -> str:
     return checksum
 
 
-def macos_runtime(staging: Path, root: Path, ref: str | None, char: Path, node_source: Path, node_archive: Path,
-                  signing_identity: str, source: File, lock: File, pin: File
+def macos_runtime(staging: Path, node_source: Path, node_archive: Path,
+                  signing_identity: str, source: File, lock: File, pin: File,
                   ) -> tuple[dict[str, File], dict[str, str], dict]:
     node_source_checksum = verify_node_source(node_archive, node_source)
     node_output = node_source / "out/Release"
@@ -132,51 +128,45 @@ def macos_runtime(staging: Path, root: Path, ref: str | None, char: Path, node_s
     if capture(upstream_node, "--version") != f"v{NODE_VERSION}":
         raise LoungeError(4, f"macOS Product requires Node {NODE_VERSION}")
     char_revision = pin.content.decode().strip()
-    app = build_desktop(staging, root, ref, char, node_source, pin)
-    frameworks = app / "Contents/Frameworks"
-    frameworks.mkdir()
+    frameworks = staging / "runtime/lib"
+    frameworks.mkdir(parents=True)
     shared = frameworks / library.name
     shutil.copyfile(library, shared)
     library_id = f"@rpath/{shared.name}"
     subprocess.run(["/usr/bin/install_name_tool", "-id", library_id, shared], check=True)
     check_dependencies(shared, (library_id,))
-    desktop = app / "Contents/MacOS/Lounge"
-    relocate(desktop, shared, f"@loader_path/../Frameworks/{shared.name}")
     node = staging / MACOS_NODE
-    node.parent.mkdir(parents=True)
+    node.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(upstream_node, node)
     node.chmod(0o755)
-    relocate(node, shared, f"@loader_path/../../{MACOS_APP}/Contents/Frameworks/{shared.name}")
+    relative_library = os.path.relpath(shared, node.parent)
+    relocate(node, shared, f"@loader_path/{relative_library}")
     architecture = capture("/usr/bin/lipo", "-archs", node)
     if architecture not in {"arm64", "x86_64"}:
         raise LoungeError(4, f"Unsupported macOS runtime architecture: {architecture}")
-    for binary in (desktop, shared):
-        if capture("/usr/bin/lipo", "-archs", binary) != architecture:
-            raise LoungeError(4, f"Unexpected architecture in {binary.name}")
+    if capture("/usr/bin/lipo", "-archs", shared) != architecture:
+        raise LoungeError(4, f"Unexpected architecture in {shared.name}")
     license_path = staging / "runtime/Node-LICENSE.txt"
     shutil.copyfile(node_source / "LICENSE", license_path)
-    for item in (shared, app, node):
+    for item in (shared, node):
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", signing_identity, "--timestamp=none", item],
                        check=True)
-    for item in (app, node):
         subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", item], check=True)
     if capture(node, "--version") != f"v{NODE_VERSION}":
         raise LoungeError(4, "Relocated Node runtime did not start")
-    details = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", app], capture_output=True,
+    probe_node_sqlite_fts5(node)
+    details = subprocess.run(["/usr/bin/codesign", "-dv", "--verbose=4", node], capture_output=True,
                              text=True, check=True).stderr
     signing = "adhoc" if re.search(r"^Signature=adhoc$", details, re.MULTILINE) else "identity"
     files, licenses = production_packages(staging, source, lock)
-    for path in [*app.rglob("*"), node, license_path]:
+    for path in (shared, node, license_path):
         if path.is_symlink():
             raise LoungeError(4, f"Unexpected link in the signed macOS runtime: {path}")
         if path.is_file():
             name = path.relative_to(staging).as_posix()
-            mode = 0o755 if path in (node, desktop) else 0o644
+            mode = 0o755 if path == node else 0o644
             files[name] = File(inspect_file(path).content, mode)
-            if path in (node, shared, license_path):
-                licenses[name] = "LicenseRef-Node-Composite"
-            elif path.is_relative_to(app / "Contents/Resources"):
-                licenses[name] = "MIT"
+            licenses[name] = "LicenseRef-Node-Composite"
     description = {
         "architecture": architecture, "nodeVersion": NODE_VERSION, "nodeLibrary": shared.relative_to(staging).as_posix(),
         "nodeSourceSha256": node_source_checksum,

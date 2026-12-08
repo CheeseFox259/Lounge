@@ -404,12 +404,12 @@ class LoungeCliTest(unittest.TestCase):
         bin_dir.mkdir()
         (bin_dir / "python3").symlink_to(sys.executable)
         codex = bin_dir / "codex"
-        codex.write_text("#!/bin/sh\nprintf 'codex-cli 0.172.0\\n'\n")
+        codex.write_text("#!/bin/sh\nprintf 'codex-cli 0.999.0-custom\\n'\n")
         codex.chmod(0o755)
         self.env["PATH"] = str(bin_dir)
         facts = self.json_command("maintain", "inventory", "--live")["facts"]
         self.assertEqual(facts["runtime"]["pi"]["state"], "missing")
-        self.assertEqual(facts["runtime"]["codex"]["version"], "codex-cli 0.172.0")
+        self.assertEqual(facts["runtime"]["codex"]["version"], "codex-cli 0.999.0-custom")
         self.assertEqual(facts["desktopRuntime"]["frontend"], "desktop")
         self.assertTrue(any(item["id"] == "perfect-pi/minimax-m3.1-flash-preview"
                             for item in facts["resources"]))

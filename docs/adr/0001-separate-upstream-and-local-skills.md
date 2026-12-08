@@ -4,4 +4,4 @@
 
 Customization 可以声明公共、Harness、模型、Harness × 模型、项目或任务六种范围。Harness 与模型是独立维度，组合定制只解决指定组合内的交互。解析先筛选适用范围，再按资源与冲突键合并。独立变更可并存，同一冲突键上的不兼容变更需要明确解决。项目和任务约束只可收紧原生授权。
 
-参见 [设计规格 D05](../design.md#d05定制采用声明范围与冲突键而不是简单覆盖链) 和 [资源登记说明](../../skills/resources/README.md)。既有 `CONTEXT.md` 的合并由用户另行处理。
+参见 [资源登记说明](../../skills/resources/README.md)。既有 `CONTEXT.md` 的合并由用户另行处理。

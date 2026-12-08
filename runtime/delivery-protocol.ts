@@ -55,4 +55,6 @@ export type DeliveryRequests = {
     result: { receipt: DeliveryReceipt } };
   "delivery.list": { params: { id: string; project?: string };
     result: { repositories: DeliveryOverview[]; receipts: DeliveryReceipt[] } };
+  "delivery.cleanup": { params: { id: string; project?: string; includeAbandoned?: boolean };
+    result: { removed: string[]; skipped: string[] } };
 };

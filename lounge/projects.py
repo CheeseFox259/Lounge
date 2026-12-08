@@ -242,25 +242,9 @@ def safe_project(layout: Layout, project: Project) -> dict:
     return facts
 
 
-def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name: str | None,
-         category: str | None, lifecycle: str | None, guidance: str | None, dry_run: bool,
-         approved: str | None) -> Result:
-    operations = home_operations(layout)
-    if path is not None:
-        path = path.expanduser().resolve()
-    intent = {"command": f"project {command}", "project": identity, "path": str(path) if path else None,
-              "name": name, "category": category, "lifecycle": lifecycle, "guidance": guidance}
-    if approved:
-        result = operations.apply(intent, approved)
-        if result.code == 0:
-            plan, _ = operations.saved_plan(approved)
-            verified = [step["target"] for step in plan["steps"] if step["owner"] == "local-state"
-                        and step["path"].startswith("projects/")]
-            if verified:
-                result.facts["managedProjectProjection"] = {"path": verified[0],
-                                                            "state": "removed" if command == "remove" else "current"}
-            result.unknowns += ("independentNativeProjectDiscovery",)
-        return result
+def plan_project_edit(layout: Layout, command: str, identity: str, *, path: Path | None, name: str | None,
+                      category: str | None, lifecycle: str | None, guidance: str | None):
+    """Build Home index and Local State projection changes plus preconditions for a project edit."""
     catalog = indexes(layout.home)
     original = find(catalog, identity) if command != "add" else None
     changes = []
@@ -344,6 +328,31 @@ def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name
                 raise LoungeError(3, f"Project guidance does not exist: {guide}")
             conditions.append({"kind": "absolute-file", "path": str(guide), "expected": guidance_state})
     conditions.append(catalog_precondition(catalog, changes))
+    return changes, conditions, target, project or original
+
+
+def edit(layout: Layout, command: str, identity: str, *, path: Path | None, name: str | None,
+         category: str | None, lifecycle: str | None, guidance: str | None, dry_run: bool,
+         approved: str | None) -> Result:
+    operations = home_operations(layout)
+    if path is not None:
+        path = path.expanduser().resolve()
+    intent = {"command": f"project {command}", "project": identity, "path": str(path) if path else None,
+              "name": name, "category": category, "lifecycle": lifecycle, "guidance": guidance}
+    if approved:
+        result = operations.apply(intent, approved)
+        if result.code == 0:
+            plan, _ = operations.saved_plan(approved)
+            verified = [step["target"] for step in plan["steps"] if step["owner"] == "local-state"
+                        and step["path"].startswith("projects/")]
+            if verified:
+                result.facts["managedProjectProjection"] = {"path": verified[0],
+                                                            "state": "removed" if command == "remove" else "current"}
+            result.unknowns += ("independentNativeProjectDiscovery",)
+        return result
+    changes, conditions, target, _ = plan_project_edit(
+        layout, command, identity, path=path, name=name, category=category, lifecycle=lifecycle, guidance=guidance,
+    )
     result = operations.preview(intent, changes, dry_run=dry_run, preconditions=conditions)
     result.facts["managedProjectProjection"] = {"path": str(target), "state": "planned"}
     result.unknowns += ("independentNativeProjectDiscovery",)

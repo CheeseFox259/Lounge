@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 1,
+  "auditBaselineCommitSource": "Agent_Lounge/docs/research/upstream-audit/evidence/source-lock.json",
+  "generatedAt": "2026-12-06",
+  "upstreamAuditCache": {
+    "agent-manager-gstark": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/agent-manager-gstark",
+      "remote_url": "https://github.com/gstark/agent-manager",
+      "commit": "59e8b845bf20b91fa9bd7bdd7594ea20d2c015d2",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": []
+    },
+    "agent-skills-eval": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/agent-skills-eval",
+      "remote_url": "https://github.com/darkrishabh/agent-skills-eval",
+      "commit": "9724511694ca0a2e8342816118412a3909186a95",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "agent-skills-manager": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/agent-skills-manager",
+      "remote_url": "https://github.com/ccckfg/agent-skills-manager",
+      "commit": "c3b0ec037a12328ed7547f214444402aaa8fc1ea",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": []
+    },
+    "agentskills": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/agentskills",
+      "remote_url": "https://github.com/agentskills/agentskills",
+      "commit": "83021e2be457a9b6679148719c1f6074f0ad975e",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "agentspec": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/agentspec",
+      "remote_url": "https://github.com/urmzd/agentspec",
+      "commit": "6cb638f9d05ce9e0564b55bfcfb2d232282c23d9",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "allagents": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/allagents",
+      "remote_url": "https://github.com/allagentsdev/allagents",
+      "commit": "91ae89b859fb35d35dad30a7294f85051f2d2aaa",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "anthropics-skills": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/anthropics-skills",
+      "remote_url": "https://github.com/anthropics/skills",
+      "commit": "c82f95bc9d46711013adb11f692bcd915f559ce0",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "THIRD_PARTY_NOTICES.md"
+      ]
+    },
+    "archon": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/archon",
+      "remote_url": "https://github.com/coleam00/Archon",
+      "commit": "3b1a864774e5d5af9444a073755f8668b9fa72d3",
+      "branch": "dev",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "basic-memory": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/basic-memory",
+      "remote_url": "https://github.com/basicmachines-co/basic-memory",
+      "commit": "3a7b15366e66a7ded73f0705b28b17293a3ae65a",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "beads": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/beads",
+      "remote_url": "https://github.com/gastownhall/beads",
+      "commit": "c9d5848a9f844883f269ec59442bb95a0fdc5311",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE",
+        "THIRD_PARTY_LICENSES"
+      ]
+    },
+    "claude-mem": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/claude-mem",
+      "remote_url": "https://github.com/thedotmack/claude-mem",
+      "commit": "b1887292f0eb8026d74f7c23f32c1ca879291e70",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    "codex": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/codex",
+      "remote_url": "https://github.com/openai/codex",
+      "commit": "4a7cc49a2350e06aed1fcda8125a043bc18ed36b",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    "inspect_ai": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/inspect_ai",
+      "remote_url": "https://github.com/UKGovernmentBEIS/inspect_ai",
+      "commit": "f3c1c7b670ea22ab0fedd073f12c8d6c3094cee9",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "langgraph": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/langgraph",
+      "remote_url": "https://github.com/langchain-ai/langgraph",
+      "commit": "c3c96aea56269a2f1c4cc546b5b25547dd27bfaa",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "letta": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/letta",
+      "remote_url": "https://github.com/letta-ai/letta",
+      "commit": "8816d3a8516893bfdc0fa14bfb1235226012e295",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "matt-skills": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/matt-skills",
+      "remote_url": "https://github.com/mattpocock/skills",
+      "commit": "f72828b1963140a33111a18bb3c4c64ebac305bc",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "mcp_agent_mail": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/mcp_agent_mail",
+      "remote_url": "https://github.com/Dicklesworthstone/mcp_agent_mail",
+      "commit": "564ec94affffeca4c3988a8a99004ea26f6dbd5f",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "mcp_agent_mail_rust": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/mcp_agent_mail_rust",
+      "remote_url": "https://github.com/Dicklesworthstone/mcp_agent_mail_rust",
+      "commit": "d825e90aff2a3e660feaf03b60c0996c8254b00a",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "obsidian-skills": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/obsidian-skills",
+      "remote_url": "https://github.com/kepano/obsidian-skills",
+      "commit": "9c9560a870fd490b0e1a847f2c8401a50e2d931d",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "oh-my-openagent": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/oh-my-openagent",
+      "remote_url": "https://github.com/code-yeongyu/oh-my-openagent",
+      "commit": "2eb4952d57949fa272ac16b74572dfba14e3d6ce",
+      "branch": "dev",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE.md",
+        "THIRD-PARTY-NOTICES.md"
+      ]
+    },
+    "omnigent": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/omnigent",
+      "remote_url": "https://github.com/omnigent-ai/omnigent",
+      "commit": "20ec84b84cc6ecdbc87666cf3d18c827560d5425",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    "paseo": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/paseo",
+      "remote_url": "https://github.com/getpaseo/paseo",
+      "commit": "de1b414c254ad617a2533f7da9c3721ffed05fdc",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "pi-mono": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/pi-mono",
+      "remote_url": "https://github.com/badlogic/pi-mono",
+      "commit": "0cee95fcf33fa33e59f953e04e23d61ae31ce455",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "pi-subagents": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/pi-subagents",
+      "remote_url": "https://github.com/nicobailon/pi-subagents",
+      "commit": "84735ce7dda0bcd0e720d45bcef6320b4bff3454",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "porch": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/porch",
+      "remote_url": "https://github.com/CodeAlive-AI/pragmatic-orchestration",
+      "commit": "813cee95cad4ac6a9ed5ed59db228879f0cfbbb8",
+      "branch": "main",
+      "tags": [
+        "v5.27.0"
+      ],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "promptfoo": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/promptfoo",
+      "remote_url": "https://github.com/promptfoo/promptfoo",
+      "commit": "058dd5b732045ba754d1183875db2e147c92a826",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "qmd": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/qmd",
+      "remote_url": "https://github.com/tobi/qmd",
+      "commit": "335195b753096a232a6a0171ec9c1e11f0d51719",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "rulesync": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/rulesync",
+      "remote_url": "https://github.com/dyoshikawa/rulesync",
+      "commit": "18f4e5b7c3fdca19b1203ef62fe6ea89e16e73a3",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "skill-evaluator": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/skill-evaluator",
+      "remote_url": "https://github.com/NVIDIA/SkillEvaluator",
+      "commit": "b05a3290d068ebaef59461ccf50c9f66952aa699",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE",
+        "NOTICE",
+        "THIRD_PARTY_NOTICES.md"
+      ]
+    },
+    "skills-manager": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/skills-manager",
+      "remote_url": "https://github.com/xingkongliang/skills-manager",
+      "commit": "240cc745d7667c17fd70d4ab113a0d1e8f07f957",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "skills-registry": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/skills-registry",
+      "remote_url": "https://github.com/nikships/skills-registry",
+      "commit": "d72d3f701be7f7e9bb12a656752870dc96c4c2df",
+      "branch": "main",
+      "tags": [],
+      "dirty": false,
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "skills-switch-tui": {
+      "path": "/Users/superhacker/Codefield/Agent_Lounge/.scratch/upstream-audit-cache/skills-switch-tui",
+      "remote_url": "https://github.com/est7/skills-switch-tui",
+      "commit": "6cb59eee65cac69b26fc6c7ec9c5a09349e44552",
+      "branch": "main",
+      "tags": [
+        "v0.22.0"
+      ],
+      "dirty": false,
+      "license_files": []
+    }
+  },
+  "openSourcePortalSources": {
+    "agent-session-center": {
+      "remote_url": "https://github.com/fatedawn/agent-session-center.git",
+      "commit": "35af47c263246ba8738c8a965e78b4a75a89dbbc",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    "agentplane": {
+      "remote_url": "https://github.com/basilisk-labs/agentplane.git",
+      "commit": "9d04dcff6b644703bbc9c790855528d143cc6a7f",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "agentspec": {
+      "remote_url": "https://github.com/urmzd/agentspec.git",
+      "commit": "c4d60fd866fe52b54ab0cc65720262cabcbc8043",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "cc-switch": {
+      "remote_url": "https://github.com/farion1231/cc-switch.git",
+      "commit": "700ff619d950afd01e1c7e7231b13a37d63dbb4f",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "herdr": {
+      "remote_url": "https://github.com/herdrdev/herdr.git",
+      "commit": "e8d7d9705a7a2c89cef4dd42079379f05685af87",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "herdsman": {
+      "remote_url": "https://github.com/mitaash96/herdsman.git",
+      "commit": "a92c4c5d4d2c832d86ab784ff500830f75880aaf",
+      "license_files": []
+    },
+    "orca": {
+      "remote_url": "https://github.com/stablyai/orca.git",
+      "commit": "fb29b84ac87f4e4c73818c871f76da7fb9fdf90d",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "paradev": {
+      "remote_url": "https://github.com/ParadevAI/Paradev.git",
+      "commit": "d58c017d6cb1c32953f0d8cb66eba89da5adb713",
+      "license_files": [
+        "LICENSE.md"
+      ]
+    },
+    "paseo": {
+      "remote_url": "https://github.com/getpaseo/paseo.git",
+      "commit": "8be985cb27b6a787e2945df1476c0ed2a22b9a02",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "rulesync": {
+      "remote_url": "https://github.com/dyoshikawa/rulesync.git",
+      "commit": "ed91e83b5c692fbf7b2fc7c31494a1b7f0d236c6",
+      "license_files": [
+        "LICENSE"
+      ]
+    },
+    "symphony": {
+      "remote_url": "https://github.com/openai/symphony.git",
+      "commit": "be10a1b79df723d6d7612b5651c8522704dafb2e",
+      "license_files": [
+        "LICENSE",
+        "NOTICE"
+      ]
+    },
+    "vibe-kanban": {
+      "remote_url": "https://github.com/BloopAI/vibe-kanban.git",
+      "commit": "399a8580329e4832a136423c1a6507f7cda584d9",
+      "license_files": [
+        "LICENSE"
+      ]
+    }
+  }
+}

@@ -1,4 +1,6 @@
-export const CODEX_VERSION = "0.172.0";
+import { extractCodexVersion } from "../adapters/cli-capability-probe.ts";
+
+export { extractCodexVersion };
 
 export const CODEX_APPROVAL_POLICY = { granular: {
   sandbox_approval: true, rules: false, skill_approval: false, request_permissions: false, mcp_elicitations: false,
@@ -10,7 +12,7 @@ export type CodexRunBinding = {
   connectionId: string;
   pid: number;
   codexHome: string;
-  cliVersion: typeof CODEX_VERSION;
+  cliVersion: string;
   threadId: string;
   sessionId: string;
   cwd: string;

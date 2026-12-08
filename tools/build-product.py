@@ -30,8 +30,25 @@ PACKAGED_SKILL_FILES = {
 } | {
     f"skills/upstream/matt/{name}/{path}" for name, paths in PACKAGED_SKILLS.items() for path in paths
 }
+CUCKOO_ASSET = "runtime/assets/cuckoo/cuckoo-idle.rgba.gz"
+CUCKOO_LEGACY_ASSETS = {"runtime/assets/cuckoo/char-icon-idle.rgba.gz",
+                        "runtime/assets/cuckoo/cream-square-idle.rgba.gz"}
+CUCKOO_ASSETS = CUCKOO_LEGACY_ASSETS | {CUCKOO_ASSET}
+MODEL_FILES = {
+    "runtime/model-protocol.ts", "runtime/lounge-models.ts", "runtime/pi-models.ts",
+    "runtime/native-models.ts", "runtime/model-panel.ts",
+}
+NATIVE_TERMINAL_FILES = {"runtime/native-terminal-panel.ts", "lounge/native_terminal.py"}
+WORKSPACE_FILES = {"runtime/task-timeline.ts", "runtime/native-cuckoo.ts"}
+PROJECT_ENVIRONMENT_FILES = {"runtime/project-environment-panel.ts"}
+EXPERIENCE_FILES = {
+    "runtime/approval-panel.ts", "runtime/home-formatters.ts",
+    "runtime/home-panel.ts", "runtime/lounge-cli.ts", "runtime/lounge-settings.ts",
+    "runtime/review-panel.ts", "runtime/settings-panel.ts", "runtime/slash-commands.ts",
+    "runtime/ui-components.ts", "runtime/ui-theme.ts", "runtime/workspace-info-panel.ts",
+}
 EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
-    "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
+    "LICENSE", "bin/lounge", "templates/AGENTS.md", "templates/CLAUDE.md",
     "capabilities/xlsx/README.md", "capabilities/xlsx/capability.json", "capabilities/xlsx/read.py",
     "templates/knowledge/README.md", "templates/repos/README.md",
     "docs/install.md", "docs/third-party.md", "docs/lounge-cli.md", "docs/v1.0-g1-evidence.md",
@@ -49,16 +66,30 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "tools/presets.py", "tools/preset_bindings.py", "tools/preset_share.py", "tools/preset-recovery.mjs", "tools/reviewer.py",
     "skills/upstream/matt.lock.json", "skills/resources/implement.json", "tools/skill_resources.py",
     "tools/skill_preview.py", "tools/skill_workbench.py", "tools/workbench-pi-probe.ts",
-    "docs/v1.0-workbench-evidence.md",
     "docs/task-sessions.md",
     "runtime/package.json", "runtime/package-lock.json",
-    "runtime/home-tools.ts", "runtime/daemon-main.ts", "runtime/desktop-main.cjs", "runtime/task-daemon.ts", "runtime/task-model.ts",
+    "runtime/home-tools.ts", "runtime/daemon-main.ts", "runtime/task-daemon.ts", "runtime/task-model.ts",
+    "runtime/adapters/cli-capability-probe.ts",
+    "runtime/adapters/capability-registry.ts",
+    "runtime/adapters/process-tree.ts",
+    "runtime/agent-mailbox.ts",
+    "runtime/knowledge-fts.ts",
+    "runtime/migrations/task-store-migrations.ts",
+    "runtime/context/effective-env.ts",
+    "runtime/context/emergence-planning.ts",
+    "runtime/context/prompt-builder.ts",
+    "skills/local/lounge/lounge-orchestrate/SKILL.md",
+    "skills/local/lounge/lounge-handoff/SKILL.md",
+    "skills/local/lounge/lounge-advisor/SKILL.md",
+    "skills/local/lounge/lounge-committee/SKILL.md",
+    "skills/local/lounge/parallel-review/SKILL.md",
+    "skills/local/lounge/implement-override/SKILL.md",
     "runtime/task-protocol.ts", "runtime/task-repositories.ts", "runtime/task-rpc.ts", "runtime/task-store.ts", "runtime/task-tui.ts",
     "runtime/dispatch-panel.ts", "runtime/dispatch-pi.ts", "runtime/dispatch-pi-worker.ts", "runtime/dispatch-protocol.ts",
     "runtime/dispatch-pi-history.ts", "runtime/codex/history.ts",
     "runtime/dispatch-sandbox.ts", "runtime/dispatch-service.ts", "runtime/dispatch-store.ts",
     "runtime/terminal-cuckoo.ts", "runtime/assets/cuckoo/char-revision.txt",
-    "runtime/assets/cuckoo/cream-square-idle.rgba.gz", "runtime/assets/cuckoo/Char-LICENSE.txt",
+    "runtime/assets/cuckoo/Char-LICENSE.txt",
     "runtime/dispatch-worktree.ts", "runtime/dispatch-codex.ts", "runtime/dispatch-handoff.ts",
     "runtime/integration-protocol.ts", "runtime/integration-store.ts", "runtime/integration-git.ts",
     "runtime/integration-service.ts",
@@ -72,7 +103,7 @@ EXPLICIT_FILES = PACKAGED_SKILL_FILES | {
     "runtime/task-tool-capabilities.ts", "runtime/task-tool-executor.ts", "runtime/task-tool-model.ts", "runtime/task-tool-panel.ts", "runtime/task-tool-protocol.ts",
     "runtime/task-tool-service.ts", "runtime/task-tool-store.ts", "skills/local/task-tools/SKILL.md",
 }
-FIRST_PARTY = "LicenseRef-Agent-Lounge-Unspecified"
+FIRST_PARTY = "MIT"
 THIRD_PARTY_LICENSES = {
     **dict.fromkeys(PACKAGED_SKILL_FILES, "MIT"),
     "harnesses/antigravity/LICENSE": "MIT",
@@ -80,14 +111,17 @@ THIRD_PARTY_LICENSES = {
     "runtime/codex/transport.ts": "Apache-2.0",
     "runtime/codex/PASEO-LICENSE": "Apache-2.0",
     "harnesses/antigravity/plugin.json": "MIT",
-    "runtime/assets/cuckoo/cream-square-idle.rgba.gz": "MIT",
+    **dict.fromkeys(CUCKOO_LEGACY_ASSETS, "MIT"),
     "runtime/assets/cuckoo/Char-LICENSE.txt": "MIT",
 }
 
 
 def included(name: str) -> bool:
     path = PurePosixPath(name)
-    return name in EXPLICIT_FILES or (path.parent.as_posix() == "lounge" and path.suffix == ".py")
+    return (name in EXPLICIT_FILES or name in MODEL_FILES or name in NATIVE_TERMINAL_FILES or name in WORKSPACE_FILES
+            or name in PROJECT_ENVIRONMENT_FILES or name in EXPERIENCE_FILES
+            or name in CUCKOO_ASSETS
+            or (path.parent.as_posix() == "lounge" and path.suffix == ".py"))
 
 
 def git(*args: str) -> bytes:
@@ -97,7 +131,9 @@ def git(*args: str) -> bytes:
 
 def product_files(ref: str | None) -> dict[str, File]:
     if ref is None:
-        names = EXPLICIT_FILES | {file.relative_to(ROOT).as_posix() for file in (ROOT / "lounge").glob("*.py")}
+        names = EXPLICIT_FILES | MODEL_FILES | NATIVE_TERMINAL_FILES | WORKSPACE_FILES | PROJECT_ENVIRONMENT_FILES | EXPERIENCE_FILES | {CUCKOO_ASSET} | {
+            file.relative_to(ROOT).as_posix() for file in (ROOT / "lounge").glob("*.py")
+        }
         files = {}
         for name in sorted(names):
             file = inspect_file(ROOT / name)
@@ -106,7 +142,8 @@ def product_files(ref: str | None) -> dict[str, File]:
             files[name] = File(file.content, 0o755 if name == "bin/lounge" else 0o644)
         return files
     files = {}
-    for entry in git("ls-tree", "-rz", ref, "--", *sorted(EXPLICIT_FILES), "lounge").split(b"\0"):
+    allowed = EXPLICIT_FILES | MODEL_FILES | NATIVE_TERMINAL_FILES | WORKSPACE_FILES | PROJECT_ENVIRONMENT_FILES | EXPERIENCE_FILES | CUCKOO_ASSETS
+    for entry in git("ls-tree", "-rz", ref, "--", *sorted(allowed), "lounge").split(b"\0"):
         if not entry:
             continue
         meta, name = entry.decode().split("\t", 1)
@@ -116,7 +153,8 @@ def product_files(ref: str | None) -> dict[str, File]:
         if kind != "blob" or mode not in {"100644", "100755"}:
             raise LoungeError(4, f"Unexpected Product file type {name}")
         files[name] = File(git("cat-file", "blob", blob), int(mode[-3:], 8))
-    if not EXPLICIT_FILES <= files.keys():
+    if (not EXPLICIT_FILES <= files.keys() or len(files.keys() & CUCKOO_ASSETS) != 1
+            or any(files.keys() & group and not group <= files.keys() for group in (MODEL_FILES, NATIVE_TERMINAL_FILES, WORKSPACE_FILES))):
         raise LoungeError(4, "The selected revision is missing allowed Product files")
     return files
 
@@ -143,11 +181,10 @@ def main() -> int:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", default=DEVELOPMENT_VERSION)
     parser.add_argument("--archive", type=Path, help="also write a reproducible tar.gz and a SHA-256 sidecar")
-    parser.add_argument("--macos", action="store_true", help="include the signed macOS App and pinned task runtime")
-    parser.add_argument("--char", type=Path, help="local checkout containing the pinned Char commit")
+    parser.add_argument("--macos", action="store_true", help="include the signed macOS terminal runtime")
     parser.add_argument("--node-source", type=Path, help="pinned Node source configured and built with --shared")
     parser.add_argument("--node-archive", type=Path, help="official Node source archive used for the shared build")
-    parser.add_argument("--signing-identity", default="-", help="codesign identity for the app and native runtime")
+    parser.add_argument("--signing-identity", default="-", help="codesign identity for the native runtime")
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument("--ref", help="build from files in this Git revision")
     source.add_argument("--working-tree", action="store_true", help="build an unpinned development bundle")
@@ -160,11 +197,11 @@ def main() -> int:
         runtime = None
         runtime_licenses = {}
         if args.macos:
-            if sys.platform != "darwin" or args.char is None or args.node_source is None or args.node_archive is None:
-                raise LoungeError(2, "--macos requires macOS, --char, --node-source and --node-archive")
+            if sys.platform != "darwin" or args.node_source is None or args.node_archive is None:
+                raise LoungeError(2, "--macos requires macOS, --node-source and --node-archive")
             with TemporaryDirectory(prefix="lounge-build-") as temp:
                 runtime_files, runtime_licenses, runtime = macos_runtime(
-                    Path(temp).resolve(), ROOT, ref, args.char.resolve(), args.node_source.resolve(),
+                    Path(temp).resolve(), args.node_source.resolve(),
                     args.node_archive.resolve(), args.signing_identity,
                     files["runtime/package.json"], files["runtime/package-lock.json"],
                     files["runtime/assets/cuckoo/char-revision.txt"],

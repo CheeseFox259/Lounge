@@ -143,6 +143,7 @@ class Operations:
         approvable = not dry_run and (bool(steps) or approve_empty)
         if approvable:
             private_directory(self.state, create=True)
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             write_document(self.directory / f"{key}.plan.json", {"plan": plan, "files": files})
         return Result(
             {"plan": {**plan, "digest": key, "approvable": approvable}},
@@ -259,7 +260,8 @@ class Operations:
         scopes = {self.scope}
         if "home" in self.roots and any(step["owner"] == "home" for step in plan["steps"]):
             scopes.add(f"home:{self.roots['home']}")
-        with self.locked(scopes):
+        # Yield briefly for transient shared read locks (e.g. supervised terminal checks) without blocking on write locks.
+        with self.locked(scopes, wait=0.75):
             return self.apply_locked(key, plan, stored, log, revert=revert, recovery_digest=recovery_digest)
 
     @contextmanager

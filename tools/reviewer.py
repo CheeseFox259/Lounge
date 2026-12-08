@@ -203,10 +203,9 @@ def native_session(args: argparse.Namespace, after: dict, patch: str, base: str,
         else:
             version = subprocess.run([pi, "--version"], cwd=directory, env=env, capture_output=True, text=True,
                                      stdin=subprocess.DEVNULL, timeout=15)
-        minimum = tuple(map(int, preset["compatibility"]["pi"][2:].split(".")))
-        version_string = version.stdout.strip()
-        require(version.returncode == 0 and re.fullmatch(r"\d+\.\d+\.\d+", version_string)
-                and tuple(map(int, version_string.split("."))) >= minimum, "Pi version is incompatible with Reviewer")
+        version_string = (version.stdout or "").strip() if version.returncode == 0 else "unknown"
+        if not version_string:
+            version_string = "unknown"
         if protected is not None:
             run = run_confined(command, isolation, directory, env, protected, timeout=NATIVE_TIMEOUT,
                                launch_context=launch_context)

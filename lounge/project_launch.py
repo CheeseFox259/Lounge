@@ -3,6 +3,7 @@ from __future__ import annotations
 from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -39,7 +40,7 @@ def native_arguments(harness: str, prompt: str | None, *, clean_session: bool) -
 
 def launch(layout: Layout, harness: str, name: str | None, task: str | None,
            role: str | None, prompt: str | None, *, as_json: bool, clean_session: bool = False,
-           plan_session: bool = False, non_interactive: bool = False) -> Result:
+           plan_session: bool = False, non_interactive: bool = False, model: str | None = None) -> Result:
     if name is None or task is None or role is None:
         raise LoungeError(2, "Project launch requires --project NAME, --task ID, and --preset ROLE")
     if role in {"reviewer", "agent-lounge/reviewer"}:
@@ -53,20 +54,40 @@ def launch(layout: Layout, harness: str, name: str | None, task: str | None,
         raise LoungeError(2, "Use --prompt for a JSON result, or start the native interactive session without --json")
     if clean_session and (harness != "codex" or prompt is None):
         raise LoungeError(2, "--clean-session requires a Codex --prompt launch")
+    if clean_session and model is not None:
+        raise LoungeError(2, "Selecting a native model requires the user's Codex configuration")
     if plan_session and harness != "antigravity":
         raise LoungeError(2, "--plan-session requires the Antigravity CLI")
     operations = home_operations(layout)
     if not operations.directory.is_dir():
         raise LoungeError(3, "Project launch requires an approved device grant and task scope")
+    if model is not None:
+        from .task_runtime import model_catalog
+        catalog = model_catalog(layout, harness)
+        if not any(row["id"] == model for row in catalog["models"]):
+            raise LoungeError(3, catalog.get("diagnostic") or "The native CLI catalog does not contain the selected model")
     with ExitStack() as lifetime:
         lifetime.enter_context(operations.locked({preset_sessions.launch_scope(operations, task)}))
         return launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                            as_json=as_json, clean_session=clean_session, plan_session=plan_session,
-                           non_interactive=non_interactive)
+                           non_interactive=non_interactive, model=model)
+
+
+@contextmanager
+def advise_preset_selection(role: str, harness: str, task: str):
+    """Append the matching `lounge preset use` command when launch environment checks block with code 3 or 4."""
+    try:
+        yield
+    except LoungeError as error:
+        if error.code not in {3, 4}:
+            raise
+        command = shlex.join(["lounge", "preset", "use", role, "--harness", harness, "--task", task])
+        raise LoungeError(error.code, f"{error}\nTo select an environment for an approved scope, run {command}.",
+                          actions=error.actions) from error
 
 
 def launch_task(layout, operations, lifetime, harness, name, task, role, prompt, *, as_json, clean_session,
-                plan_session, non_interactive):
+                plan_session, non_interactive, model):
     observer = None
     research_documents = None
     with operations.locked({operations.scope}):
@@ -76,23 +97,24 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         catalog = indexes(layout.home)
         project = find(catalog, name)
         projection = projection_condition(layout, project)
-        _, receipt_file, selected = preset_sessions.read_receipt(layout, task, optional=True)
-        if selected is None:
-            raise LoungeError(3, "Select the task environment with lounge preset use before launching")
-        identity = selected["preset"]["id"]
-        if role not in {identity, "default", identity.removeprefix(presets.PRODUCT_NAMESPACE)}:
-            raise LoungeError(3, "Launch the exact task Preset in the Environment Receipt")
-        recorded_role = selected["permissions"]["role"]
-        selected = preset_sessions.selected_for_launch(layout, task, harness, project.id, recorded_role)
-        _, _, project_grants = grants(layout, project)
-        binding = grant_binding(project, project_grants.get(harness))
-        if binding == "drift":
-            raise LoungeError(4, f"The approved project directory changed: {project.path}")
-        if binding == "legacy":
-            raise LoungeError(3, "Review and apply the device grant again to bind it to the project directory")
-        _, conditions = preset_sessions.recheck(layout, selected)
-        conditions.append(projection)
-        operations.check_preconditions(conditions)
+        with advise_preset_selection(role, harness, task):
+            _, receipt_file, selected = preset_sessions.read_receipt(layout, task, optional=True)
+            if selected is None:
+                raise LoungeError(3, "Select the task environment with lounge preset use before launching")
+            identity = selected["preset"]["id"]
+            if role not in {identity, "default", identity.removeprefix(presets.PRODUCT_NAMESPACE)}:
+                raise LoungeError(3, "Launch the exact task Preset in the Environment Receipt")
+            recorded_role = selected["permissions"]["role"]
+            selected = preset_sessions.selected_for_launch(layout, task, harness, project.id, recorded_role)
+            _, _, project_grants = grants(layout, project)
+            binding = grant_binding(project, project_grants.get(harness))
+            if binding == "drift":
+                raise LoungeError(4, f"The approved project directory changed: {project.path}")
+            if binding == "legacy":
+                raise LoungeError(3, "Review and apply the device grant again to bind it to the project directory")
+            _, conditions = preset_sessions.recheck(layout, selected)
+            conditions.append(projection)
+            operations.check_preconditions(conditions)
         route = selected["recovery"]["selection"]
         if plan_session and route["strategy"] == "antigravity-edit":
             raise LoungeError(3, "The selected Antigravity environment is a native edit task. Select a separate plan task.")
@@ -102,6 +124,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
         guidance = str(root / project.guidance) if project.guidance else None
         independent = route["strategy"] == "native-research"
         if independent:
+            if model is not None:
+                raise LoungeError(3, "The Researcher route uses its own native model selection")
             from . import research
             if not prompt or not prompt.strip():
                 raise LoungeError(3, "Researcher requires a research question in --prompt")
@@ -128,12 +152,14 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
                                                    "${base_prompt}\n\n" + interactive_role, encoding="utf-8")
             prompt = preset_native.role_prompt(item.value, prompt, selected)
             native_session = selected["recovery"].get("nativeSession")
+            if native_session and model is not None:
+                raise LoungeError(3, "Resume this session with its original model. Select a model when starting a new session.")
             if route["strategy"] == "wardrobe" and not native_session:
                 observer = lifetime.enter_context(tempfile.TemporaryFile(mode="w+b"))
                 pipes["pass_fds"] = (observer.fileno(),)
             command = preset_native.command(route, harness, prompt, clean_session=clean_session,
                                             native_session=native_session, observer=observer.fileno() if observer else None,
-                                            interactive_role=interactive_role, interactive_profile=interactive_profile)
+                                            interactive_role=interactive_role, interactive_profile=interactive_profile, model=model)
             process = subprocess.Popen(command, cwd=root, text=True, **pipes)
     if independent:
         @contextmanager
@@ -177,6 +203,8 @@ def launch_task(layout, operations, lifetime, harness, name, task, role, prompt,
     facts = {"nativeLaunch": native}
     if clean_session:
         native["nativeConfiguration"] = "clean-session"
+    if model is not None:
+        native["requestedModel"] = model
     selected["verification"] = {"state": "process-completed" if process.returncode == 0 else "process-failed",
                                 "exitCode": process.returncode}
     if native_result is not None:

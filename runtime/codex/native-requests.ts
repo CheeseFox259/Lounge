@@ -1,6 +1,6 @@
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { CodexConnectionHook } from "../dispatch-codex.ts";
-import { TaskError, taskId } from "../task-protocol.ts";
+import { TaskError, taskId, type CuckooNotice } from "../task-protocol.ts";
 import type { TaskStore } from "../task-store.ts";
 import type { NativeAction, NativeQuestion, NativeRequest } from "./native-request-types.ts";
 import { record, type RpcId } from "./transport.ts";
@@ -88,12 +88,15 @@ function toolResult(request: NativeRequest, item: Record<string, unknown> | unde
 
 export class CodexNativeRequests {
   readonly #store: TaskStore;
+  readonly #onNotice: (notice: CuckooNotice) => void;
   readonly #answerKey = randomBytes(32);
   readonly #live = new Map<string, { send: (response: unknown) => void; update: (request: NativeRequest) => void; previous?: string }>();
   readonly #finish = new Set<(reason: string) => void>();
 
-  constructor(store: TaskStore) {
+  constructor(store: TaskStore, onNotice: (notice: CuckooNotice) => void, recover = true) {
     this.#store = store;
+    this.#onNotice = onNotice;
+    if (!recover) return;
     for (const { taskId, request, projectId } of store.nativeRequests()) {
       if (request.state === "pending" || request.state === "sent") {
         this.#save(taskId, projectId, { ...request, state: "expired", diagnostic: "Lounge daemon restarted; the native connection ended" });
@@ -159,8 +162,16 @@ export class CodexNativeRequests {
         if (parsed.kind === "file change") parsed.details.push(...(patches.get(JSON.stringify([turnId, itemId])) ?? []));
         const request: NativeRequest = { id: randomUUID(), dispatchId, runId, threadId, connectionId, turnId,
           itemId, requestId, method, action: parsed, state: "pending" };
+        const notice: CuckooNotice = {
+          id: `codex-request:${request.id}`, at: Date.now(), reason: parsed.kind === "question" ? "question" : "approval",
+          locator: { taskId, repositoryId: projectId, dispatchId, runId, sessionId: threadId, codexThreadId: threadId,
+            nativeRequestId: request.id },
+          projectPath: binding.cwd, label: `${projectId} · Codex`,
+        };
+        this.#store.recordNativeRequest(taskId, { type: "codex.request.updated", projectId, request }, notice);
+        records.set(requestId, request);
         this.#live.set(request.id, { send: (wire) => transport.respond(requestId, wire), update });
-        update(request);
+        this.#onNotice(notice);
       });
     });
 

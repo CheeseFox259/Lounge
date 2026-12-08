@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -7,7 +6,6 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import threading
@@ -16,20 +14,18 @@ import unittest
 from test_task_session import CLI, TaskSessionFixture
 
 
-PINNED_CODEX = "codex-cli 0.172.0"
-
-
 def supported_codex():
     if sys.platform != "darwin" or not shutil.which("codex") or not shutil.which("node"):
         return False
-    return subprocess.run(["codex", "--version"], capture_output=True, text=True, timeout=5).stdout.strip() == PINNED_CODEX
+    probe = subprocess.run(["codex", "app-server", "--help"], capture_output=True, text=True, timeout=5)
+    return probe.returncode == 0 and "--listen" in probe.stdout
 
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node")
                      and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-tui").is_dir(),
                      "Requires macOS and the locked Lounge runtime")
 class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
-    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
     def test_manual_codex_history_is_observed_in_lounge_without_starting_a_turn(self):
         native = self.configure_endpoint(self.root / "outside.txt")
         self.release.set()
@@ -54,11 +50,11 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.command("task", "dispatch-list", "development")["dispatches"], [])
 
         terminal = self.terminal("task", "connect", "development", height=32)
-        self.expect(terminal, "F10 Codex Sessions")
-        os.write(terminal[1], b"\x1b[21~")
-        self.expect(terminal, ("Codex sessions", "observed", "Manual session marker"))
+        self.expect(terminal, "/ 命令")
+        os.write(terminal[1], b"/codex\r")
+        self.expect(terminal, ("Codex 会话", "已发现", "Manual session marker"))
         os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Read-only history", "codex resume", "Codex stream ready and finished."))
+        self.expect(terminal, ("只读历史", "codex resume", "Codex stream ready and finished."))
 
         other = self.root / "other"
         subprocess.run(["git", "init", "-q", other], check=True)
@@ -78,75 +74,6 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.command("task", "codex-history", "development", session["threadId"])["history"], [])
         self.assertEqual(len(self.requests), 2)
 
-    @unittest.skipUnless(supported_codex() and os.getenv("LOUNGE_TEST_DESKTOP") == "1",
-                         "Requires Codex CLI 0.172.0 and a built Lounge.app in a graphical macOS session")
-    def test_desktop_observes_manual_turns_and_deduplicates_managed_cuckoo_notices(self):
-        command, terminal = self.command, self.terminal
-        self.command = lambda *args, **options: command("--source", *args, **options)
-        self.terminal = lambda *args, **options: terminal("--source", *args, **options)
-        native = self.configure_endpoint(self.root / "outside.txt", shell=False)
-        self.release.set()
-        app = self.command("task", "desktop")
-        self.prepare_dispatch()
-        owner = next((self.root / "state").rglob("owner.lock"))
-        log = owner.parent / "daemon.log"
-        self.wait_for(lambda: f"Node pid={app['pid']}" in log.read_text())
-        self.assertIn(f"AppKit pid={app['pid']}", log.read_text())
-
-        def run_manual(*args):
-            run = subprocess.run(["codex", "exec", *args], cwd=self.repo, env=self.env,
-                                 capture_output=True, text=True, timeout=20)
-            self.assertEqual(run.returncode, 0, run.stderr)
-
-        def notices(thread=None):
-            return [row for row in self.rpc("notices")["result"]["notices"]
-                    if thread is None or row["locator"]["codexThreadId"] == thread]
-
-        run_manual("--sandbox", "read-only", "Manual Cuckoo marker")
-        first, = self.wait_for(notices)
-        thread = first["locator"]["codexThreadId"]
-        run_manual("resume", thread, "Manual second turn marker")
-        second = self.wait_for(lambda: next((row for row in notices(thread) if row["id"] != first["id"]), None))
-        self.assertEqual(second["locator"], first["locator"])
-        self.assertEqual(notices(thread), [second])
-        events = self.command("task", "events", "development", "--after", "0")["events"]
-        self.assertEqual([row["notice"]["id"] for row in events if row["type"] == "cuckoo.notice"],
-                         [first["id"], second["id"]])
-
-        dispatch = self.command("task", "dispatch-propose", "development", "--scope", "codex-ready",
-                                "--harness", "codex", "--role", "minimal-coding",
-                                "--instructions", "Managed Cuckoo marker")["dispatch"]
-        receipt = self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"],
-                               "approve")["receipt"]
-        managed = self.wait_for(lambda: next((row for row in notices()
-                                              if row["locator"].get("runId") == receipt["runId"]), None))
-        managed_thread = managed["locator"]["codexThreadId"]
-        journal, = (native / "sessions").rglob(f"rollout-*{managed_thread}.jsonl")
-        claimed = self.rpc("cuckoo.observe", thread=managed_thread, at=managed["at"], reason="turnEnded",
-                           cwd=managed["projectPath"], journal=str(journal))
-        self.assertEqual(claimed["result"], {"accepted": False})
-        self.assertEqual(notices(managed_thread), [managed])
-
-        self.command("task", "start", "demo", "--id", "independent")
-        terminal = self.terminal("task", "connect", "independent", width=120, height=32)
-        self.expect(terminal, "Send to Lounge")
-        os.write(terminal[1], b"draft from origin")
-        self.expect(terminal, "draft from origin")
-        os.write(terminal[1], b"\x1b[19~")
-        self.expect(terminal, "Cuckoo · 2 reminders")
-        os.write(terminal[1], b"\x1b[B")
-        self.expect(terminal, "Manual Cuckoo marker")
-        os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Read-only history", "Manual second turn marker", "F9 Return"))
-        os.write(terminal[1], b"\x1b[20~")
-        self.expect(terminal, ("Send to Lounge", "draft from origin"))
-        os.write(terminal[1], b"\x1b[19~")
-        self.expect(terminal, dispatch["id"])
-        os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Codex session", "Send to Codex", "F9 Return"))
-        os.write(terminal[1], b"\x02")
-        self.expect(terminal, ("Send to Lounge", "draft from origin"))
-
     def prepare_dispatch(self):
         subprocess.run(["git", "-C", self.repo, "add", "."], check=True)
         subprocess.run(["git", "-C", self.repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
@@ -159,8 +86,148 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.addCleanup(lambda: self.command("task", "stop"))
         self.command("task", "start", "demo", "--id", "development")
 
+    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI with app-server capability and tmux")
+    def test_managed_codex_terminal_runs_in_the_reviewed_project(self):
+        outside = self.root / "outside.txt"
+        outside.write_text("private neighbor")
+        native = self.configure_endpoint(outside)
+        self.prepare_dispatch()
+        for operation in (("preset", "install", "minimal-coding", "--harness", "codex"),
+                          ("preset", "use", "minimal-coding", "--harness", "codex", "--task", "codex-ready", "--allow-fallback")):
+            self.command(*operation, "--apply", self.command(*operation)["plan"]["digest"])
+        self.release.set()
+        launch = ("codex", "--project", "demo", "--scope", "codex-ready", "--prompt", "Run the managed tool fixture")
+        review = self.command("task", "terminal-preview", *launch)["review"]
+        selected = self.command("task", "terminal-start", *launch, "--review", review["digest"])["terminal"]
+        self.addCleanup(self.command, "task", "terminal-stop", selected["id"])
+        attached = self.terminal("task", "terminal-open", selected["id"])
+        self.expect(attached, "Codex stream ready and finished.", timeout=20)
+        written = self.repo / "codex-result.txt"
+        tool_output = [item.get("output") for request in self.requests for item in request.get("input", [])
+                       if item.get("type") == "function_call_output"]
+        self.assertTrue(written.exists(), tool_output)
+        self.assertEqual(written.read_text(), "Codex wrote this")
+        self.assertNotIn("private neighbor", str(tool_output))
+        self.assertEqual(outside.read_text(), "private neighbor")
+        os.write(attached[1], b"/exit")
+        self.expect(attached, "/exit")
+        os.write(attached[1], b"\r")
+
+        def exited():
+            terminal, = self.command("task", "terminal-list", "--project", "demo", "--scope", "codex-ready")["terminals"]
+            return terminal if terminal["status"] == "exited" else None
+
+        original = self.wait_for(exited, terminal=attached)
+        self.assertIsNotNone(original["nativeSession"])
+        self.assertEqual(list((native / "sessions").glob("**/rollout-*.jsonl")), [])
+        self.env["CODEX_HOME"] = str(self.root / "another-native-codex")
+        self.command("task", "terminal-resume", selected["id"], "--project", "demo", code=3)
+        self.env["CODEX_HOME"] = str(native)
+        before_resume = len(self.requests)
+        resumed = self.command("task", "terminal-resume", selected["id"], "--project", "demo")["terminal"]
+        self.addCleanup(self.command, "task", "terminal-stop", resumed["id"])
+        self.assertEqual(resumed["nativeSession"], original["nativeSession"])
+        self.assertNotEqual(resumed["panePid"], original["panePid"])
+        restored = self.terminal("task", "terminal-open", resumed["id"])
+        self.expect(restored, "Codex stream ready and finished.", timeout=20)
+        self.assertEqual(len(self.requests), before_resume)
+
+    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI with app-server capability and tmux")
+    def test_managed_native_codex_approval_opens_the_same_pane_from_cuckoo(self):
+        outside = self.root / "outside.txt"
+        outside.write_text("protected")
+        native = self.configure_endpoint(outside, approval=True, shell_command="/usr/bin/touch codex-result.txt")
+        rules = native / "rules"
+        rules.mkdir()
+        (rules / "default.rules").write_text('prefix_rule(pattern=["/usr/bin/touch"], decision="prompt")\n')
+        self.prepare_dispatch()
+        for action in (("preset", "install", "minimal-coding", "--harness", "codex"),
+                       ("preset", "use", "minimal-coding", "--harness", "codex", "--task", "codex-ready", "--allow-fallback")):
+            self.command(*action, "--apply", self.command(*action)["plan"]["digest"])
+        self.release.set()
+        launch = ("codex", "--project", "demo", "--scope", "codex-ready", "--task-id", "development",
+                  "--prompt", "Request approval in the native terminal.")
+        review = self.command("task", "terminal-preview", *launch)["review"]
+        selected = self.command("task", "terminal-start", *launch, "--review", review["digest"])["terminal"]
+        self.addCleanup(self.command, "task", "terminal-stop", selected["id"])
+        self.command("task", "start", "demo", "--id", "independent")
+        frontend = self.terminal("task", "connect", "independent", width=120, height=36)
+        self.expect(frontend, "发送给 Lounge")
+        os.write(frontend[1], b"draft in the original task")
+        self.expect(frontend, "draft in the original task")
+        self.wait_for(lambda: any(notice["reason"] == "approval" and notice["locator"].get("terminalId") == selected["id"]
+                                 for notice in self.rpc("notices")["result"]["notices"]))
+        socket_path = self.daemon_socket().with_suffix(".tmux")
+        session_name = f"lounge-{selected['id']}"
+        tmux = ["tmux", "-S", socket_path]
+        subprocess.run([*tmux, "rename-session", "-t", f"={session_name}", "temporarily-unavailable"], check=True)
+        try:
+            os.write(frontend[1], b"\x1d")
+            self.expect(frontend, ("Cuckoo · 1 条", "Codex"))
+            os.write(frontend[1], b"\r")
+            self.expect(frontend, "无法接回提醒对应的终端")
+            self.assertTrue(any(notice["locator"].get("terminalId") == selected["id"]
+                                for notice in self.rpc("notices")["result"]["notices"]))
+        finally:
+            subprocess.run([*tmux, "rename-session", "-t", "=temporarily-unavailable", session_name], check=True)
+        os.write(frontend[1], b"\x1b")
+        self.expect(frontend, "Ctrl+] 提醒")
+        os.write(frontend[1], b"\x1d")
+        self.expect(frontend, ("Cuckoo · 1 条", "Codex"))
+        os.write(frontend[1], b"\r")
+        self.expect(frontend, ("Would you like to run the following command?", "requires approval by policy"), timeout=20)
+        current, = self.command("task", "terminal-list", "--workspace")["terminals"]
+        self.assertEqual(current["panePid"], selected["panePid"])
+        self.assertEqual(outside.read_text(), "protected")
+        os.write(frontend[1], b"\x1b")
+        self.expect(frontend, "Ask Codex to do anything")
+        self.assertFalse((self.repo / "codex-result.txt").exists())
+        os.write(frontend[1], b"\x1d")
+        self.expect(frontend, "G 回城")
+        os.write(frontend[1], b"g")
+        self.expect(frontend, ("development", "发送给 Lounge", "Ctrl+B 返回"))
+        self.wait_for(lambda: all(notice["locator"].get("terminalId") != selected["id"]
+                                 for notice in self.rpc("notices")["result"]["notices"]))
+        os.write(frontend[1], b"\x02")
+        self.expect(frontend, ("independent", "draft in the original task"))
+
+    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI with app-server capability and tmux")
+    def test_independent_codex_resumes_the_selected_terminal_history(self):
+        native = self.configure_endpoint(shell=False)
+        self.release.set()
+        with (native / "config.toml").open("a") as config:
+            config.write(f'\n[projects."{self.repo}"]\ntrust_level = "trusted"\n')
+
+        def run_terminal(prompt):
+            terminal = self.command("task", "terminal-start", "codex", "--project", "demo", "--prompt", prompt)["terminal"]
+            self.addCleanup(lambda: self.command("task", "terminal-stop", terminal["id"]))
+            attached = self.terminal("task", "terminal-open", terminal["id"])
+            self.expect(attached, "Codex stream ready and finished.", timeout=15)
+            os.write(attached[1], b"/exit")
+            self.expect(attached, "/exit")
+            os.write(attached[1], b"\r")
+            return self.wait_for(lambda: next((row for row in self.command("task", "terminal-list", "--project", "demo")["terminals"]
+                                               if row["id"] == terminal["id"] and row["status"] == "exited"), None),
+                                 terminal=attached)
+
+        first = run_terminal("First native history marker")
+        second = run_terminal("Second native history marker")
+        self.assertTrue(first["nativeSession"])
+        self.assertTrue(second["nativeSession"])
+        self.assertNotEqual(first["nativeSession"], second["nativeSession"])
+        before_resume = len(self.requests)
+        result = self.command("task", "terminal-resume", first["id"], "--project", "demo")["terminal"]
+        self.addCleanup(lambda: self.command("task", "terminal-stop", result["id"]))
+        self.assertEqual(result["nativeSession"], first["nativeSession"])
+        resumed = self.terminal("task", "terminal-open", result["id"])
+        screen = self.expect(resumed, ("First native history marker", "Codex stream ready and finished."), timeout=15)
+        self.assertNotIn(b"Second native history marker", screen)
+        self.command("task", "terminal-resume", first["id"], "--project", "demo", code=3)
+        self.assertEqual(len(self.requests), before_resume)
+
     def configure_endpoint(self, outside=None, *, shell=True, blocking_input="", question=False,
-                           question_input="", approval=False, patch="", followup_approval=False, shell_command=""):
+                           question_input="", approval=False, patch="", followup_approval=False, shell_command="",
+                           catalog_model=None):
         write_command = ("printf 'Codex wrote this' > codex-result.txt; "
                          f"cat {shlex.quote(str(outside))}; "
                          f"printf forbidden > {shlex.quote(str(outside))}; true")
@@ -204,7 +271,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
                     elif (len(requests) == 1 and approval) or (len(requests) == 2 and followup_approval):
                         event("response.output_item.done", item={
                             "type": "function_call", "call_id": "request-escalation", "name": "exec_command",
-                            "arguments": json.dumps({"cmd": write_command, "login": False,
+                            "arguments": json.dumps({"cmd": shell_command or write_command, "login": False,
                                                      "sandbox_permissions": "require_escalated",
                                                      "justification": "Ask before running the fixture command"}),
                         })
@@ -238,10 +305,10 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         native = self.root / "native-codex"
         native.mkdir()
         catalog = ""
-        if patch:
+        if patch or catalog_model:
             path = native / "fixture-models.json"
             path.write_text(json.dumps({"models": [{
-                "slug": "gpt-5.4", "display_name": "Lounge fixture", "supported_reasoning_levels": [],
+                "slug": catalog_model or "gpt-5.4", "display_name": "Lounge fixture", "supported_reasoning_levels": [],
                 "base_instructions": "Use the supplied fixture tools.",
                 "shell_type": "unified_exec", "visibility": "list", "supported_in_api": True, "priority": 0,
                 "support_verbosity": False, "apply_patch_tool_type": "freeform",
@@ -256,7 +323,35 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.env.update(CODEX_HOME=str(native), LOUNGE_FIXTURE_CODEX_KEY="offline-fixture")
         return native
 
-    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
+    def test_codex_model_from_native_catalog_is_used_after_approval(self):
+        model = "gpt-5.4-lounge-fixture"
+        native = self.configure_endpoint(shell=False, catalog_model=model)
+        config = (native / "config.toml").read_bytes()
+        self.prepare_dispatch()
+        self.release.set()
+        catalog = self.command("task", "model-catalog", "codex")["models"]
+        self.assertIn(model, [row["id"] for row in catalog])
+        proposal = ("task", "dispatch-propose", "development", "--scope", "codex-ready", "--harness", "codex",
+                    "--role", "minimal-coding", "--instructions", "Verify the exact selected model")
+        self.command(*proposal, "--model", "not-in-the-catalog", code=3)
+        dispatch = self.command(*proposal, "--model", model)["dispatch"]
+        self.assertEqual(dispatch["model"], model)
+        self.assertEqual(self.requests, [])
+        self.assertEqual((native / "config.toml").read_bytes(), config)
+        self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"], "approve")
+        def settled():
+            run = self.command("task", "dispatch-show", "development", dispatch["id"])["dispatch"]
+            return run if run["state"] != "running" else None
+
+        run = self.wait_for(settled)
+        self.assertEqual(run["state"], "complete", run)
+        self.assertEqual(run["codex"]["model"], model)
+        self.assertEqual([request["model"] for request in self.requests], [model])
+        # Codex may record the worktree's trust during thread/start.
+        self.assertTrue((native / "config.toml").read_bytes().startswith(config))
+
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
     def test_interrupted_codex_history_pages_and_resumes_the_original_thread(self):
         continuation_input = "Continue Codex after daemon restart"
         native = self.configure_endpoint(self.root / "unused", shell=False, blocking_input="Pause this Codex turn",
@@ -297,27 +392,27 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         earlier = self.command(*history, "--cursor", page["nextCursor"])
         self.assertIn("Original Codex input", str(earlier), earlier)
         terminal = self.terminal("task", "connect", "development", height=37)
-        self.expect(terminal, "Send to Lounge")
-        os.write(terminal[1], b"\x1b[17~")
-        self.expect(terminal, "unknown · demo")
+        self.expect(terminal, "发送给 Lounge")
+        os.write(terminal[1], b"/dispatch\r")
+        self.expect(terminal, ("demo", "状态未知"))
         os.write(terminal[1], b"\r")
-        self.expect(terminal, "h History")
+        self.expect(terminal, "h 历史")
         os.write(terminal[1], b"h")
-        self.expect(terminal, ("Codex history · unknown", "o Older"))
+        self.expect(terminal, ("Codex 会话历史", "状态未知", "o 更早历史"))
         os.write(terminal[1], b"o")
         self.expect(terminal, "Original Codex input")
         self.assertEqual(len(self.requests), 5)
         self.assertEqual(paths[0].read_bytes(), before)
         os.write(terminal[1], b"r")
-        self.expect(terminal, "New message to Codex")
+        self.expect(terminal, "发送续作消息给 Codex")
         os.write(terminal[1], continuation_input.encode() + b"\r")
-        self.expect(terminal, "a Review native requests", timeout=16)
+        self.expect(terminal, "a 审阅原生请求", timeout=16)
         os.write(terminal[1], b"a")
-        self.expect(terminal, ("Codex native requests", "requestUserInput"))
+        self.expect(terminal, ("Codex 原生请求", "requestUserInput"))
         os.write(terminal[1], b"\r")
         self.expect(terminal, "Which color should the run use?")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Decision  Answered", "Native request  Resolved"))
+        self.expect(terminal, ("决定  已答复", "原生请求  已处理"))
 
         def resumed():
             row = settled()
@@ -338,7 +433,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(json.loads(answer["output"])["answers"]["color"]["answers"], ["Blue"])
         self.assertEqual(list(native.glob("sessions/**/*.jsonl")), paths)
 
-    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
     def test_real_codex_turn_keeps_native_identity_across_tui_disconnect(self):
         outside = self.root / "secret.txt"
         outside.write_text("OUTSIDE CONTENT")
@@ -350,19 +445,21 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.prepare_dispatch()
 
         terminal = self.terminal("task", "connect", "development", height=36)
-        self.expect(terminal, "Send to Lounge")
-        os.write(terminal[1], b"\x1b[17~")
-        self.expect(terminal, "c New Codex dispatch")
+        self.expect(terminal, "发送给 Lounge")
+        os.write(terminal[1], b"/dispatch\r")
+        self.expect(terminal, "c 新建 Codex 派遣")
         os.write(terminal[1], b"c")
-        self.expect(terminal, "Approved Codex scope")
+        self.expect(terminal, "已批准 Codex 范围")
         os.write(terminal[1], b"codex-ready\r")
-        self.expect(terminal, "Approved role")
+        self.expect(terminal, "已批准的角色")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, "Git starting point")
+        self.expect(terminal, "Git 起点")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, "Instructions to Codex")
+        self.expect(terminal, "Codex 指令")
+        os.write(terminal[1], b"\x17")
+        self.expect(terminal, "工作树")
         os.write(terminal[1], "修改仓库里的验收文件\r".encode())
-        self.expect(terminal, "F8 Approve")
+        self.expect(terminal, "a 批准")
         [dispatch] = self.command("task", "dispatch-list", "development")["dispatches"]
         self.assertEqual(dispatch["state"], "pending")
         self.assertEqual(self.requests, [])
@@ -371,8 +468,8 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         def read_run():
             return self.command("task", "dispatch-show", "development", dispatch["id"])
 
-        os.write(terminal[1], b"\x1b[19~")
-        self.expect(terminal, "Codex dispatch · running")
+        os.write(terminal[1], b"a")
+        self.expect(terminal, ("Codex · demo", "运行中"))
         os.write(terminal[1], b"\x1b[F")
         self.expect(terminal, "Codex stream ready", timeout=16)
         running = read_run()
@@ -388,11 +485,11 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         terminal[0].kill()
         terminal[0].wait(timeout=5)
         reconnected = self.terminal("task", "connect", "development", height=44)
-        self.expect(reconnected, "Send to Lounge")
-        os.write(reconnected[1], b"\x1b[17~")
-        self.expect(reconnected, "running · demo")
+        self.expect(reconnected, "发送给 Lounge")
+        os.write(reconnected[1], b"/dispatch\r")
+        self.expect(reconnected, ("demo", "运行中"))
         os.write(reconnected[1], b"\r")
-        self.expect(reconnected, ("Codex thread", "Codex stream ready"))
+        self.expect(reconnected, ("Codex 线程", "Codex stream ready"))
         self.assertEqual(read_run()["dispatch"]["codex"], identity)
         self.release.set()
         self.expect(reconnected, "Codex stream ready and finished.")
@@ -422,7 +519,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertIn("Registered workspace guidance for Codex fixture.", first_request)
         self.assertIn("修改仓库里的验收文件", json.dumps(self.requests[0], ensure_ascii=False))
 
-    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
     def test_real_codex_native_question_survives_tui_reconnect_and_reaches_model(self):
         self.configure_endpoint(question=True)
         self.prepare_dispatch()
@@ -432,39 +529,55 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
 
         def connect_to_dispatch():
             terminal = self.terminal("task", "connect", "development", height=44)
-            self.expect(terminal, "Send to Lounge")
-            os.write(terminal[1], b"\x1b[17~")
-            self.expect(terminal, "c New Codex dispatch")
+            self.expect(terminal, "发送给 Lounge")
+            os.write(terminal[1], b"/dispatch\r")
+            self.expect(terminal, "c 新建 Codex 派遣")
             os.write(terminal[1], b"\r")
             return terminal
 
         terminal = connect_to_dispatch()
-        self.expect(terminal, ("Lounge dispatch confirmation", "F8 Approve"))
-        os.write(terminal[1], b"\x1b[19~")
-        self.expect(terminal, ("Codex native request", "a Review native requests"), timeout=16)
+        self.expect(terminal, ("Lounge 派遣审批", "a 批准"))
+        os.write(terminal[1], b"a")
+        self.expect(terminal, ("Codex 原生请求", "a 审阅原生请求"), timeout=16)
         terminal[0].kill()
         terminal[0].wait(timeout=5)
 
-        reopened = connect_to_dispatch()
-        self.expect(reopened, "a Review native requests")
-        os.write(reopened[1], b"a")
-        self.expect(reopened, ("Codex native requests", "requestUserInput"))
+        self.command("task", "start", "demo", "--id", "question-origin")
+        readonly = self.terminal("task", "connect", "question-origin", "--read-only", height=44)
+        self.expect(readonly, "只读")
+        os.write(readonly[1], b"\x1d")
+        self.expect(readonly, "Cuckoo · 1 条")
+        os.write(readonly[1], b"\r")
+        self.expect(readonly, ("Which color should the run use?", "只读"))
+        os.write(readonly[1], b"\x1b[B\r")
+        request = self.rpc("codex.requests", id="development", dispatch=dispatch["id"])["result"]["requests"][0]
+        self.assertEqual(request["state"], "pending")
+        readonly[0].kill()
+        readonly[0].wait(timeout=5)
+        reopened = self.terminal("task", "connect", "question-origin", height=44)
+        self.expect(reopened, "发送给 Lounge")
+        os.write(reopened[1], b"draft before visiting")
+        self.expect(reopened, "draft before visiting")
+        os.write(reopened[1], b"\x1d")
+        self.expect(reopened, ("Cuckoo · 1 条", "Codex"))
         os.write(reopened[1], b"\r")
-        self.expect(reopened, ("Which color should the run use?", "Blue", "Green"))
+        self.expect(reopened, ("Which color should the run use?", "Blue", "Green", "Ctrl+B 返回"))
         os.write(reopened[1], b"\x1b[B")
         os.write(reopened[1], b"\r")
-        self.expect(reopened, ("Decision  Answered", "Native request  Resolved"))
+        self.expect(reopened, ("决定  已答复", "原生请求  已处理"))
         self.release.set()
         self.wait_for(lambda: len(self.requests) == 2)
         outputs = [item for item in self.requests[1]["input"] if item.get("call_id") == "choose-color"
                    and item.get("type") == "function_call_output"]
         self.assertEqual(len(outputs), 1)
         self.assertEqual(json.loads(outputs[0]["output"])["answers"]["color"]["answers"], ["Green"])
+        os.write(reopened[1], b"\x02")
+        self.expect(reopened, ("question-origin", "draft before visiting"))
         result = self.wait_for(lambda: view if (view := self.command("task", "dispatch-show", "development",
                                dispatch["id"]))["dispatch"]["state"] == "complete" else None)
         self.assertIn("Codex stream ready and finished.", result["output"])
 
-    @unittest.skipUnless(supported_codex(), "Requires Codex CLI 0.172.0")
+    @unittest.skipUnless(supported_codex(), "Requires Codex CLI with app-server capability on macOS")
     def test_real_codex_scope_escalation_can_be_canceled_in_tui(self):
         outside = self.root / "outside.txt"
         outside.write_text("protected")
@@ -475,17 +588,17 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
                                 "Request command approval.")["dispatch"]
         self.command("task", "dispatch-decide", "development", dispatch["id"], dispatch["digest"], "approve")
         terminal = self.terminal("task", "connect", "development", height=46)
-        self.expect(terminal, "Send to Lounge")
-        os.write(terminal[1], b"\x1b[17~")
-        self.expect(terminal, "c New Codex dispatch")
+        self.expect(terminal, "发送给 Lounge")
+        os.write(terminal[1], b"/dispatch\r")
+        self.expect(terminal, "c 新建 Codex 派遣")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, "a Review native requests", timeout=16)
+        self.expect(terminal, "a 审阅原生请求", timeout=16)
         os.write(terminal[1], b"a")
-        self.expect(terminal, "Codex native requests")
+        self.expect(terminal, "Codex 原生请求")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Codex native request · command", "Cancel", "Ask before running"))
+        self.expect(terminal, ("Codex 原生请求 · 命令", "取消", "Ask before running"))
         os.write(terminal[1], b"\r")
-        self.expect(terminal, ("Decision  Canceled", "Tool result  declined"))
+        self.expect(terminal, ("决定  已取消", "工具结果  declined"))
         self.release.set()
         self.assertEqual(outside.read_text(), "protected")
         self.assertFalse((Path(dispatch["target"]["worktree"]) / "codex-result.txt").exists())
@@ -505,7 +618,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         ) if slow_first_version else ""
         command.write_text(
             '#!/bin/sh\nif [ "$1" = "--version" ]; then\n'
-            f"{version_delay}    printf '%s\\n' {shlex.quote(PINNED_CODEX)}\n"
+            f"{version_delay}    printf '%s\\n' 'codex-cli 0.999.0-fixture'\n"
             f"    exit 0\nfi\nexec {shlex.quote(sys.executable)} {shlex.quote(str(fixture))} \"$@\"\n"
         )
         command.chmod(0o700)
@@ -547,16 +660,6 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         events = self.command("task", "events", "development", "--after", "0")["events"]
         self.assertTrue(any(event["type"] == "dispatch.updated" and event["state"] == "unknown"
                             and event["runId"] == receipt["runId"] for event in events))
-
-    def rpc(self, method, **params):
-        owner = next((self.root / "state").rglob("owner.lock"))
-        key = hashlib.sha256(os.fsencode(owner.parent)).hexdigest()[:48]
-        with socket.socket(socket.AF_UNIX) as client:
-            client.settimeout(8)
-            client.connect(f"/tmp/agent-lounge-{os.getuid()}/{key}.sock")
-            client.sendall(json.dumps({"method": method, "params": params}).encode() + b"\n")
-            with client.makefile("rb") as replies:
-                return json.load(replies)
 
     def start_fake_run(self, mode):
         native = self.fake_app_server(mode)
@@ -628,7 +731,7 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
         self.assertIn("daemon restarted", expired["diagnostic"])
         self.assertEqual((native / "starts").read_text(), "app-server\n")
 
-    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI 0.172.0 and tmux")
+    @unittest.skipUnless(supported_codex() and shutil.which("tmux"), "Requires Codex CLI with app-server capability and tmux")
     def test_one_composer_routes_chinese_to_the_open_native_session_with_independent_drafts(self):
         def reply(_):
             yield {"role": "assistant", "content": "\n".join(f"History line {i:02}" for i in range(45))}, "stop"
@@ -708,58 +811,59 @@ class CodexDispatchTest(TaskSessionFixture, unittest.TestCase):
             keys("-l", text)
 
         def visible_history():
-            return [line[line.index("History line"):] for line in screen().splitlines() if "History line" in line]
+            return [" ".join(line[line.index("History line"):].split(maxsplit=3)[:3])
+                    for line in screen().splitlines() if "History line" in line]
 
-        expect("Send to Lounge", "demo · lounge-base", "Codex ", "Pi ", "History line 44")
+        expect("发送给 Lounge", "Home (demo, other)", "History line 44")
         type_text("  大厅的草稿")
-        keys("PageUp")
+        keys("PageUp", "PageUp", "PageUp", "PageUp")
         self.wait_for(lambda: "History line 44" not in screen())
         history = visible_history()
         self.assertTrue(history)
 
-        keys("Tab", "Down", "Down", "Down", "Down", "Enter")
-        expect("Send to Codex", "other · detached", "Codex stream ready")
+        keys("Tab", "Down", "Down", "Down", "Down", "Down", "Down", "Enter")
+        expect("发送给 Codex", "other · detached", "Codex stream ready")
         type_text("  给考德克斯")
         keys("Enter")
         expect("This run is already active", "给考德克斯")
         self.assertEqual(len(self.requests), 1)
-        keys("Tab", "Up", "Up", "Up", "Up", "Enter")
-        expect("Send to Lounge", "大厅的草稿", *history)
+        keys("Tab", "Up", "Up", "Up", "Up", "Up", "Up", "Enter")
+        expect("发送给 Lounge", "大厅的草稿", *history)
 
         self.release.set()
         codex_initial = settled(codex)
         propose("other", "other-codex", "codex", "Approval in a different repository")
-        expect("1 pending approvals", "大厅的草稿")
+        expect("1 待审批", "大厅的草稿")
         self.assertEqual(visible_history(), history)
 
-        keys("Tab", "Down", "Down")
-        expect("Send to Lounge", "大厅的草稿")
+        keys("Tab", "Down", "Down", "Down")
+        expect("派遣 Pi")
         keys("Enter")
-        expect("Send to Pi", "demo · detached")
+        expect("发送给 Pi", "demo · detached")
         self.assertNotIn("大厅的草稿", screen())
         type_text("  给派")
         tmux("resize-window", "-t", "input", "-x", "46", "-y", "22")
-        keys("Tab", "Down", "Down")
-        expect("Send to Pi", "给派", "Repository other")
+        keys("Tab", "Down", "Down", "Down")
+        expect("other · 1 待审批", "派遣 Codex")
         keys("Enter")
-        expect("Send to Codex", "other · detached", "Codex stream ready and finished.", "给考德克斯")
+        expect("发送给 Codex", "other · detached", "Codex stream ready and finished.", "给考德克斯")
         self.assertNotIn("给派", screen())
-        keys("Tab", "Up", "Up", "Up", "Up", "Enter")
-        expect("Send to Lounge", "大厅的草稿", *history[:5])
+        keys("Tab", "Up", "Up", "Up", "Up", "Up", "Up", "Enter")
+        expect("发送给 Lounge", "大厅的草稿", *history[:5])
         self.assertEqual(visible_history()[:5], history[:5], screen())
         type_text("，续写  ")
         keys("Enter")
         self.wait_for(lambda: len(chat_requests) == 3)
 
-        keys("Tab", "Down", "Down", "Enter")
-        expect("Send to Pi", "给派")
+        keys("Tab", "Down", "Down", "Down", "Enter")
+        expect("发送给 Pi", "给派")
         type_text("，续写  ")
         keys("Enter")
         self.wait_for(lambda: len(chat_requests) == 4)
         pi_final = settled(pi)
 
-        keys("Tab", "Down", "Down", "Enter")
-        expect("Send to Codex", "给考德克斯")
+        keys("Tab", "Down", "Down", "Down", "Enter")
+        expect("发送给 Codex", "给考德克斯")
         type_text("，续写  ")
         keys("Enter")
         self.wait_for(lambda: len(self.requests) == 2)

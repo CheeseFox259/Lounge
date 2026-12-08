@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "suites": [
+    {
+      "id": "T1",
+      "name": "session-boundary",
+      "contract": "Read-only Q&A stays ephemeral; persistent dispatches require explicit ADR-0004 human approval",
+      "checks": [
+        "task.auto-approve enabled=true rejects with TaskError(4)",
+        "forked tasks initialize auto_approve_sandbox = 0",
+        "legacy auto_approve_sandbox = 1 rows never auto-approve dispatches"
+      ]
+    },
+    {
+      "id": "T2",
+      "name": "capabilities-and-permissions",
+      "contract": "Honest declared==resolved==loaded capabilities without unsandboxed host leaks or restricted upstream code",
+      "checks": [
+        "rejected upstreams (mcp_agent_mail, oh-my-openagent, basic-memory) absent from runtime/package-lock.json",
+        "root LICENSE declares MIT with Copyright (c) 2026 CheeseFox and docs/third-party.md records MIT"
+      ]
+    },
+    {
+      "id": "T3",
+      "name": "orchestration-and-results",
+      "contract": "result.read distinguishes not_ready vs recorded vs unknown vs forbidden; result.publish supports result_id and detects conflicts",
+      "checks": [
+        "result.read returns not_ready for active/pending run",
+        "result.publish accepts result_id, resultId, legacy run and throws TaskError(4) on alias conflict"
+      ]
+    },
+    {
+      "id": "T4",
+      "name": "codex-version-freedom",
+      "contract": "RC-11 zero external Agent CLI version admission gates across runtime/ and lounge/",
+      "checks": [
+        "No CODEX_VERSION = '0.172.0' constant remains",
+        "Unknown/custom --version output succeeds when required managed capabilities are present",
+        "evals/ stays excluded from Product Manifest generators and templates"
+      ]
+    },
+    {
+      "id": "T5",
+      "name": "home-change-plan-and-docs",
+      "contract": "Home project mutations go through Change Plan preview -> apply journal; docs reflect live shortcuts",
+      "checks": [
+        "lounge/home_setup.py routes direct_project_edit through home_operations preview -> apply",
+        "skills/local/task-tools/SKILL.md documents result_id and /tools without stale F11 hotkeys"
+      ]
+    }
+  ]
+}

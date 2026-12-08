@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 from .layout import Layout
-from . import access, capabilities, handoff, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, status, task_runtime
+from . import access, capabilities, handoff, home_setup, inventory, knowledge, preset_sessions, presets, product, project_launch, projects, recovery, settings, status, task_runtime
 from .contracts import performance_record, support_record
 from .files import read_document
 from .g1_performance import launch_performance
@@ -49,6 +49,43 @@ def operations(commands, specs, global_flags):
         yield name, parser
 
 
+def _add_workspace_flags(parser, *, prefix: str = "", default_suppress: bool = False):
+    extra = {"default": argparse.SUPPRESS} if default_suppress else {}
+    parser.add_argument("--project", dest=f"{prefix}project", help="open a registered project environment without starting a task", **extra)
+    parser.add_argument("--conversation", "--resume", dest=f"{prefix}conversation", nargs="?", const="",
+                        help="open or resume a Lounge conversation ID", **extra)
+    parser.add_argument("--approval", dest=f"{prefix}approval", metavar="DIGEST", help="review an exact saved Home Change Plan", **extra)
+    parser.add_argument("--read-only", dest=f"{prefix}read_only", action="store_true",
+                        help="open ephemeral in-memory read-only Q&A mode without writes", **extra)
+    parser.add_argument("--ignore-size", dest=f"{prefix}ignore_size", action="store_true",
+                        help="bypass minimum terminal dimension checks", **extra)
+
+
+def _run_workspace_tui(args, *, task=None, project=None, conversation=None, approval=None,
+                       read_only: bool = False, ignore_size: bool = False, project_approvals=None):
+    if project_approvals and (task or project):
+        raise LoungeError(2, "项目审批使用独立的项目定位参数")
+    layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
+    if conversation is not None:
+        if task or approval or project_approvals:
+            raise LoungeError(2, "Conversation mode accepts a Lounge task ID or --project")
+        return task_runtime.connect(
+            layout, conversation or None, project, as_json=getattr(args, "json", False),
+            read_only=read_only, ignore_size=ignore_size,
+        )
+    if getattr(args, "json", False):
+        raise LoungeError(2, "tui is interactive and does not accept --json; use lounge status --json instead")
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        raise LoungeError(3, "The TUI requires an interactive terminal. Use lounge help for the deterministic CLI.")
+    settings.check_terminal_size(layout, ignore_size=ignore_size)
+    from .tui_data import workspace_target
+    target = workspace_target(layout, project_approvals or project, task, approval)
+    return task_runtime.connect(
+        layout, None, None, read_only=read_only or bool(target.get("historical")),
+        workspace=target, ignore_size=ignore_size,
+    )
+
+
 def build_parser():
     flags = Parser(add_help=False, argument_default=argparse.SUPPRESS, allow_abbrev=False)
     flags.add_argument("--home", type=Path, help="select the user's Lounge Home")
@@ -57,8 +94,9 @@ def build_parser():
     flags.add_argument("--verbose", action="store_true", help="include additional diagnostics")
     flags.add_argument("--source", action="store_true", help="use the source checkout without selecting installed state")
 
-    root = Parser(prog="lounge", description="Manage Agent Lounge without starting a Harness.", parents=[flags],
+    root = Parser(prog="lounge", description="Agent Lounge unified workspace and Home manager.", parents=[flags],
                   allow_abbrev=False)
+    _add_workspace_flags(root, prefix="root_", default_suppress=True)
     commands = root.add_subparsers(dest="command", metavar="COMMAND")
     module_parsers = {}
     for module, description in MODULES.items():
@@ -71,14 +109,9 @@ def build_parser():
     help_command.add_argument("module", nargs="?")
     commands.add_parser("version", parents=[flags], help="show the product version")
     tui = commands.add_parser("tui", parents=[flags], help="open the interactive terminal interface")
-    tui.add_argument("module", nargs="?", choices=[name.lower() for name in
-                     ("Door", "Noticeboard", "Wardrobe", "Toolbox", "Workbench", "Bookshelf", "System")])
     tui.add_argument("--task", help="open an approved task scope")
-    tui.add_argument("--project", help="open a registered project")
-    tui.add_argument("--context-project", help=argparse.SUPPRESS)
-    tui.add_argument("--conversation", nargs="?", const="", help="open Lounge conversations or resume a task ID")
-    tui.add_argument("--approval", metavar="DIGEST", help="review an exact saved Home Change Plan")
-    tui.add_argument("--read-only", action="store_true", help="disable changes and native execution")
+    _add_workspace_flags(tui)
+    tui.add_argument("--project-approvals", help=argparse.SUPPRESS)
     state = commands.add_parser("status", parents=[flags], help="inspect installed, recorded, or live state")
     state.add_argument("--task", metavar="ID", help="look up one task record")
     state.add_argument("--capability", metavar="ID", help="inspect one optional Capability")
@@ -299,6 +332,7 @@ def build_parser():
                 if name == "launch":
                     parser.add_argument("--task", help="approved task scope identity")
                     parser.add_argument("--prompt", help="run one prompt through the native CLI")
+                    parser.add_argument("--model", help="exact model ID from lounge task model-catalog")
                     mode = parser.add_mutually_exclusive_group()
                     mode.add_argument("--clean-session", action="store_true",
                                       help="run a Codex prompt without user configuration or session persistence")
@@ -309,7 +343,21 @@ def build_parser():
 
 def run(args, root, modules, aliases):
     if not args.command:
-        return Result({"help": root.format_help()}) if getattr(args, "json", False) else root.print_help()
+        root_opts = {
+            key: getattr(args, f"root_{key}")
+            for key in ("project", "conversation", "approval", "read_only", "ignore_size")
+            if hasattr(args, f"root_{key}")
+        }
+        if not root_opts and (getattr(args, "json", False) or not sys.stdin.isatty() or not sys.stdout.isatty()):
+            return Result({"help": root.format_help()}) if getattr(args, "json", False) else root.print_help()
+        return _run_workspace_tui(
+            args,
+            project=root_opts.get("project"),
+            conversation=root_opts.get("conversation"),
+            approval=root_opts.get("approval"),
+            read_only=bool(root_opts.get("read_only", False)),
+            ignore_size=bool(root_opts.get("ignore_size", False)),
+        )
     if args.command == "help":
         topic = args.module.lower() if args.module else "all"
         parser = modules.get(aliases.get(topic, topic))
@@ -323,25 +371,16 @@ def run(args, root, modules, aliases):
     if args.command == "version":
         return status.version()
     if args.command == "tui":
-        if args.conversation is not None:
-            if args.module or args.task or args.approval or args.context_project or args.read_only:
-                raise LoungeError(2, "Conversation mode accepts a Lounge task ID or --project")
-            return task_runtime.connect(
-                Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
-                args.conversation or None, args.project, as_json=getattr(args, "json", False),
-            )
-        if getattr(args, "json", False):
-            raise LoungeError(2, "tui is interactive and does not accept --json; use lounge status --json instead")
-        if not sys.stdin.isatty() or not sys.stdout.isatty():
-            raise LoungeError(3, "The TUI requires an interactive terminal. Use lounge help for the deterministic CLI.")
-        import os
-        size = os.get_terminal_size(sys.stdout.fileno())
-        if size.columns < 48 or size.lines < 8:
-            raise LoungeError(3, "The TUI requires at least 48 columns and 8 rows. Widen the terminal or use lounge help.")
-        from .tui_app import run_tui
-        return run_tui(Layout.discover(getattr(args, "home", None), getattr(args, "source", False)),
-                       module=args.module, task=args.task, project=args.project, read_only=args.read_only,
-                       approval=args.approval, context_project=args.context_project)
+        return _run_workspace_tui(
+            args,
+            task=args.task,
+            project=args.project,
+            conversation=args.conversation,
+            approval=args.approval,
+            read_only=args.read_only,
+            ignore_size=args.ignore_size,
+            project_approvals=args.project_approvals,
+        )
     layout = Layout.discover(getattr(args, "home", None), getattr(args, "source", False))
     if args.command == "task":
         return task_runtime.run(layout, args)
@@ -411,7 +450,8 @@ def run(args, root, modules, aliases):
     if args.command == "door" and args.action == "launch":
         return project_launch.launch(layout, args.harness, args.project, args.task, args.preset, args.prompt,
                                      as_json=getattr(args, "json", False), clean_session=args.clean_session,
-                                     plan_session=args.plan_session, non_interactive=getattr(args, "non_interactive", False))
+                                     plan_session=args.plan_session, non_interactive=getattr(args, "non_interactive", False),
+                                     model=args.model)
     if args.command == "maintain" and args.action in {"support-record", "performance-record"}:
         path = Path(args.file).expanduser().resolve()
         document = read_document(path)

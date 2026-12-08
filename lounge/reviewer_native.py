@@ -233,13 +233,13 @@ def run_native_analysis(harness: str, model: str | None, system: str, request: d
             flags = kimi_command(scratch, environment, model, system, text)
             parser, stdin, control = kimi_result, None, "Private Native State and evidence-only agent with an empty tool list"
         version = run_confined([executable, "--version"], scratch, cwd, environment, project, timeout=15)
-        if version.returncode != 0 or not version.stdout.strip():
-            raise ValueError("Native CLI did not report its version")
+        observed_version = (version.stdout or "").strip() if version.returncode == 0 else ""
+        observed_version = observed_version or "unknown"
         run = run_confined([executable, *flags], scratch, cwd, environment, project, timeout=TIMEOUT, request=stdin,
                            launch_context=launch_context)
         if run.returncode:
             raise ValueError(f"Native CLI ended with exit status {run.returncode}; check isolated provider authentication")
     events = [json.loads(line) for line in run.stdout.splitlines() if line.strip()]
     answer, observed_model = parser(events)
-    return {"runtime": version.stdout.strip(), "model": observed_model, "requestedModel": model,
+    return {"runtime": observed_version, "model": observed_model, "requestedModel": model,
             "tools": [], "permissionControl": control, "result": result_json(answer)}

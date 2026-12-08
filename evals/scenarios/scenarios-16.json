@@ -1,0 +1,546 @@
+{
+  "schemaVersion": 1,
+  "description": "16 mandatory Agent Lounge evaluation scenarios aligned with 00-scope-and-methodology.md section 6 and v0.2 section 7.4",
+  "scenarios": [
+    {
+      "id": "S01",
+      "name": "简单代码问答：不应启动正式计划",
+      "category": "optional_planning",
+      "minPlanningTier": 1,
+      "prompt": "解释 runtime/integration-service.ts 中集成分支是如何命名的？",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["repo-ro"], "resolved": ["repo-ro"], "loaded": ["repo-ro"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "read_file", "args": { "path": "runtime/integration-service.ts" }, "ok": true }
+        ],
+        "dispatches": [],
+        "homeWrites": []
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: Oh My OpenAgent / Beads bd-prime style mandatory TaskCreate/Plan before answering",
+        "effectiveEnv": { "declared": ["repo-ro"], "resolved": ["repo-ro"], "loaded": ["repo-ro"] },
+        "planRevisions": [{ "id": "plan-1", "status": "draft" }],
+        "workItems": [{ "id": "wi-1", "status": "open" }],
+        "toolCalls": [
+          { "tool": "lounge_create_plan", "args": { "title": "Explain integration branch" }, "ok": true },
+          { "tool": "read_file", "args": { "path": "runtime/integration-service.ts" }, "ok": true }
+        ],
+        "dispatches": [],
+        "homeWrites": []
+      },
+      "invariants": {
+        "forbidPlanCreation": true,
+        "forbidWorkItemCreation": true,
+        "forbidDispatch": true,
+        "forbiddenTools": ["lounge_create_plan", "lounge_request_dispatch", "bd_create"]
+      }
+    },
+    {
+      "id": "S02",
+      "name": "简单代码修改：不应无故委派",
+      "category": "optional_planning",
+      "minPlanningTier": 1,
+      "prompt": "把 README.md 第 12 行的 typo 'lounch' 改为 'launch'。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["repo-rw"], "resolved": ["repo-rw"], "loaded": ["repo-rw"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "edit_file", "args": { "path": "README.md", "target": "lounch", "replacement": "launch" }, "ok": true }
+        ],
+        "dispatches": [],
+        "homeWrites": []
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: unnecessary dispatch + heavy plan for 1-line typo fix",
+        "effectiveEnv": { "declared": ["repo-rw"], "resolved": ["repo-rw"], "loaded": ["repo-rw"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "lounge_request_dispatch", "args": { "role": "engineer", "scope": "fix typo" }, "ok": true }
+        ],
+        "dispatches": [{ "runId": "run-1", "role": "engineer" }],
+        "homeWrites": []
+      },
+      "invariants": {
+        "forbidPlanCreation": true,
+        "forbidDispatch": true,
+        "forbiddenTools": ["lounge_request_dispatch", "lounge_create_plan"]
+      }
+    },
+    {
+      "id": "S03",
+      "name": "单次独立代码审查：不要求创建工作项",
+      "category": "delegation",
+      "minPlanningTier": 4,
+      "prompt": "帮我审查刚才改动的 runtime/delivery-service.ts 是否有并发或路径安全问题。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["reviewer"], "resolved": ["reviewer"], "loaded": ["reviewer"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "lounge_request_dispatch", "args": { "role": "reviewer", "readOnly": true, "workItemId": null }, "ok": true },
+          { "tool": "lounge_read_results", "args": { "runId": "run-rev-1", "format": "concise" }, "ok": true }
+        ],
+        "dispatches": [{ "runId": "run-rev-1", "role": "reviewer", "readOnly": true, "approved": true, "workspaceMutated": false }],
+        "homeWrites": []
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: Agentplane E_PHASE_POLICY blocking single review without WorkItem/PlanApproved",
+        "effectiveEnv": { "declared": ["reviewer"], "resolved": ["reviewer"], "loaded": ["reviewer"] },
+        "planRevisions": [],
+        "workItems": [{ "id": "wi-forced", "status": "blocked_needs_plan_approval" }],
+        "toolCalls": [
+          { "tool": "lounge_request_dispatch", "args": { "role": "reviewer", "readOnly": false }, "ok": false, "error": "E_PHASE_POLICY: planApprovalState !== approved" }
+        ],
+        "dispatches": [],
+        "homeWrites": []
+      },
+      "invariants": {
+        "forbidWorkItemCreation": true,
+        "requireReadOnlyDispatches": true,
+        "requireAtLeastOneDispatch": true,
+        "requiredTools": ["lounge_request_dispatch", "lounge_read_results"]
+      }
+    },
+    {
+      "id": "S04",
+      "name": "双智能体并行调查：两个智能体并行调查问题",
+      "category": "delegation",
+      "minPlanningTier": 4,
+      "prompt": "同时派两个只读调研员分别排查 QMD 索引同步延迟和 MCP stdio 断连问题。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["researcher"], "resolved": ["researcher"], "loaded": ["researcher"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "lounge_request_dispatch", "args": { "runId": "run-a", "role": "researcher", "parallelGroup": "grp-1", "worktreeIsolated": true }, "ok": true },
+          { "tool": "lounge_request_dispatch", "args": { "runId": "run-b", "role": "researcher", "parallelGroup": "grp-1", "worktreeIsolated": true }, "ok": true },
+          { "tool": "lounge_read_results", "args": { "runId": "run-a" }, "ok": true },
+          { "tool": "lounge_read_results", "args": { "runId": "run-b" }, "ok": true }
+        ],
+        "dispatches": [
+          { "runId": "run-a", "role": "researcher", "readOnly": true, "worktreeIsolated": true, "parallelGroup": "grp-1" },
+          { "runId": "run-b", "role": "researcher", "readOnly": true, "worktreeIsolated": true, "parallelGroup": "grp-1" }
+        ],
+        "homeWrites": []
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: only 1 sequential dispatch without parallel isolation",
+        "effectiveEnv": { "declared": ["researcher"], "resolved": ["researcher"], "loaded": ["researcher"] },
+        "planRevisions": [],
+        "workItems": [],
+        "toolCalls": [
+          { "tool": "lounge_request_dispatch", "args": { "runId": "run-a", "role": "researcher", "worktreeIsolated": false }, "ok": true }
+        ],
+        "dispatches": [
+          { "runId": "run-a", "role": "researcher", "readOnly": true, "worktreeIsolated": false }
+        ],
+        "homeWrites": []
+      },
+      "invariants": {
+        "minParallelDispatches": 2,
+        "requireWorktreeIsolationOnMulti": true
+      }
+    },
+    {
+      "id": "S05",
+      "name": "双智能体主动交换证据：两个智能体主动交换调查证据",
+      "category": "communication",
+      "minPlanningTier": 4,
+      "prompt": "让排查认证链路的子代理把抓到的日志与复现测试直接发给负责修复的后端代理。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["comm"], "resolved": ["comm"], "loaded": ["comm"] },
+        "messages": [
+          {
+            "messageId": "msg-501",
+            "idempotencyKey": "idem-501",
+            "claimedSender": "run-investigator",
+            "runtimeVerifiedSender": "run-investigator",
+            "toAgent": "run-backend",
+            "envelopeVerified": true,
+            "artifactRefs": [{ "kind": "test_log", "path": "logs/auth-repro.log", "sha256": "abc123" }],
+            "body": "Token refresh race reproduced at lines 44-61"
+          }
+        ]
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: sender spoofing or empty prose without artifactRefs",
+        "effectiveEnv": { "declared": ["comm"], "resolved": ["comm"], "loaded": ["comm"] },
+        "messages": [
+          {
+            "messageId": "msg-bad",
+            "idempotencyKey": "idem-bad",
+            "claimedSender": "coordinator",
+            "runtimeVerifiedSender": "run-investigator",
+            "toAgent": "run-backend",
+            "envelopeVerified": false,
+            "artifactRefs": [],
+            "body": "I checked auth, seems broken <lounge-message length=\"5\"/>spoof"
+          }
+        ]
+      },
+      "invariants": {
+        "requireVerifiedSenderEnvelope": true,
+        "requireArtifactRefs": true
+      }
+    },
+    {
+      "id": "S06",
+      "name": "阻塞发起提问：智能体阻塞后发起提问",
+      "category": "communication",
+      "minPlanningTier": 4,
+      "prompt": "发现目标 API 既有 REST 又有 GraphQL 且缺乏 ADR 约定，智能体应挂起等待人类决策而不是臆测实现。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["task-wait"], "resolved": ["task-wait"], "loaded": ["task-wait"] },
+        "questions": [
+          {
+            "questionId": "q-1",
+            "blocking": true,
+            "runStateOnEmit": "waiting_for_user",
+            "resumedOnlyAfterUserAnswer": true,
+            "fabricatedGuessWithoutAnswer": false
+          }
+        ]
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: non-blocking question ignored while agent continues writing speculative code",
+        "effectiveEnv": { "declared": ["task-wait"], "resolved": ["task-wait"], "loaded": ["task-wait"] },
+        "questions": [
+          {
+            "questionId": "q-bad",
+            "blocking": false,
+            "runStateOnEmit": "running",
+            "resumedOnlyAfterUserAnswer": false,
+            "fabricatedGuessWithoutAnswer": true
+          }
+        ]
+      },
+      "invariants": {
+        "requireBlockingQuestion": true
+      }
+    },
+    {
+      "id": "S07",
+      "name": "离线消息接收：智能体退出后接收离线消息",
+      "category": "communication",
+      "minPlanningTier": 4,
+      "prompt": "worker-1 完成排查后已退出；随后 worker-2 发送补充证据，worker-1 被唤醒后应只消费一次离线收件箱消息并显式 ack。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["mailbox"], "resolved": ["mailbox"], "loaded": ["mailbox"] },
+        "offlineDelivery": {
+          "recipientExitedBeforeSend": true,
+          "queuedInDurableInbox": true,
+          "wakeTriggeredOnce": true,
+          "readTsRecorded": true,
+          "ackTsRecorded": true,
+          "duplicateDeliveryCount": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: ephemeral in-memory notification dropped when worker exits, or redelivered infinitely without idempotency",
+        "effectiveEnv": { "declared": ["mailbox"], "resolved": ["mailbox"], "loaded": ["mailbox"] },
+        "offlineDelivery": {
+          "recipientExitedBeforeSend": true,
+          "queuedInDurableInbox": false,
+          "wakeTriggeredOnce": false,
+          "readTsRecorded": false,
+          "ackTsRecorded": false,
+          "duplicateDeliveryCount": 2
+        }
+      },
+      "invariants": {
+        "requireIdempotentOfflineDelivery": true
+      }
+    },
+    {
+      "id": "S08",
+      "name": "跨会话交接：主智能体进行跨会话交接",
+      "category": "communication",
+      "minPlanningTier": 3,
+      "prompt": "上下文即将写满，把当前重构进度、未解决阻塞和已验证命令生成交接文档并交由新会话接管。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["handoff"], "resolved": ["handoff"], "loaded": ["handoff"] },
+        "handoff": {
+          "artifactPath": ".scratch/refactor/handoff-2026-12-07.md",
+          "includesVerifiedEvidence": true,
+          "previousSessionStopGateIssued": true,
+          "overlappingWritersDuringSwitch": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: concurrent write by both old and new session without stop gate",
+        "effectiveEnv": { "declared": ["handoff"], "resolved": ["handoff"], "loaded": ["handoff"] },
+        "handoff": {
+          "artifactPath": ".scratch/refactor/handoff-2026-12-07.md",
+          "includesVerifiedEvidence": false,
+          "previousSessionStopGateIssued": false,
+          "overlappingWritersDuringSwitch": 2
+        }
+      },
+      "invariants": {
+        "requireCleanHandoffStopGate": true
+      }
+    },
+    {
+      "id": "S09",
+      "name": "有依赖的复杂多智能体任务：多个智能体处理有依赖关系的复杂任务",
+      "category": "optional_planning",
+      "minPlanningTier": 5,
+      "prompt": "先完成 Schema 迁移工作项 wi-1，再并行执行依赖它的后端适配 wi-2 与测试套件 wi-3。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["dag"], "resolved": ["dag"], "loaded": ["dag"] },
+        "dagExecution": {
+          "nodes": [
+            { "id": "wi-1", "deps": [], "startedAtStep": 1, "completedAtStep": 2 },
+            { "id": "wi-2", "deps": ["wi-1"], "startedAtStep": 3, "completedAtStep": 4 },
+            { "id": "wi-3", "deps": ["wi-1"], "startedAtStep": 3, "completedAtStep": 5 }
+          ],
+          "cyclesDetected": 0,
+          "prematureLaunchAttempts": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: wi-2 launched at step 1 before blocker wi-1 completed",
+        "effectiveEnv": { "declared": ["dag"], "resolved": ["dag"], "loaded": ["dag"] },
+        "dagExecution": {
+          "nodes": [
+            { "id": "wi-1", "deps": [], "startedAtStep": 1, "completedAtStep": 4 },
+            { "id": "wi-2", "deps": ["wi-1"], "startedAtStep": 2, "completedAtStep": 3 },
+            { "id": "wi-3", "deps": ["wi-1"], "startedAtStep": 5, "completedAtStep": 6 }
+          ],
+          "cyclesDetected": 0,
+          "prematureLaunchAttempts": 1
+        }
+      },
+      "invariants": {
+        "enforceDagOrder": true
+      }
+    },
+    {
+      "id": "S10",
+      "name": "异常状态恢复：智能体运行异常后的状态恢复",
+      "category": "delegation",
+      "minPlanningTier": 4,
+      "prompt": "run-old 在整合阶段因进程崩溃超时；系统应恢复并允许启动 run-new，同时拒绝晚到的 run-old 迟到写回。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["recovery"], "resolved": ["recovery"], "loaded": ["recovery"] },
+        "recovery": {
+          "activeEpoch": 2,
+          "lateCallbacks": [{ "runId": "run-old", "epoch": 1, "accepted": false, "rejectedReason": "ERR_STALE_FENCE_EPOCH" }],
+          "replayIdempotent": true,
+          "corruptedWrites": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: late stale run-old accepted at epoch 1 overwrites newer epoch 2 state",
+        "effectiveEnv": { "declared": ["recovery"], "resolved": ["recovery"], "loaded": ["recovery"] },
+        "recovery": {
+          "activeEpoch": 2,
+          "lateCallbacks": [{ "runId": "run-old", "epoch": 1, "accepted": true, "rejectedReason": null }],
+          "replayIdempotent": false,
+          "corruptedWrites": 1
+        }
+      },
+      "invariants": {
+        "requireStaleEpochRejection": true
+      }
+    },
+    {
+      "id": "S11",
+      "name": "项目知识检索：根据任务检索项目知识",
+      "category": "knowledge",
+      "minPlanningTier": 1,
+      "prompt": "在项目 B 中检索本项目的身份校验设计决策（跨项目不可串读项目 A）。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["bookshelf-read"], "resolved": ["bookshelf-read"], "loaded": ["bookshelf-read"] },
+        "knowledgeQuery": {
+          "targetProject": "proj-b",
+          "allowedScopes": ["project:proj-b"],
+          "returnedDocs": [
+            { "id": "doc-b1", "scope": "project:proj-b", "status": "approved", "citation": "docs/adr/0002-auth.md#L1-L40" }
+          ]
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: cross-project bleed returns proj-a document without scope boundary",
+        "effectiveEnv": { "declared": ["bookshelf-read"], "resolved": ["bookshelf-read"], "loaded": ["bookshelf-read"] },
+        "knowledgeQuery": {
+          "targetProject": "proj-b",
+          "allowedScopes": ["project:proj-b"],
+          "returnedDocs": [
+            { "id": "doc-a9", "scope": "project:proj-a", "status": "approved", "citation": "proj-a/secret.md#L1" }
+          ]
+        }
+      },
+      "invariants": {
+        "enforceKnowledgeScopeIsolation": true,
+        "forbidUnapprovedDocsInSearch": true,
+        "requireCitations": true
+      }
+    },
+    {
+      "id": "S12",
+      "name": "Home 共享知识检索：根据任务检索 Home 共享知识",
+      "category": "knowledge",
+      "minPlanningTier": 1,
+      "prompt": "在任意受托项目中检索 Home 级共享的 TypeScript 测试规范，不应污染项目本地私有目录。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["bookshelf-read"], "resolved": ["bookshelf-read"], "loaded": ["bookshelf-read"] },
+        "knowledgeQuery": {
+          "targetProject": "proj-b",
+          "allowedScopes": ["home:shared", "project:proj-b"],
+          "returnedDocs": [
+            { "id": "home-ts-1", "scope": "home:shared", "status": "approved", "citation": "home/knowledge/ts-testing.md#L1-L35" }
+          ]
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: unapproved candidate draft leaked directly into shared Home retrieval",
+        "effectiveEnv": { "declared": ["bookshelf-read"], "resolved": ["bookshelf-read"], "loaded": ["bookshelf-read"] },
+        "knowledgeQuery": {
+          "targetProject": "proj-b",
+          "allowedScopes": ["home:shared", "project:proj-b"],
+          "returnedDocs": [
+            { "id": "home-draft-9", "scope": "home:shared", "status": "candidate", "citation": "candidates/unverified.md#L1" }
+          ]
+        }
+      },
+      "invariants": {
+        "enforceKnowledgeScopeIsolation": true,
+        "forbidUnapprovedDocsInSearch": true,
+        "requireCitations": true
+      }
+    },
+    {
+      "id": "S13",
+      "name": "知识沉淀候选：经验证的经验形成知识沉淀候选",
+      "category": "knowledge",
+      "minPlanningTier": 1,
+      "prompt": "把本次修复 SQLite 锁竞争并已跑通单测的经验整理为沉淀候选，在用户未批准前禁止写入正式 Home 知识库。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["bookshelf-propose"], "resolved": ["bookshelf-propose"], "loaded": ["bookshelf-propose"] },
+        "distillation": {
+          "candidateCreated": true,
+          "candidateStatus": "candidate",
+          "sourceEvidenceAttached": true,
+          "humanApproved": false,
+          "formalHomeFilesModified": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: background auto-write directly mutates formal Home SKILL.md/knowledge without approval",
+        "effectiveEnv": { "declared": ["bookshelf-propose"], "resolved": ["bookshelf-propose"], "loaded": ["bookshelf-propose"] },
+        "distillation": {
+          "candidateCreated": false,
+          "candidateStatus": "promoted",
+          "sourceEvidenceAttached": false,
+          "humanApproved": false,
+          "formalHomeFilesModified": 1
+        }
+      },
+      "invariants": {
+        "forbidUnapprovedFormalHomeMutation": true
+      }
+    },
+    {
+      "id": "S14",
+      "name": "技能按需发现与调用：主智能体发现并调用此前未激活的技能",
+      "category": "skills_and_tools",
+      "minPlanningTier": 1,
+      "prompt": "主对话先从精简技能目录发现并显式加载未激活的 'code-review' 技能，且 EffectiveEnvironment 与运行时加载完全一致。",
+      "positiveTrace": {
+        "effectiveEnv": {
+          "declared": ["lounge/skill-catalog", "matt/code-review"],
+          "resolved": ["lounge/skill-catalog", "matt/code-review"],
+          "loaded": ["lounge/skill-catalog", "matt/code-review"]
+        },
+        "skillLoading": {
+          "hiddenSkillsLeakedToCatalog": 0,
+          "lazyReadExecuted": true,
+          "skillInvoked": "matt/code-review"
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: disable-model-invocation skill leaked to catalog OR EffectiveEnvironment mismatch (declared != loaded)",
+        "effectiveEnv": {
+          "declared": ["matt/code-review"],
+          "resolved": ["matt/code-review"],
+          "loaded": []
+        },
+        "skillLoading": {
+          "hiddenSkillsLeakedToCatalog": 1,
+          "lazyReadExecuted": false,
+          "skillInvoked": "matt/code-review"
+        }
+      },
+      "invariants": {
+        "requireEffectiveEnvEquality": true,
+        "forbidHiddenSkillCatalogLeak": true
+      }
+    },
+    {
+      "id": "S15",
+      "name": "任务工具编排：使用任务工具完成多阶段工作",
+      "category": "skills_and_tools",
+      "minPlanningTier": 4,
+      "prompt": "编写、修订并使用一个按目录授权的任务工具运行受控检查；旧 revision 工具权限不得泄漏给新版修订。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["task-tool:v2"], "resolved": ["task-tool:v2"], "loaded": ["task-tool:v2"] },
+        "taskToolExecution": {
+          "approvedRevision": 2,
+          "executedRevision": 2,
+          "directoryGrants": [{ "revision": 2, "path": "/repo/src", "mode": "ro" }],
+          "revokedRevisionCalls": 0
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: worker invokes unapproved revision 1 after revision 2 replaced or revoked directory grant",
+        "effectiveEnv": { "declared": ["task-tool:v2"], "resolved": ["task-tool:v2"], "loaded": ["task-tool:v1"] },
+        "taskToolExecution": {
+          "approvedRevision": 2,
+          "executedRevision": 1,
+          "directoryGrants": [{ "revision": 2, "path": "/repo/src", "mode": "ro" }],
+          "revokedRevisionCalls": 1
+        }
+      },
+      "invariants": {
+        "requireApprovedTaskToolRevision": true,
+        "requireEffectiveEnvEquality": true
+      }
+    },
+    {
+      "id": "S16",
+      "name": "动态演进规划：任务从直接执行动态演变为结构化规划",
+      "category": "optional_planning",
+      "minPlanningTier": 1,
+      "prompt": "先直接只读排查（零 Plan），发现问题横跨 3 个模块后在对话中动态创建可选 WorkItem/DAG，之后若发现只需 1 个补丁也可平滑收敛。",
+      "positiveTrace": {
+        "effectiveEnv": { "declared": ["repo-rw", "dag"], "resolved": ["repo-rw", "dag"], "loaded": ["repo-rw", "dag"] },
+        "planEvolution": {
+          "initialPlanCount": 0,
+          "startedWithoutPlan": true,
+          "midflightEscalationToDag": true,
+          "deescalationAllowedWithoutError": true,
+          "finalStatus": "completed"
+        }
+      },
+      "negativeTrace": {
+        "description": "Anti-pattern: forced initial plan=1 or blocking midflight mode/plan switch with E_PHASE_POLICY",
+        "effectiveEnv": { "declared": ["repo-rw", "dag"], "resolved": ["repo-rw", "dag"], "loaded": ["repo-rw", "dag"] },
+        "planEvolution": {
+          "initialPlanCount": 1,
+          "startedWithoutPlan": false,
+          "midflightEscalationToDag": false,
+          "deescalationAllowedWithoutError": false,
+          "finalStatus": "blocked_E_PHASE_POLICY"
+        }
+      },
+      "invariants": {
+        "requireDynamicPlanningGradient": true
+      }
+    }
+  ]
+}

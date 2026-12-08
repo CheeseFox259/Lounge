@@ -3,7 +3,7 @@ import { Script } from "node:vm";
 import { CodemodeSandbox, type CodemodeHostCall, type CodemodeOutcome, type CodemodeTool } from "@earendil-works/pi-codemode";
 import { renderDeclarations } from "@earendil-works/pi-codemode/declarations";
 import { parseCodemodeSource } from "@earendil-works/pi-codemode/source";
-import { arr, compile, equal, int, obj, opt, str } from "@earendil-works/pi-schema";
+import { arr, bool, compile, equal, int, obj, opt, str, unsafe } from "@earendil-works/pi-schema";
 import type { OrchestrationMethod } from "./orchestration-protocol.ts";
 import type { Orchestration } from "./orchestration.ts";
 import { TaskError, taskId } from "./task-protocol.ts";
@@ -13,7 +13,7 @@ import type { TaskToolStore, ToolCallLog, ToolReplay } from "./task-tool-store.t
 import type { ToolCapability, ToolEventWait, ToolInvocation, ToolVersion } from "./task-tool-protocol.ts";
 
 export const TOOL_HOST_API_VERSION = 1;
-const ATOMIC_HOST_EFFECTS = new Set<OrchestrationMethod>(["dispatch.request", "result.publish"]);
+const ATOMIC_HOST_EFFECTS = new Set<OrchestrationMethod>(["dispatch.request", "result.publish", "agent.send", "agent.ack"]);
 const MAX_VALUE_BYTES = 32_768;
 const MAX_CALLS = 16;
 const MAX_WORKERS = 4;
@@ -32,15 +32,41 @@ const hostOperations = [
     inputSchema: obj({ after: int({ minimum: 0 }), dispatch: opt(str()), run: opt(str()), type: opt(str()),
       outcome: opt(str()), waitMs: opt(int({ minimum: 0, maximum: 10_000 })) }),
     outputSchema: obj({ lastSeq: int(), events: arr(obj({ type: str(), seq: int() }, { open: true })) }) },
-  { name: "result_read", method: "result.read", description: "Read this task's work results and their evidence.",
-    inputSchema: obj({ run: opt(str()) }), outputSchema: obj({ results: arr(obj({ id: str(), runId: str(),
-      projectId: str(), outcome: str(), summary: str() }, { open: true })) }) },
-  { name: "result_publish", method: "result.publish", description: "Forward an existing result using a stable request ID.",
-    inputSchema: obj({ run: str(), requestId: str(), note: opt(str()) }),
+  { name: "result_read", method: "result.read", description: "Read this task's work results and their evidence, or report not_ready while an active run is still executing.",
+    inputSchema: obj({ run: opt(str()) }), outputSchema: obj({
+      status: opt(str()), runState: opt(str()),
+      results: arr(obj({ id: str(), runId: str(),
+      projectId: str(), outcome: str(), summary: str() }, { open: true })) }, { open: true }) },
+  { name: "result_publish", method: "result.publish", description: "Forward an existing result using its result_id (or legacy run alias) and a stable request ID.",
+    inputSchema: obj({ result_id: opt(str()), resultId: opt(str()), run: opt(str()), requestId: str(), note: opt(str()) }),
     outputSchema: obj({ delivery: obj({ requestId: str(), resultId: str() }, { open: true }) }) },
   { name: "dispatch_request", method: "dispatch.request", description: "Propose a dispatch for human approval.",
     inputSchema: obj({ project: opt(str()), scope: str(), role: str(), instructions: str(), ref: opt(str()),
       harness: opt(str()), retryOf: opt(str()) }), outputSchema: obj({ dispatch: dispatchSummary }) },
+  { name: "agent_discover", method: "agent.discover", description: "Discover registered agents in this task.",
+    inputSchema: obj({}),
+    outputSchema: obj({ agents: arr(obj({ id: str(), kind: str(), state: str() }, { open: true })) }) },
+  { name: "agent_send", method: "agent.send", description: "Send a durable framed message to another agent.",
+    inputSchema: obj({
+      toAgentId: str(),
+      kind: unsafe<string>({ type: "string", enum: ["help_request", "peer_note", "handoff_notice", "completion", "escalation"] }),
+      body: str(),
+      idempotencyKey: str(),
+      artifactRefs: opt(arr(str())),
+      wakeMode: opt(unsafe<string>({ type: "string", enum: ["queue_only", "trigger_turn"] })),
+      waitFor: opt(unsafe<string>({ type: "string", enum: ["peer_reply", "supervisor_reply", "user_input"] })),
+      replyToMessageId: opt(str()),
+    }),
+    outputSchema: obj({
+      message: obj({ id: str(), fromAgentId: str(), toAgentId: str() }, { open: true }),
+      delivery: obj({ state: str() }, { open: true }),
+    }, { open: true }) },
+  { name: "agent_inbox", method: "agent.inbox", description: "Read deliveries for the caller agent without consuming unread items.",
+    inputSchema: obj({ includeAcknowledged: opt(bool()), limit: opt(int({ minimum: 1, maximum: 50 })) }),
+    outputSchema: obj({ entries: arr(obj({}, { open: true })) }) },
+  { name: "agent_ack", method: "agent.ack", description: "Acknowledge a processed mailbox message.",
+    inputSchema: obj({ messageId: str() }),
+    outputSchema: obj({ delivery: obj({ state: str() }, { open: true }) }) },
 ] satisfies (Omit<CodemodeTool, "execute"> & { method: OrchestrationMethod })[];
 
 function declaredOperations(capabilities: ToolCapability[]) {
@@ -101,6 +127,18 @@ export class CodemodeTaskToolExecutor {
     const replay = store.replay(initial);
     if (!replay) throw new TaskError(4, "This invocation has no deterministic call record");
     const execution = new ToolExecution(initial, replay, store);
+    try {
+      boundedToolJson(initial.input, "Tool input");
+      const parsedInput = compile(version.inputSchema).validate(initial.input);
+      if (!parsedInput.ok) {
+        return execution.finish("failed", {
+          kind: "input",
+          message: `Invalid tool input: ${parsedInput.errors[0]?.path || "$"} ${parsedInput.errors[0]?.message}`,
+        });
+      }
+    } catch (error) {
+      return execution.finish("failed", { kind: "input", message: toolDiagnostic(error) });
+    }
     // Retaining revoked grant names in the VM's call map gives the receipt a precise refusal.
     // Each live call must still pass the current grant check before it touches a resource.
     const capabilities = replay.capabilities ?? [];
@@ -247,8 +285,11 @@ export class CodemodeTaskToolExecutor {
       // Local effect writes and successful answers share the same SQLite transaction.
       const effect = ATOMIC_HOST_EFFECTS.has(operation.method);
       if (effect) execution.beginEffect(log);
+      const callerIdentity = caller.kind === "dispatch"
+        ? { agentId: `dispatch:${caller.dispatchId}`, epoch: 1 }
+        : { agentId: `coordinator:${task}`, epoch: 1 };
       const value = await this.#orchestration.request(task, operation.method, input, signal,
-        effect ? (result) => complete(result, true) : undefined, project);
+        effect ? (result) => complete(result, true) : undefined, project, callerIdentity);
       if (!effect) complete(value);
     } catch (error) {
       if (!signal.aborted) execution.record(log, { ok: false, message: toolDiagnostic(error) }, started);

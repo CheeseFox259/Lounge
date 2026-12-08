@@ -117,7 +117,13 @@ class ProductInstallationTest(unittest.TestCase):
         self.assertTrue({"capabilities/docx/README.md", "capabilities/docx/capability.json",
                          "capabilities/docx/document.py"} <= listed)
         self.assertTrue({"runtime/terminal-cuckoo.ts", "runtime/assets/cuckoo/char-revision.txt"} <= listed)
-        self.assertEqual(entries["runtime/assets/cuckoo/cream-square-idle.rgba.gz"]["license"], "MIT")
+        artwork = listed & {"runtime/assets/cuckoo/cuckoo-idle.rgba.gz", "runtime/assets/cuckoo/char-icon-idle.rgba.gz",
+                            "runtime/assets/cuckoo/cream-square-idle.rgba.gz"}
+        self.assertEqual(len(artwork), 1)
+        if not os.environ.get("LOUNGE_INSTALL_FIXED_REF"):
+            self.assertIn("runtime/assets/cuckoo/cuckoo-idle.rgba.gz", artwork)
+        artwork_path, = artwork
+        self.assertEqual(entries[artwork_path]["license"], "MIT")
         self.assertEqual(entries["runtime/assets/cuckoo/Char-LICENSE.txt"]["license"], "MIT")
         skill_root = extracted / "skills/upstream/matt"
         pin = json.loads((skill_root.parent / "matt.lock.json").read_bytes())

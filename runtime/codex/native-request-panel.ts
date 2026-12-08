@@ -2,13 +2,13 @@ import { Input, matchesKey } from "@earendil-works/pi-tui";
 import type { Dispatch } from "../dispatch-protocol.ts";
 import type { NativeAnswer, NativeRequest } from "./native-request-types.ts";
 
-const label = { pending: "Awaiting answer", sent: "Answer sent", resolved: "Resolved", expired: "Expired" } as const;
-const decision = { answered: "Answered", decline: "Declined", cancel: "Canceled" } as const;
+const label = { pending: "待答复", sent: "已发送答复", resolved: "已处理", expired: "已失效" } as const;
+const decision = { answered: "已答复", decline: "已拒绝", cancel: "已取消" } as const;
 
 export class NativeRequestPanel {
-  readonly #submit: (request: string, answer: NativeAnswer) => void;
-  readonly #input = new Input({ prompt: "Answer › " });
-  readonly #masked = new Input({ prompt: "Answer › " });
+  readonly #submit?: (request: string, answer: NativeAnswer) => void;
+  readonly #input = new Input({ prompt: "答复 › " });
+  readonly #masked = new Input({ prompt: "答复 › " });
   #requests: NativeRequest[] = [];
   #selection = 0;
   #requestId?: string;
@@ -16,7 +16,7 @@ export class NativeRequestPanel {
   #answers: string[] = [];
   #writing = false;
 
-  constructor(submit: (request: string, answer: NativeAnswer) => void) {
+  constructor(submit?: (request: string, answer: NativeAnswer) => void) {
     this.#submit = submit;
     this.#input.focused = true;
     this.#masked.focused = true;
@@ -30,6 +30,12 @@ export class NativeRequestPanel {
     this.#requests = requests;
     this.#selection = Math.max(0, requests.findIndex(({ id }) => id === selected));
     if (!this.#request || this.#request.state !== "pending") this.#clearAnswer();
+  }
+
+  focus(requestId: string): void {
+    this.#selection = this.#requests.findIndex(({ id }) => id === requestId);
+    this.#requestId = requestId;
+    this.#clearAnswer();
   }
 
   get #request(): NativeRequest | undefined {
@@ -53,7 +59,7 @@ export class NativeRequestPanel {
     if (request?.state !== "pending" || request.action.kind !== "question") return;
     const answers = [...this.#answers, value];
     if (answers.length === request.action.questions.length) {
-      this.#submit(request.id, { answers });
+      this.#submit?.(request.id, { answers });
       return;
     }
     this.#answers = answers;
@@ -82,7 +88,7 @@ export class NativeRequestPanel {
         this.#requestId = this.#requests[this.#selection]?.id;
         return "top";
       }
-    } else if (request.state === "pending") {
+    } else if (request.state === "pending" && this.#submit) {
       const question = this.#question;
       if (question) {
         if (this.#writing) {
@@ -121,7 +127,7 @@ export class NativeRequestPanel {
   body(dispatch: Dispatch): string {
     const request = this.#request;
     if (!request) {
-      return ["Codex native requests", "", ...this.#requests.map(({ method, state, requestId }, index) =>
+      return ["Codex 原生请求", "", ...this.#requests.map(({ method, state, requestId }, index) =>
         `${index === this.#selection ? "›" : " "} ${label[state]} · ${method.split("/").at(-1)} · ${JSON.stringify(requestId)}`),
       ].join("\n");
     }
@@ -131,30 +137,31 @@ export class NativeRequestPanel {
     const choose = (options: string[]) => options.map((option, index) => `${index === this.#option ? "›" : " "} ${option}`);
     const details = action.kind === "question" ? action.questions.map(({ header, question }) => `${header} · ${question}`) : action.details;
     return [
-      `Codex native request · ${action.kind}`, `Native request  ${label[request.state]}`,
-      ...(request.decision ? [`Decision  ${decision[request.decision]}`] : []),
-      `Tool result  ${request.result ?? (request.state === "expired" ? "Unavailable" : "Not reported")}`,
+      `Codex 原生请求 · ${{ command: "命令", "file change": "文件变更", question: "问题" }[action.kind]}`, `原生请求  ${label[request.state]}`,
+      ...(request.decision ? [`决定  ${decision[request.decision]}`] : []),
+      `工具结果  ${request.result ?? (request.state === "expired" ? "不可用" : "尚未报告")}`,
       ...(request.diagnostic ? [request.diagnostic] : []),
-      ...(request.state === "pending" && question ? [
-        "", `Question ${this.#answers.length + 1} of ${action.kind === "question" ? action.questions.length : 0} · ${question.header}`,
+      ...(this.#submit && request.state === "pending" && question ? [
+        "", `问题 ${this.#answers.length + 1}/${action.kind === "question" ? action.questions.length : 0} · ${question.header}`,
         question.question,
         ...choose([...question.options.map(({ label, description }) => `${label} · ${description}`),
-          ...(question.other || !question.options.length ? [question.options.length ? "Other answer" : "Write an answer"] : [])]),
+          ...(question.other || !question.options.length ? [question.options.length ? "其他答复" : "填写答复"] : [])]),
       ] : ["", ...details]),
-      ...(request.state === "pending" && action.kind !== "question"
-        ? ["", "The approved Lounge scope confines Codex to its worktree. Choose how to end this request.",
-          ...choose(action.decisions.map((option) => option === "decline" ? "Decline" : "Cancel"))] : []),
-      "", `Repository  ${target.project.id}`, `Starting point  ${target.resolvedRef || target.ref} · ${target.commit}`,
-      `Worktree  ${target.worktree}`, ...(codex ? [`Native permissions  ${codex.sandbox} · network disabled`] : []),
-      `Source  Codex App Server · ${request.method}`, `Thread  ${request.threadId} · Turn  ${request.turnId}`,
-      `Item  ${request.itemId} · Request  ${JSON.stringify(request.requestId)}`, `Connection  ${request.connectionId}`,
+      ...(this.#submit && request.state === "pending" && action.kind !== "question"
+        ? ["", "请选择如何处理此请求。Codex 的操作范围限于已批准的工作树。",
+          ...choose(action.decisions.map((option) => option === "decline" ? "拒绝" : "取消"))] : []),
+      "", `仓库  ${target.project.id}`, `起始提交  ${target.resolvedRef || target.ref} · ${target.commit}`,
+      `工作树  ${target.worktree}`, ...(codex ? [`原生权限  ${codex.sandbox} · 网络已禁用`] : []),
+      `来源  Codex App Server · ${request.method}`, `线程  ${request.threadId} · 回合  ${request.turnId}`,
+      `项目  ${request.itemId} · 请求  ${JSON.stringify(request.requestId)}`, `连接  ${request.connectionId}`,
     ].join("\n");
   }
 
   help(): string {
-    if (!this.#request) return "↑/↓ Choose · Enter Review · Esc Dispatch";
-    if (this.#request.state !== "pending") return "PgUp/PgDn Scroll · Esc Native requests";
-    if (this.#writing) return "Enter Send answer · Esc Native requests";
-    return "↑/↓ Choose · Enter Confirm · PgUp/PgDn Scroll · Esc Native requests";
+    if (!this.#request) return "↑↓ 选择 · Enter 审阅 · Esc 派遣详情";
+    if (!this.#submit) return "只读 · PgUp/PgDn 滚动 · Esc 原生请求";
+    if (this.#request.state !== "pending") return "PgUp/PgDn 滚动 · Esc 原生请求";
+    if (this.#writing) return "Enter 发送答复 · Esc 原生请求";
+    return "↑↓ 选择 · Enter 确认 · PgUp/PgDn 滚动 · Esc 原生请求";
   }
 }

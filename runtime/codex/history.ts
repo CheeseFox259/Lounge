@@ -19,7 +19,7 @@ export async function codexJournal(pathValue: unknown, codexHome: string): Promi
 export async function verifyCodexHistoryThread(value: unknown, binding: CodexRunBinding): Promise<string> {
   const thread = record(record(value)?.thread);
   if (!thread || thread.id !== binding.threadId || thread.sessionId !== binding.sessionId
-      || thread.cwd !== binding.cwd || thread.cliVersion !== binding.cliVersion
+      || thread.cwd !== binding.cwd
       || thread.ephemeral !== false || thread.parentThreadId !== null || thread.modelProvider !== binding.modelProvider) {
     throw new Error("Codex history identity does not match the original dispatch");
   }

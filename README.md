@@ -1,12 +1,22 @@
 # Agent Lounge
 
-Agent Lounge 是一个 Home Repo：Pi、Kimi Code、Claude Code、Codex 和 Antigravity 都从这里启动，通过简短索引进入独立业务仓库。公共技能、导航和跨项目改进在这里版本化，业务代码、项目知识和 Git 历史仍属于目标仓库。
+> 统一的多 Agent 开发工作台与 Home Repo（开源许可：[`MIT`](LICENSE) · `Copyright (c) 2026 CheeseFox`）。
+
+Agent Lounge 是一个 Home Repo 与跨仓库协调控制面：Pi、Kimi Code、Claude Code、Codex 和 Antigravity 都从这里启动，通过简短索引进入独立业务仓库。公共技能、工作台控制面和跨项目改进在这里版本化；各业务代码、领域知识与 Git 历史仍属于各自目标仓库。
+
+## 核心特性（v0.3）
+
+- **统一终端 TUI 与管理 CLI**：提供对话协调主视图、Home 管理台（项目/知识库/预设/变更审批/系统维护）、派遣面板与终端 Cuckoo 提醒。
+- **外部 CLI 零版本准入限制**：支持用户自由安装和升级各 Harness CLI（Pi / Codex / Claude / Kimi / Antigravity），通过运行时协议、参数与沙箱能力探测兼容性，仅将版本用于诊断记录。
+- **隔离工作树与强安全边界**：每次受管派遣坚持 `ADR-0004` 逐次人类审批；执行防重入 `fence_epoch` 隔离、PID/PGID/Boot UUID 防复用校验，以及 `AgentSemanticResult` vs `ExecutionReceipt` 双重证据防漂移核验。
+- **持久化 Agent 邮箱与轻量可演进规划**：基于 SQLite 版本化迁移（带迁移前 `VACUUM INTO` 备份），提供按 `idempotency_key` 去重与 `queue_only` 安全唤醒的邮箱通信，以及默认零开销、按需可升降级的清单/DAG 规划器。
+- **纯本地 FTS5 知识检索与 15 条文档能力**：内置支持中文 bigram 分词与默认密钥脱敏（`redact=true`）的可重建 SQLite FTS5 索引，以及覆盖 PDF / DOCX / XLSX × 5 Harness 的按需受控文档能力路线。
 
 ## v1.0 管理入口
 
-`./bin/lounge help` 可以从源码检出查看六个模块。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录。加入 `--live` 后才会探测各 Harness 的 CLI 版本。交互终端可运行 `./bin/lounge --source tui`，使用 Door 快速启动、受管任务、六模块维护和统一审批，详见 [TUI 指南](docs/tui.md)。从已有 Home 打开和续接 Lounge 编排对话，见 [任务会话](docs/task-sessions.md)。
+在交互终端直接运行 `./bin/lounge --source`（或安装后的 `lounge`）即可打开统一工作区；`./bin/lounge help` 可查看全部 CLI 模块命令。用 `./bin/lounge --source status` 检查当前检出的 Home，或用 `--home` 指定另一个 Home。默认状态只读取本机记录，加入 `--live` 后才会探测各 Harness 的 CLI 版本。交互工作区的界面与 `/` 命令操作见 [TUI 指南](docs/tui.md) 与 [任务会话](docs/task-sessions.md)。
 
-从固定归档安装或接入已有 Home，见 [安装指南](docs/install.md)。项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。首发仍以 [v1.0 实施与发布方案](docs/v1.0-release-plan.md) 为准。
+从固定归档安装或接入已有 Home，见 [安装指南](docs/install.md)。项目登记、权限回执、诊断和恢复命令见 [管理 CLI 与运行时契约](docs/lounge-cli.md)。
 
 ## 启动
 
@@ -147,7 +157,6 @@ Lounge 将当前已验收的集成提交与目标分支组合，在独立工作�
 - `harnesses/`：Agent 专属适配；Antigravity 公共技能只引用上游目录，不再拥有其实体。
 - `.agents/skills/`、`.claude/skills/`：组合上游和本地技能的项目级入口。
 - `docs/retro-ownership.md`：复盘改进的归属和人在回路中原则。
-- `drafts/`：尚未写入业务仓库的 setup 草案。
 
 项目生命周期由用户决定或确认。确认后，在 `repos/` 对应项目标题下添加或更新状态行，例如 `` - 状态：`active` ``。支持活跃（`active`）、维护（`maintenance`）、暂停（`paused`）和归档（`archived`）。省略该行表示状态未登记。最近活跃时间仅用于导航，目录授权独立维护。
 
@@ -176,5 +185,9 @@ agy plugin validate --strict harnesses/antigravity
 `.agents/plugins/agent-lounge` 在 Agent Lounge 内优先于同名全局插件。既有全局安装快照不随本次更新改写，因此其他项目的 Antigravity 行为保持不变。
 
 设计依据：[Matt Pocock 的 Home Repo Pattern](https://www.aihero.dev/the-home-repo-pattern)、[技能仓库](https://github.com/mattpocock/skills) 与 [Antigravity 插件文档](https://antigravity.google/docs/build-plugins/)。
+架构决策与领域约定：[领域术语表](GLOSSARY.md) · [ADR 目录](docs/adr/0001-separate-upstream-and-local-skills.md) · [支持矩阵](docs/support-matrix.md) · [评测体系](evals/README.md)。
 
-阶段与设计文档：[当前阶段工作文档](docs/current-stage.md) · [v1.0 完整技术设计](docs/v1.0-design.md) · [v1.0 实施与发布方案](docs/v1.0-release-plan.md)。
+## 许可证（License）
+
+本项目第一方原创代码、文档与资产采用 [MIT License](LICENSE)（`Copyright (c) 2026 CheeseFox`）。
+随包集成的第三方开源组件、许可证原文与洁净室上游审计记录见 [第三方来源与许可证](docs/third-party.md) 与 [上游审计基线](docs/research/upstream-audit/README.md)。

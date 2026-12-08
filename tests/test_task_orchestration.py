@@ -61,7 +61,7 @@ class TaskOrchestrationTest(TaskSessionFixture, unittest.TestCase):
         self.prepare_dispatch(scope=("read",), role="reviewer")
         self.command("task", "link-scope", "development", "--project", "demo", "--scope", "ready")
         terminal = self.terminal("task", "connect", "development", height=35)
-        self.expect(terminal, "Send to Lounge")
+        self.expect(terminal, "发送给 Lounge")
         os.write(terminal[1], delegate.encode() + b"\r")
         self.expect(terminal, "Review proposal ready")
         dispatch, = self.command("task", "dispatch-list", "development")["dispatches"]
@@ -71,22 +71,22 @@ class TaskOrchestrationTest(TaskSessionFixture, unittest.TestCase):
         self.assertFalse(any(message["role"] == "user" and text(message) == worker
                              for request in self.requests for message in request["messages"]))
 
-        os.write(terminal[1], b"\x1b[17~")
-        self.expect(terminal, "n New Pi dispatch")
+        os.write(terminal[1], b"/dispatch\r")
+        self.expect(terminal, "n 新建 Pi 派遣")
         os.write(terminal[1], b"\r")
-        self.expect(terminal, "F8 Approve")
-        os.write(terminal[1], b"\x1b[19~")
-        self.expect(terminal, "Pi dispatch · running")
+        self.expect(terminal, "a 批准")
+        os.write(terminal[1], b"a")
+        self.expect(terminal, ("Pi · demo", "运行中"))
         os.write(terminal[1], b"\x1b")
-        self.expect(terminal, "n New Pi dispatch")
+        self.expect(terminal, "n 新建 Pi 派遣")
         os.write(terminal[1], b"\x1b")
-        self.expect(terminal, "Send to Lounge")
+        self.expect(terminal, "发送给 Lounge")
         os.write(terminal[1], unrelated.encode() + b"\r")
         self.expect(terminal, "Release notes organized while review runs")
         observed = self.command("task", "dispatch-show", "development", dispatch["id"])["dispatch"]
         self.assertEqual(observed["state"], "running")
         self.release.set()
-        self.expect(terminal, ("Work result", "blocked", "The review needs a missing checklist."), timeout=15)
+        self.expect(terminal, ("工作回报", "受阻", "The review needs a missing checklist."), timeout=15)
         run = observed["receipt"]["runId"]
         result, = self.command("task", "result-read", "development")["results"]
         self.assertEqual((result["taskId"], result["projectId"], result["dispatchId"], result["runId"]),
@@ -141,6 +141,11 @@ class TaskOrchestrationTest(TaskSessionFixture, unittest.TestCase):
         second_receipt = confirm(second)
         status = self.command("task", "run-status", "development")
         self.assertEqual({row["id"]: row["state"] for row in status["dispatches"]}[first["id"]], "running")
+        not_ready = self.command("task", "result-read", "development", "--run", first_receipt["runId"])
+        self.assertEqual(not_ready["status"], "not_ready")
+        self.assertFalse(not_ready["ready"])
+        self.assertEqual(not_ready["runState"], "running")
+        self.assertEqual(not_ready["results"], [])
 
         after = self.command("task", "show", "development")["lastSeq"]
         with ThreadPoolExecutor(max_workers=1) as pool:
@@ -162,11 +167,15 @@ class TaskOrchestrationTest(TaskSessionFixture, unittest.TestCase):
 
         terminal = self.terminal("task", "connect", "development", height=35)
         self.expect(terminal, "The replacement check passed.")
-        transfer = ("task", "result-publish", "development", "--run", late["id"], "--request-id", "return-1")
+        transfer = ("task", "result-publish", "development", "--result-id", late["id"], "--request-id", "return-1")
         with ThreadPoolExecutor(max_workers=2) as pool:
             deliveries = list(pool.map(lambda _: self.command(*transfer, "--note", "Keep the prior result"), range(2)))
         self.assertEqual(deliveries[0], deliveries[1])
-        self.expect(terminal, ("Result forwarded", "Keep the prior result"))
+        self.assertEqual(self.command("task", "result-publish", "development", "--run", late["id"],
+                                      "--request-id", "return-1", "--note", "Keep the prior result"), deliveries[0])
+        self.command("task", "result-publish", "development", "--result-id", late["id"],
+                     "--run", second_receipt["runId"], "--request-id", "return-conflict", code=4)
+        self.expect(terminal, ("已转交回报", "Keep the prior result"))
         self.command(*transfer, "--note", "Different delivery", code=4)
         self.command("task", "start", "demo", "--id", "unrelated")
         self.command("task", "result-read", "unrelated", "--run", late["id"], code=3)
@@ -177,4 +186,4 @@ class TaskOrchestrationTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.command("task", "result-read", "development", "--run", late["id"])["results"], [late])
         self.assertEqual(self.command("task", "show", "development")["resultDeliveries"], [deliveries[0]["delivery"]])
         reconnected = self.terminal("task", "connect", "development", height=35)
-        self.expect(reconnected, ("Result forwarded", "Keep the prior result"))
+        self.expect(reconnected, ("已转交回报", "Keep the prior result"))

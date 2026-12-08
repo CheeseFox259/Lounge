@@ -3,11 +3,14 @@ import { join } from "node:path";
 import type { Dispatch, DispatchTarget } from "./dispatch-protocol.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import type { DispatchService } from "./dispatch-service.ts";
-import { createDispatchWorktree, gitDiagnostic, inspectDispatchTarget, inspectWorkEvidence, privateRunDirectory,
-  readGitMergeHead, verifyDispatchWorktree } from "./dispatch-worktree.ts";
+import {
+  assertCleanUnmergedCheckout, assertStoppedBeforeTransfer, createDispatchWorktree, gitDiagnostic, inspectDispatchTarget,
+  inspectWorkEvidence, privateRunDirectory, readGitMergeHead, verifyDispatchWorktree,
+} from "./dispatch-worktree.ts";
 import { advanceIntegrationRef, combineCommits, integrationGitDirectory, integrationRefIsOccupied, isAncestor,
   readIntegrationRef } from "./integration-git.ts";
 import type { IntegrationCheck, IntegrationHead, IntegrationOverview, IntegrationReceipt, IntegrationTarget } from "./integration-protocol.ts";
+import { computeEvidenceDigest } from "./orchestration-protocol.ts";
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
 import type { TaskStore } from "./task-store.ts";
 
@@ -66,9 +69,9 @@ export class IntegrationService {
   readonly #running = new Map<string, Promise<void>>();
   readonly #recovery: Promise<void>;
 
-  constructor(options: Options) {
+  constructor(options: Options, recover = true) {
     this.#options = options;
-    this.#recovery = this.#recover();
+    this.#recovery = recover ? this.#recover() : Promise.resolve();
   }
 
   async request(method: string, params: Record<string, unknown>): Promise<unknown> {
@@ -240,14 +243,23 @@ export class IntegrationService {
     const { store, checkAuthority } = this.#options;
     const { target, source } = receipt;
     const { dispatch } = store.dispatches.show(target.taskId, source.dispatchId);
-    if (dispatch.state === "running" || dispatch.receipt?.decision !== "approve" || dispatch.receipt.runId !== source.runId ||
+    assertStoppedBeforeTransfer(dispatch);
+    if (dispatch.receipt?.decision !== "approve" || dispatch.receipt.runId !== source.runId ||
         dispatch.target.project.id !== target.projectId || dispatch.target.worktree !== source.worktree) {
       throw new TaskError(4, "The recorded dispatch attempt is unavailable or still running");
     }
+    const recordedResult = store.dispatches.result(target.taskId, source.resultId);
+    if (recordedResult?.executionReceipt) {
+      if (recordedResult.executionReceipt.evidenceDigest !== computeEvidenceDigest(recordedResult.evidence)) {
+        throw new TaskError(4, "Recorded execution receipt failed evidence digest integrity check");
+      }
+      if (recordedResult.executionReceipt.hostObservedOutcome !== "complete") {
+        throw new TaskError(4, "Recorded execution receipt did not pass host verification checks");
+      }
+    }
     await checkAuthority(dispatch);
-    const identity = await verifyDispatchWorktree(dispatch.target);
-    const evidence = await inspectWorkEvidence(dispatch.target);
-    if (JSON.stringify(identity) !== JSON.stringify(dispatch.worktreeIdentity) || !evidence.clean ||
+    const { identity, evidence } = await assertCleanUnmergedCheckout(dispatch.target);
+    if (JSON.stringify(identity) !== JSON.stringify(dispatch.worktreeIdentity) ||
         evidence.headCommit !== source.commit) {
       throw new TaskError(4, "The original dispatch worktree or commit changed after settlement");
     }

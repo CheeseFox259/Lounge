@@ -71,7 +71,7 @@ class TaskToolTest(TaskSessionFixture, unittest.TestCase):
         self.model_endpoint(respond, tool_round=tool_round)
         self.start_task()
         terminal = self.terminal("task", "connect", "development", height=35)
-        self.expect(terminal, "Send to Lounge")
+        self.expect(terminal, "发送给 Lounge")
         os.write(terminal[1], prompt.encode() + b"\r")
         self.expect(terminal, "当前登记仓库为 demo", timeout=10)
         self.wait_for(lambda: any(message["role"] == "assistant" and message["status"] == "complete"

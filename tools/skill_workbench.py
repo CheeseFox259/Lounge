@@ -131,9 +131,8 @@ def runtime(pi: str) -> dict:
         environment = pi_environment(path)
         result = subprocess.run([pi, "--version"], cwd=path, env=environment,
                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=False)
-        version = result.stdout.strip()
-        require(result.returncode == 0 and re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", version),
-                "native Pi version probe failed")
+        version = (result.stdout or "").strip() if result.returncode == 0 else "unknown"
+        version = version or "unknown"
         environment["LOUNGE_WORKBENCH_RUNTIME"] = "1"
         probe = subprocess.run([pi, *PI_FLAGS, "--mode", "rpc", "--no-session", "--extension", str(PI_PROBE)],
                                cwd=path, env=environment, input='{"type":"get_state"}\n',

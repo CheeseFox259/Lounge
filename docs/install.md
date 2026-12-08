@@ -20,9 +20,9 @@ tar -xzf agent-lounge.tar.gz -C agent-lounge-bundle
 
 ## macOS 任务运行时
 
-包含 `macosRuntime` 的 Product 随包交付 Node、Pi SDK、Codemode 和 Cuckoo。安装完成后，运行 `lounge task connect` 在终端打开已有任务，或运行 `lounge task desktop` 启动桌面 Cuckoo。若守护进程已经以终端模式运行，先执行 `lounge task stop`，再启动桌面。Codex 派遣使用本机的 Codex CLI 和原生认证。
+包含 `macosRuntime` 的 Product 随包交付 Node、Pi SDK、Codemode 和终端 Cuckoo。安装后在交互终端直接运行 `lounge` 即可进入工作区（或运行 `lounge task connect` 打开已有对话）。在工作区按 `Ctrl+]` 或输入 `/cuckoo` 查看 Cuckoo 提醒。Pi 和 Codex 原生终端使用本机对应的 CLI、原生认证和 tmux 3.3 或以上版本。
 
-构建完整发行物需要 Xcode 工具链、npm 和包含固定 Char 提交的源码库。从 [Node.js 发布目录](https://nodejs.org/dist/v22.19.0/) 取得 `node-v22.19.0.tar.xz`，校验下列摘要后再解包构建。
+构建发行物需要 Xcode 工具链和 npm。从 [Node.js 发布目录](https://nodejs.org/dist/v22.19.0/) 取得 `node-v22.19.0.tar.xz`，校验下列摘要后再解包构建。
 
 ```sh
 printf '%s\n' '0272acfce50ce9ad060288321b1092719a7f19966f81419835410c59c09daa46  node-v22.19.0.tar.xz' | shasum -a 256 -c
@@ -30,7 +30,7 @@ tar -xf node-v22.19.0.tar.xz
 (cd node-v22.19.0 && ./configure --shared --without-npm --without-corepack &&
   make -j8 LDFLAGS=-Wl,-headerpad_max_install_names)
 python3 tools/build-product.py --ref COMMIT --version VERSION --output BUNDLE \
-  --archive agent-lounge.tar.gz --macos --char /path/to/char \
+  --archive agent-lounge.tar.gz --macos \
   --node-source ./node-v22.19.0 --node-archive ./node-v22.19.0.tar.xz
 ```
 

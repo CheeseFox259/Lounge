@@ -1,4 +1,5 @@
 import type { CodexRunBinding } from "./codex/types.ts";
+import type { EffectiveEnvironmentSummary, SkillRoot } from "./context/effective-env.ts";
 import type { Project } from "./task-protocol.ts";
 import type { ToolReference, ToolVersion } from "./task-tool-protocol.ts";
 
@@ -8,6 +9,7 @@ export type DispatchTarget = {
   resolvedRef: string;
   commit: string;
   worktree: string;
+  executionMode?: "worktree" | "in-place";
 };
 
 export type DispatchAuthority = {
@@ -30,10 +32,15 @@ export type DispatchProposal = {
   harness: string;
   role: string;
   instructions: string;
+  model?: string;
+  modelRevision?: string;
   target: DispatchTarget;
   authority: DispatchAuthority;
   tools: string[];
   toolRevisions?: DispatchToolRevision[];
+  skillRoots?: SkillRoot[];
+  allowedSkillRoots?: string[];
+  effectiveEnv?: EffectiveEnvironmentSummary;
   retryOf?: string;
   handoffId?: string;
   writeEpoch?: number;
@@ -64,6 +71,7 @@ export type PiRunBinding = {
   provider: string;
   api: string;
   endpoint: string;
+  modelRevision?: string;
 };
 export type DispatchHistoryEntry = { id: string; status?: string; text: string };
 export type DispatchHistory = {
@@ -88,6 +96,7 @@ export type Dispatch = DispatchProposal & {
   codexBoot?: DispatchBootIdentity;
   worktreeIdentity?: DispatchWorktreeIdentity;
   writeRevokedAt?: number;
+  fenceEpoch?: number;
   continuation?: DispatchContinuationReceipt;
 };
 
@@ -105,17 +114,31 @@ export type HandoffBrief = {
   summary: HandoffSummary;
   digest: string;
 };
+export type TerminalHandoffReview = {
+  digest: string;
+  cwd: string;
+  model: string | null;
+  prompt: string;
+  nativeState: string;
+  role: string;
+  operations: string[];
+  preset: { id: string; revision: string };
+};
 export type DispatchHandoff = {
   id: string;
   taskId: string;
   projectId: string;
   sourceId: string;
   writerId: string;
-  target: { harness: "pi" | "codex"; scope: string; role: string };
+  target: { harness: "pi" | "codex"; scope: string; role: string; terminal?: true };
   state: "waiting" | "review" | "blocked" | "transferred" | "cancelled";
   stopRequested?: boolean;
   brief?: HandoffBrief;
   dispatchId?: string;
+  terminalReview?: TerminalHandoffReview;
+  terminalId?: string;
+  terminalEpoch?: number;
+  terminalLaunch?: "launching" | "failed" | "review";
   diagnostic?: string;
   recovery?: string;
   canRetryTarget?: boolean;
@@ -124,7 +147,9 @@ export function harnessName(harness: string): string {
   return harness === "codex" ? "Codex" : "Pi";
 }
 
-export type HandoffView = { handoff?: DispatchHandoff; dispatch?: Dispatch };
+export type HandoffTerminal = { id: string; cwd: string; taskId: string; panePid: number;
+  status: "running" | "exited" | "unavailable" };
+export type HandoffView = { handoff?: DispatchHandoff; dispatch?: Dispatch; terminal?: HandoffTerminal };
 
 export type DispatchEvent =
   | { type: "dispatch.updated"; dispatchId: string; projectId: string; runId?: string;
@@ -133,14 +158,16 @@ export type DispatchEvent =
   | { type: "dispatch.output"; dispatchId: string; projectId: string; runId: string; text: string; replace?: boolean };
 
 export type DispatchRequests = {
-  "dispatch.handoff-request": { params: { id: string; dispatch: string; scope: string; role: string }; result: HandoffView };
+  "dispatch.handoff-request": { params: { id: string; dispatch: string; scope: string; role: string; terminal?: boolean }; result: HandoffView };
   "dispatch.handoff-show": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.handoff-preview": { params: { id: string; dispatch: string }; result: HandoffView };
+  "dispatch.handoff-confirm": { params: { id: string; dispatch: string; digest: string }; result: HandoffView };
   "dispatch.handoff-cancel": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.handoff-stop": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.handoff-retry": { params: { id: string; dispatch: string }; result: HandoffView };
   "dispatch.propose": { params: { id: string; project?: string; scope: string; role: string;
-    instructions: string; ref?: string; harness?: string; retryOf?: string;
+    instructions: string; ref?: string; harness?: string; retryOf?: string; model?: string;
+    executionMode?: "worktree" | "in-place";
     toolRevisions?: ToolReference[] }; result: { dispatch: Dispatch } };
   "dispatch.list": { params: { id: string }; result: { dispatches: Dispatch[] } };
   "dispatch.show": { params: { id: string; dispatch: string }; result: { dispatch: Dispatch; output: string } };

@@ -6,8 +6,18 @@ import sys
 import time
 
 
+FIXTURE_VERSION = os.environ.get("LOUNGE_FIXTURE_CODEX_VERSION", "0.999.0-fixture")
+
 if sys.argv[1:] == ["--version"]:
-    print("codex-cli 0.172.0")
+    print(f"codex-cli {FIXTURE_VERSION}")
+    raise SystemExit(0)
+
+if sys.argv[1:3] == ["app-server", "--help"]:
+    print("Usage: codex app-server [OPTIONS]\n  --listen <URI>\n  -c, --config <key=value>\n  --enable <FEATURE>\n  --disable <FEATURE>")
+    raise SystemExit(0)
+
+if sys.argv[1:3] == ["features", "list"]:
+    print("apps  stable  true\nplugins  stable  true\nhooks  stable  true\nmulti_agent  deprecated  true\nmulti_agent_v2  stable  true\ndefault_mode_request_user_input  under development  false")
     raise SystemExit(0)
 
 native = Path(os.environ["CODEX_HOME"])
@@ -56,7 +66,7 @@ for line in sys.stdin:
     if method == "initialized":
         continue
     if method == "initialize":
-        result = {"codexHome": str(native), "platformOs": "macos", "userAgent": "Codex Desktop/0.172.0 fixture"}
+        result = {"codexHome": str(native), "platformOs": "macos", "userAgent": f"Codex Desktop/{FIXTURE_VERSION} fixture"}
     elif method == "config/read":
         result = {"config": {}}
     elif method == "thread/start":
@@ -66,7 +76,7 @@ for line in sys.stdin:
             "activePermissionProfile": {"id": params["permissions"], "extends": None},
             "sandbox": {"type": "workspaceWrite", "networkAccess": False, "writableRoots": [],
                        "excludeTmpdirEnvVar": True, "excludeSlashTmp": True},
-            "thread": {"id": "test-thread", "sessionId": "test-session", "cwd": cwd, "cliVersion": "0.172.0",
+            "thread": {"id": "test-thread", "sessionId": "test-session", "cwd": cwd, "cliVersion": FIXTURE_VERSION,
                        "ephemeral": False, "parentThreadId": None, "modelProvider": "offline",
                        "environments": [{"environmentId": "local", "cwd": cwd, "runtimeWorkspaceRoots": [cwd]}]},
         }

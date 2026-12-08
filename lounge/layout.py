@@ -73,7 +73,13 @@ class Layout:
         if home is None:
             from .product import receipt
             installed = receipt(state) if not source else None
-            home = Path(installed["home"]) if installed else PRODUCT if source else data / "home"
+            bound_home = None
+            if installed is None and (state / "lounge-settings.json").is_file():
+                from .settings import load_settings
+                saved = load_settings(state).get("homePath")
+                if saved:
+                    bound_home = Path(saved)
+            home = Path(installed["home"]) if installed else bound_home if bound_home is not None else PRODUCT if source else data / "home"
         layout = cls(home.expanduser().resolve(), state, data, cache, source=source)
         roots = (layout.home, layout.state, layout.data / "products", layout.cache)
         if any(overlapping_paths(first, second) for first, second in combinations(roots, 2)):

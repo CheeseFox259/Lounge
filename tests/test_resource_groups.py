@@ -99,7 +99,7 @@ class ResourceGroupsTest(unittest.TestCase):
         self.assertEqual(result["facts"]["candidate"]["status"], "NEEDS_REPAIR")
         self.assertIn("required group member tdd was retired", result["diagnostics"][0])
 
-    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi 2.7.2")
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi fixture")
     def test_native_combination_verification_is_bound_to_reviewed_files(self):
         facts = self.preview(self.target)["facts"]
         identity = facts["candidate"]["candidateDigest"]
@@ -115,7 +115,7 @@ class ResourceGroupsTest(unittest.TestCase):
         blocked = self.lounge("verify", identity, "--apply", plan["digest"], code=4)
         self.assertIn("artifact inventory drift", blocked["diagnostics"][0])
 
-    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi 2.7.2")
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi fixture")
     def test_inactive_owner_install_can_be_repaired_and_retains_session_references(self):
         candidate = self.preview(self.target)["facts"]["candidate"]
         identity = candidate["candidateDigest"]
@@ -146,7 +146,7 @@ class ResourceGroupsTest(unittest.TestCase):
         plan = self.lounge(action, identity, *args)["facts"]["plan"]
         return self.lounge(action, identity, *args, "--apply", plan["digest"])["facts"]
 
-    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi 2.7.2")
+    @unittest.skipUnless(os.environ.get("LOUNGE_TEST_KIMI") == "1", "requires native Kimi fixture")
     def test_preset_receipt_consumes_verified_group_and_protects_it_from_removal(self):
         identity = self.preview(self.target)["facts"]["candidate"]["candidateDigest"]
         self.apply("verify", identity)

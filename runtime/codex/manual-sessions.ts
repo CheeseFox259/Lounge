@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { basename, resolve, sep } from "node:path";
 import type { Dispatch } from "../dispatch-protocol.ts";
 import { TaskError, taskId } from "../task-protocol.ts";
+import { buildCodexAppServerArgs, probeCodexManagedCapabilities } from "../adapters/cli-capability-probe.ts";
 import { codexJournal } from "./history.ts";
 import { initializeCodex } from "./thread.ts";
 import { CodexTransport, record } from "./transport.ts";
@@ -39,8 +40,8 @@ export function codexNativeState(): string {
 
 async function readOnly<T>(cwd: string, request: (transport: CodexTransport, home: string) => Promise<T>): Promise<T> {
   const home = codexNativeState();
-  const child = spawn("codex", ["app-server", "--listen", "stdio://", "-c", "notify=[]",
-    "--disable", "plugins", "--disable", "hooks", "--disable", "remote_control"], {
+  const capabilities = await probeCodexManagedCapabilities();
+  const child = spawn(capabilities.executable, buildCodexAppServerArgs(capabilities), {
     cwd, env: { ...process.env, CODEX_HOME: home }, stdio: ["pipe", "pipe", "pipe"],
   });
   const transport = new CodexTransport(child);

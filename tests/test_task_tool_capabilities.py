@@ -13,7 +13,7 @@ from test_task_session import CLI, TaskSessionFixture
 
 @unittest.skipUnless(sys.platform == "darwin" and shutil.which("node")
                      and (CLI.parents[1] / "runtime/node_modules/@earendil-works/pi-codemode").is_dir(),
-                     "Task tool capabilities use real Codemode and a macOS sandbox")
+                     "任务工具能力 use real Codemode and a macOS sandbox")
 class TaskToolCapabilitiesTest(TaskSessionFixture, unittest.TestCase):
     def save_tool(self, source, previous=None):
         definition = self.root / "capability-tool.json"
@@ -67,11 +67,11 @@ class TaskToolCapabilitiesTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(receipt["calls"][0]["capability"]["id"], grant["id"])
 
         terminal = self.terminal("task", "connect", "development", height=42, width=115)
-        self.expect(terminal, "F11 Tool runs")
-        os.write(terminal[1], b"\x1b[23~")
-        self.expect(terminal, ("Task tool runs", "directory_read", "reports", "available"))
-        os.write(terminal[1], b"c")
-        self.expect(terminal, ("Task tool capabilities", "reports", "available"))
+        self.expect(terminal, "/ 命令")
+        os.write(terminal[1], b"/tools\r")
+        self.expect(terminal, ("任务工具中心", "1 运行记录", "directory_read"))
+        os.write(terminal[1], b"2")
+        self.expect(terminal, ("2 能力目录", "reports", "available"))
         self.command("task", "tool-revoke", *self.reference(version), "--name", "reports")
         self.expect(terminal, "revoked")
         refused = self.invoke(version, "current.txt")

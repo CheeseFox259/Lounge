@@ -1,9 +1,10 @@
 import type { CodexRunBinding } from "./codex/types.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { resolveEffectiveEnvironment, type SkillRoot } from "./context/effective-env.ts";
 import type {
   Dispatch, DispatchAuthority, DispatchBootIdentity, DispatchContinuation, DispatchHandoff, DispatchHistory, DispatchProposal,
-  HandoffSummary, HandoffView, PiRunBinding,
+  HandoffSummary, HandoffTerminal, HandoffView, PiRunBinding, TerminalHandoffReview,
 } from "./dispatch-protocol.ts";
 import { harnessName } from "./dispatch-protocol.ts";
 import { handoffInput, prepareHandoffBrief } from "./dispatch-handoff.ts";
@@ -15,6 +16,8 @@ import {
 import { TaskError, taskId, type Project } from "./task-protocol.ts";
 import type { ToolInvocation } from "./task-tool-protocol.ts";
 import type { TaskToolService } from "./task-tool-service.ts";
+import { modelSelection } from "./lounge-models.ts";
+import type { ModelCatalog } from "./model-protocol.ts";
 
 export type DispatchObservation =
   | { type: "session"; binding: PiRunBinding }
@@ -38,6 +41,8 @@ export type DispatchToolInvocation = (name: string, callId: string, input: unkno
 
 export type DispatchAdapter = {
   validate(): Promise<void>;
+  models(): Promise<ModelCatalog>;
+  modelRevision(model: string): Promise<string | undefined>;
   tools(operations: string[]): string[];
   history?(dispatch: Dispatch, directory: string, signal: AbortSignal, cursor?: string): Promise<DispatchHistory>;
   run(dispatch: Dispatch, directory: string, observe: (event: DispatchObservation) => void, signal: AbortSignal,
@@ -53,7 +58,10 @@ type Options = {
   repository: (taskId: string, project?: string) => Project;
   onResult?: (result: WorkResult) => void;
   validateHandoff: (path: string) => Promise<HandoffSummary>;
+  reviewTerminal: (handoff: DispatchHandoff, prompt: string) => Promise<TerminalHandoffReview>;
+  launchTerminal: (handoff: DispatchHandoff) => Promise<HandoffTerminal>;
   taskTools: () => Pick<TaskToolService, "dispatchRevisions" | "invoke">;
+  shouldAutoApprove?: (taskId: string, authority: DispatchAuthority) => boolean;
 };
 
 function text(value: unknown, label: string, max: number): string {
@@ -69,6 +77,7 @@ export class DispatchService {
   readonly #stop = new AbortController();
   readonly #runs = new Set<Promise<void>>();
   readonly #active = new Map<string, AbortController>();
+  readonly #terminalOperations = new Set<string>();
 
   constructor(options: Options) {
     this.#options = options;
@@ -93,15 +102,46 @@ export class DispatchService {
       const adapter = this.#adapter(harness);
       await adapter.validate();
       const authority = await this.#options.authority(scope, role, project.id, harness, task);
-      const worktree = join(this.#options.state, "dispatch", id, "checkout");
-      const target = await inspectDispatchTarget(authority.project, ref, worktree);
+      const model = params.model === undefined
+        ? retryOf ? store.show(task, retryOf).dispatch.model : undefined : modelSelection(params.model);
+      const modelRevision = model === undefined ? undefined : await adapter.modelRevision(model);
+      const concurrent = store.list(task).some((entry) => entry.target.project.id === project.id
+        && ["pending", "running"].includes(entry.state));
+      const executionMode = params.executionMode === "in-place" && !retryOf && !concurrent ? "in-place" : "worktree";
+      const worktree = executionMode === "in-place"
+        ? authority.project.path : join(this.#options.state, "dispatch", id, "checkout");
+      const target = await inspectDispatchTarget(authority.project, ref, worktree, true, executionMode);
+      const tools = [...adapter.tools(authority.operations), ...toolRevisions.map(({ agentName }) => agentName)];
+      const skillRoots = Array.isArray(params.skillRoots) ? params.skillRoots as SkillRoot[] : [];
+      const allowedSkillRoots = Array.isArray(params.allowedSkillRoots)
+        ? params.allowedSkillRoots.filter((item): item is string => typeof item === "string")
+        : [worktree];
+      const effectiveEnv = resolveEffectiveEnvironment({
+        harness,
+        role,
+        declaredTools: tools,
+        allowedTools: tools,
+        skillRoots,
+        allowedSkillRoots,
+        instructions: [authority.roleInstructions],
+        loadSkillsIntoRuntime: harness === "pi",
+      }).summary;
       const proposal: DispatchProposal = { taskId: task, harness, role, instructions, target, authority,
-        tools: [...adapter.tools(authority.operations), ...toolRevisions.map(({ agentName }) => agentName)],
-        ...(toolRevisions.length && { toolRevisions }), ...(retryOf && { retryOf }) };
+        tools,
+        effectiveEnv,
+        ...(skillRoots.length && { skillRoots }),
+        ...(Array.isArray(params.allowedSkillRoots) && { allowedSkillRoots }),
+        ...(toolRevisions.length && { toolRevisions }), ...(retryOf && { retryOf }),
+        ...(model && { model }), ...(modelRevision && { modelRevision }) };
       store.checkRetry(proposal);
       if (this.#stop.signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       signal?.throwIfAborted();
-      return { dispatch: store.propose(id, proposal, recordProposal) };
+      const dispatch = store.propose(id, proposal, recordProposal);
+      if (!retryOf && this.#options.shouldAutoApprove?.(task, authority)) {
+        const approved = await this.#decide(dispatch, "approve");
+        return { dispatch: approved.dispatch };
+      }
+      return { dispatch };
     }
     this.#options.repository(task);
     if (method === "dispatch.list") return { dispatches: store.list(task) };
@@ -149,13 +189,14 @@ export class DispatchService {
           ? `Restart this Mac to end the old processes for dispatch ${writer.id}, then reopen Lounge and preview again.`
           : `Inspect the original worktree and history for dispatch ${writer.id}. Cancel to release the handoff request.` } };
     }
-    if (handoff.state === "transferred" && ["failed", "interrupted", "unknown"].includes(writer.state)) {
+    if (handoff.state === "transferred" && !handoff.target.terminal && ["failed", "interrupted", "unknown"].includes(writer.state)) {
       const canRetryTarget = writer.stopEvidence === "confirmed";
       return { handoff: { ...handoff, canRetryTarget, diagnostic: writer.diagnostic ?? `${harnessName(writer.harness)} run ${writer.state}`,
         recovery: canRetryTarget ? `Retry the ${harnessName(writer.harness)} dispatch with a new approval, or inspect its history`
           : `Inspect target history and worktree for dispatch ${writer.id}. Its process stop is unconfirmed.` }, dispatch };
     }
     if (handoff.state === "waiting" && writer.state !== "running") {
+      if (handoff.target.terminal) return { handoff: { ...handoff, diagnostic: "原运行已停笔，可以预览终端接手。" } };
       return { handoff: { ...handoff, diagnostic: `${harnessName(writer.harness)} stopped. Preview the brief and review the ${harnessName(handoff.target.harness)} dispatch.` } };
     }
     return { handoff, ...(dispatch && { dispatch }) };
@@ -169,12 +210,13 @@ export class DispatchService {
       if (source.receipt?.decision !== "approve" || (source.writeRevokedAt && !existing)) {
         throw new TaskError(4, "Choose an approved source run for handoff");
       }
-      const harness = source.harness === "pi" ? "codex" : "pi";
+      const terminal = params.terminal === true;
+      const harness = (source.harness === "pi") === terminal ? "pi" : "codex";
       const recipient = harnessName(harness);
       const scope = text(params.scope, `Approved ${recipient} scope`, 128);
       const role = text(params.role, `${recipient} role`, 200);
       const handoff = store.startHandoff({ id: randomUUID(), taskId: source.taskId, projectId: source.target.project.id,
-        sourceId: source.id, writerId: source.id, target: { harness, scope, role }, state: "waiting" });
+        sourceId: source.id, writerId: source.id, target: { harness, scope, role, ...(terminal && { terminal: true }) }, state: "waiting" });
       return this.#handoffView(handoff);
     }
     if (!existing) throw new TaskError(4, "Request a handoff first");
@@ -186,6 +228,9 @@ export class DispatchService {
         diagnostic: undefined, recovery: undefined }));
     }
     const { dispatch: writer } = store.show(source.taskId, existing.writerId);
+    if (method === "dispatch.handoff-confirm") {
+      return this.#terminalOperation(existing, () => this.#confirmTerminal(existing, writer, params.digest));
+    }
     if (method === "dispatch.handoff-stop") {
       if (existing.state !== "waiting" || writer.state !== "running") return this.#handoffView(existing);
       const active = this.#active.get(writer.id);
@@ -196,13 +241,28 @@ export class DispatchService {
       return this.#handoffView(updated);
     }
     if (method === "dispatch.handoff-retry") {
-      if (existing.state !== "transferred" || !["failed", "interrupted", "unknown"].includes(writer.state)
+      if (existing.target.terminal || existing.state !== "transferred" || !["failed", "interrupted", "unknown"].includes(writer.state)
           || writer.stopEvidence !== "confirmed") throw new TaskError(4, "The target cannot be restarted safely");
       return this.#previewHandoff(store.updateHandoff(existing, { state: "waiting", dispatchId: undefined }), source, writer);
     }
     if (method !== "dispatch.handoff-preview") throw new TaskError(2, "Unknown handoff request");
-    if (existing.state === "waiting" || existing.state === "blocked") return this.#previewHandoff(existing, source, writer);
+    if (existing.state === "transferred" && existing.target.terminal && existing.terminalLaunch === "failed") {
+      return this.#terminalOperation(existing, () => this.#previewTerminalRetry(existing));
+    }
+    if (existing.state === "waiting" || existing.state === "blocked" || (existing.state === "review" && existing.target.terminal)) {
+      return this.#previewHandoff(existing, source, writer);
+    }
     return this.#handoffView(existing);
+  }
+
+  async #terminalOperation(handoff: DispatchHandoff, operation: () => Promise<HandoffView>): Promise<HandoffView> {
+    if (this.#terminalOperations.has(handoff.id)) throw new TaskError(4, "终端接手操作进行中，请刷新状态。");
+    this.#terminalOperations.add(handoff.id);
+    try {
+      return await operation();
+    } finally {
+      this.#terminalOperations.delete(handoff.id);
+    }
   }
 
   async #previewHandoff(handoff: DispatchHandoff, source: Dispatch, writer: Dispatch): Promise<HandoffView> {
@@ -223,22 +283,85 @@ export class DispatchService {
       const { scope, role, harness } = handoff.target;
       const recipientName = harnessName(harness);
       recovery = `Check the approved ${recipientName} scope and role, then preview again`;
-      const adapter = this.#adapter(harness);
-      await adapter.validate();
       const recipient = await authority(scope, role, source.target.project.id, harness, source.taskId);
       if (!recipient.operations.includes("write")) throw new Error(`${recipientName} requires an approved write scope for takeover`);
+      if (handoff.target.terminal) {
+        const terminalId = handoff.terminalId ?? randomUUID().replaceAll("-", "");
+        const terminalReview = await this.#options.reviewTerminal({ ...handoff, terminalId }, handoffInput(brief));
+        signal.throwIfAborted();
+        return this.#handoffView(store.updateHandoff(handoff, { state: "review", brief, diagnostic: undefined,
+          recovery: undefined, terminalReview, terminalId,
+          terminalEpoch: (writer.writeEpoch ?? 1) + 1 }));
+      }
+      const adapter = this.#adapter(harness);
+      await adapter.validate();
+      const handoffTools = adapter.tools(recipient.operations);
+      const effectiveEnv = resolveEffectiveEnvironment({
+        harness,
+        role,
+        declaredTools: handoffTools,
+        allowedTools: handoffTools,
+        skillRoots: [],
+        allowedSkillRoots: [writer.target.worktree],
+        instructions: [recipient.roleInstructions],
+        loadSkillsIntoRuntime: harness === "pi",
+      }).summary;
       proposal = { taskId: source.taskId, harness, role, instructions: handoffInput(brief),
-        target: { ...writer.target, project: recipient.project }, authority: recipient, tools: adapter.tools(recipient.operations),
+        target: { ...writer.target, project: recipient.project }, authority: recipient, tools: handoffTools,
+        effectiveEnv,
         handoffId: handoff.id, writeEpoch: (writer.writeEpoch ?? 1) + 1 };
     } catch (error) {
       if (signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
       const diagnostic = gitDiagnostic(error);
       if (handoff.state === "blocked" && handoff.diagnostic === diagnostic && handoff.recovery === recovery) return this.#handoffView(handoff);
-      return this.#handoffView(store.updateHandoff(handoff, { state: "blocked", brief, diagnostic, recovery }));
+      return this.#handoffView(store.updateHandoff(handoff, { state: "blocked", brief, diagnostic, recovery, terminalReview: undefined }));
     }
     if (signal.aborted) throw new TaskError(3, "Lounge daemon is stopping");
     return this.#handoffView(store.updateHandoff(handoff, { state: "review", brief, diagnostic: undefined,
       recovery: undefined }, proposal));
+  }
+
+  async #confirmTerminal(handoff: DispatchHandoff, writer: Dispatch, digest: unknown): Promise<HandoffView> {
+    const { authority, reviewTerminal, launchTerminal, store } = this.#options;
+    if (!handoff.target.terminal || !handoff.terminalReview || digest !== handoff.terminalReview.digest
+        || (handoff.state !== "review" && handoff.state !== "transferred")) {
+      throw new TaskError(4, "请先审阅当前终端接手方案并确认完整摘要。");
+    }
+    if (handoff.state === "review") {
+      const { scope, role, harness } = handoff.target;
+      await authority(scope, role, handoff.projectId, harness, handoff.taskId);
+      await this.#checkWorktree(writer);
+      const current = await reviewTerminal(handoff, handoff.terminalReview.prompt);
+      if (current.digest !== digest) throw new TaskError(4, "终端接手摘要已变化，请重新预览后确认。");
+      this.#stop.signal.throwIfAborted();
+      handoff = store.transferToTerminal(handoff, writer);
+    }
+    if (handoff.terminalLaunch === "review" || handoff.terminalLaunch === "failed") {
+      handoff = store.updateHandoff(handoff, { terminalLaunch: "launching", diagnostic: undefined, recovery: undefined });
+    }
+    try {
+      const terminal = await launchTerminal(handoff);
+      if (terminal.status === "running") {
+        if (handoff.terminalLaunch === "launching") handoff = store.updateHandoff(handoff, { terminalLaunch: undefined });
+        return { handoff, terminal };
+      }
+      throw new Error("原生终端已退出或无法接回。");
+    } catch (error) {
+      const failed = store.updateHandoff(handoff, { terminalLaunch: "failed", diagnostic: gitDiagnostic(error),
+        recovery: "Enter 重试已确认的启动 · p 重新审阅配置" });
+      return this.#handoffView(failed);
+    }
+  }
+
+  async #previewTerminalRetry(handoff: DispatchHandoff): Promise<HandoffView> {
+    const { store, reviewTerminal } = this.#options;
+    if (!handoff.terminalReview) throw new TaskError(4, "找不到已确认的终端启动摘要。");
+    const terminalId = randomUUID().replaceAll("-", "");
+    const review = await reviewTerminal({ ...handoff, terminalId }, handoff.terminalReview.prompt);
+    return this.#handoffView(store.updateHandoff(handoff, {
+      terminalReview: review, terminalId, terminalLaunch: "review",
+      diagnostic: undefined, recovery: undefined,
+    }));
   }
 
   #adapter(harness: string): DispatchAdapter {
@@ -247,10 +370,18 @@ export class DispatchService {
     return adapter;
   }
 
+  models(harness: string): Promise<ModelCatalog> {
+    return this.#adapter(harness).models();
+  }
+
   async #check(dispatch: Dispatch, requireVacant = true): Promise<void> {
     if (requireVacant) this.#options.store.checkRetry(dispatch);
     const project = await this.#checkAuthority(dispatch);
-    const target = await inspectDispatchTarget(project, dispatch.target.ref, dispatch.target.worktree, requireVacant);
+    if (dispatch.model && dispatch.modelRevision !== await this.#adapter(dispatch.harness).modelRevision(dispatch.model)) {
+      throw new Error("所选模型的接入配置已变更，请重新提出派遣");
+    }
+    const target = await inspectDispatchTarget(project, dispatch.target.ref, dispatch.target.worktree,
+      requireVacant && dispatch.target.executionMode !== "in-place", dispatch.target.executionMode ?? "worktree");
     if (JSON.stringify(target) !== JSON.stringify(dispatch.target)) throw new Error("Git starting point changed");
   }
 
@@ -431,6 +562,10 @@ export class DispatchService {
         await this.#checkWorktree(dispatch);
         checkoutReady = true;
         await this.#checkAuthority(dispatch);
+      } else if (dispatch.target.executionMode === "in-place") {
+        await this.#checkAuthority(dispatch);
+        checkoutReady = true;
+        store.observe(dispatch, { worktreeIdentity: await verifyDispatchWorktree(dispatch.target) });
       } else {
         await createDispatchWorktree(dispatch.target);
         checkoutReady = true;
@@ -477,7 +612,14 @@ export class DispatchService {
     const output = store.show(dispatch.taskId, dispatch.id).output;
     const outcome = failure ?? finalReport?.outcome ?? "complete";
     const summary = (diagnostic ?? finalReport?.summary) || output.trim().slice(-4_000) || "Run completed.";
-    const result = store.finish(dispatch, { outcome, summary, evidence, diagnostic });
+    const result = store.finish(dispatch, {
+      outcome,
+      summary,
+      evidence,
+      diagnostic,
+      ...(finalReport && { reportedOutcome: finalReport.outcome, reportedSummary: finalReport.summary }),
+      ...(dispatch.continuation?.requestId ? { correlationId: dispatch.continuation.requestId } : {}),
+    });
     if (result) {
       this.#options.resultRecorded(result.taskId, result.projectId);
       this.#options.onResult?.(result);

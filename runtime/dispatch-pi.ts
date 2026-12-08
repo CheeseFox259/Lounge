@@ -2,10 +2,12 @@ import { fork } from "node:child_process";
 import { access } from "node:fs/promises";
 import { constants } from "node:fs";
 import { fileURLToPath } from "node:url";
+import { inspectProcessIdentity, verifyOwnedProcess } from "./adapters/process-tree.ts";
 import { piDispatchHistory } from "./dispatch-pi-history.ts";
 import type { DispatchAdapter, DispatchObservation } from "./dispatch-service.ts";
 import { TaskError } from "./task-protocol.ts";
 import type { ToolInvocation } from "./task-tool-protocol.ts";
+import { listPiModels, piModelRevision, resolvePiModel } from "./pi-models.ts";
 
 export type PiWorkerEvent = Exclude<DispatchObservation, { type: "stopped" }>
   | { type: "done"; diagnostic?: string; shellStarted: boolean }
@@ -21,6 +23,10 @@ export const piDispatch: DispatchAdapter = {
     } catch {
       throw new TaskError(3, "Managed Pi dispatch requires the macOS filesystem sandbox");
     }
+  },
+  models: listPiModels,
+  async modelRevision(model) {
+    return piModelRevision((await resolvePiModel(model, true)).model);
   },
 
   tools(operations) {
@@ -41,11 +47,19 @@ export const piDispatch: DispatchAdapter = {
         execPath: process.env.LOUNGE_RUNTIME_NODE ?? process.execPath,
         cwd: dispatch.target.worktree, stdio: ["ignore", "ignore", "inherit", "ipc"],
       });
+      const childIdentity = child.pid ? inspectProcessIdentity(child.pid) : undefined;
       let result: Extract<PiWorkerEvent, { type: "done" }> | undefined;
       let stopTimeout: NodeJS.Timeout | undefined;
       const stop = () => {
         if (child.connected) child.send({ type: "stop" }, () => {});
-        stopTimeout = setTimeout(() => child.kill("SIGKILL"), 2500);
+        stopTimeout = setTimeout(() => {
+          void (async () => {
+            const identity = await childIdentity;
+            if (!identity || (await verifyOwnedProcess(identity)).sameProcess) {
+              child.kill("SIGKILL");
+            }
+          })();
+        }, 2500);
       };
       signal.addEventListener("abort", stop, { once: true });
       child.on("message", (event: PiWorkerEvent) => {

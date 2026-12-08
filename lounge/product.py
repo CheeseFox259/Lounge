@@ -11,7 +11,7 @@ import sys
 
 from . import adapters
 from .changes import Change, Operations, file_record
-from .contracts import CHAR_PIN, HOME_TEMPLATES, MACOS_APP, MACOS_DESKTOP, MACOS_NODE, install_receipt, manifest, sha256
+from .contracts import CHAR_PIN, HOME_TEMPLATES, MACOS_APP, MACOS_DESKTOP, MACOS_NODE, install_receipt, macos_has_desktop, manifest, sha256
 from .files import File, checked_path, digest, inspect_file, json_object, payload, read_document, regular_file
 from .layout import Layout, guard_native, overlapping_paths
 from .result import LoungeError, Result
@@ -71,8 +71,10 @@ def read_bundle(root: Path) -> tuple[dict, File, dict[str, File]]:
         files[name] = source
     if runtime := document.get("macosRuntime"):
         expected_pin = f"{runtime['charRevision']}\n".encode("ascii")
-        desktop_pin = f"{MACOS_APP}/Contents/Resources/Char-revision.txt"
-        if any(files[name].content != expected_pin for name in (CHAR_PIN, desktop_pin)):
+        pins = [CHAR_PIN]
+        if macos_has_desktop(runtime):
+            pins.append(f"{MACOS_APP}/Contents/Resources/Char-revision.txt")
+        if any(files[name].content != expected_pin for name in pins):
             raise LoungeError(4, "Char resources do not match the Product Manifest revision")
         verify_macos_runtime(root, runtime)
     return document, File(manifest_file.content), files
@@ -82,13 +84,14 @@ def verify_macos_runtime(root: Path, runtime: dict) -> None:
     if sys.platform != "darwin" or platform.machine() != runtime["architecture"]:
         raise LoungeError(3, f"This Product requires macOS {runtime['architecture']}")
     expected = (0xfeedfacf, *MACH_O_CPU[runtime["architecture"]])
-    for name in (MACOS_NODE, MACOS_DESKTOP, runtime["nodeLibrary"]):
+    desktop = macos_has_desktop(runtime)
+    for name in (MACOS_NODE, runtime["nodeLibrary"], *([MACOS_DESKTOP] if desktop else [])):
         target = checked_path(root, name)
         with regular_file(target) as opened:
             header = opened[0].read(32) if opened is not None else b""
         if len(header) != 32 or unpack_from("<III", header) != expected:
             raise LoungeError(4, f"Runtime architecture does not match Product Manifest: {target}")
-    for name in (MACOS_APP, MACOS_NODE):
+    for name in (MACOS_NODE, MACOS_APP if desktop else runtime["nodeLibrary"]):
         target = checked_path(root, name)
         macos_tool("/usr/bin/codesign", "--verify", "--deep", "--strict", target)
         details = macos_tool("/usr/bin/codesign", "-dv", "--verbose=4", target).stderr

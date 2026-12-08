@@ -1,6 +1,6 @@
 import { realpath } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { CODEX_APPROVAL_POLICY, CODEX_VERSION, type CodexRunBinding } from "./types.ts";
+import { CODEX_APPROVAL_POLICY, extractCodexVersion, type CodexRunBinding } from "./types.ts";
 import { record, type CodexTransport } from "./transport.ts";
 
 export async function initializeCodex(transport: CodexTransport, expectedHome: string): Promise<string> {
@@ -10,8 +10,8 @@ export async function initializeCodex(transport: CodexTransport, expectedHome: s
   }));
   if (typeof reply?.codexHome !== "string" || !isAbsolute(reply.codexHome) || await realpath(expectedHome) !== reply.codexHome
       || reply.platformOs !== "macos" || typeof reply.userAgent !== "string"
-      || !reply.userAgent.includes(`/${CODEX_VERSION} `)) {
-    throw new Error("Codex App Server did not confirm the selected Native State and protocol version");
+      || !reply.userAgent.trim()) {
+    throw new Error("Codex App Server did not confirm the selected Native State and macOS protocol identity");
   }
   transport.notify("initialized");
   return reply.codexHome;
@@ -38,7 +38,8 @@ function exactRoot(roots: unknown, cwd: string): boolean {
 }
 
 export function verifyCodexThread(
-  value: unknown, expected: { cwd: string; profile: string; write: boolean; codexHome: string; connectionId: string; pid: number },
+  value: unknown,
+  expected: { cwd: string; profile: string; write: boolean; codexHome: string; connectionId: string; pid: number; fallbackCliVersion?: string },
 ): CodexRunBinding {
   const result = record(value);
   const thread = record(result?.thread);
@@ -59,13 +60,16 @@ export function verifyCodexThread(
       || (write && (!Array.isArray(policy.writableRoots) || policy.writableRoots.length !== 0
         || policy.excludeTmpdirEnvVar !== true || policy.excludeSlashTmp !== true))
       || typeof thread.id !== "string" || typeof thread.sessionId !== "string" || !thread.id || !thread.sessionId
-      || thread.ephemeral !== false || thread.cliVersion !== CODEX_VERSION || thread.parentThreadId !== null
+      || thread.ephemeral !== false || thread.parentThreadId !== null
       || typeof result.model !== "string" || typeof result.modelProvider !== "string" || !result.model || !result.modelProvider
       || thread.modelProvider !== result.modelProvider) {
     throw new Error("Codex did not confirm the approved worktree, native permissions, and session identity");
   }
+  const observedCliVersion = typeof thread.cliVersion === "string" && thread.cliVersion.trim()
+    ? thread.cliVersion.trim()
+    : (expected.fallbackCliVersion || "unknown");
   return {
-    connectionId, pid, codexHome, cliVersion: CODEX_VERSION, threadId: thread.id, sessionId: thread.sessionId,
+    connectionId, pid, codexHome, cliVersion: observedCliVersion, threadId: thread.id, sessionId: thread.sessionId,
     cwd, runtimeWorkspaceRoots: [cwd], model: result.model, modelProvider: result.modelProvider,
     approvalPolicy: CODEX_APPROVAL_POLICY, permissionProfile: profile, sandbox,
     ...(typeof thread.path === "string" && isAbsolute(thread.path) ? { historyPath: thread.path } : {}),

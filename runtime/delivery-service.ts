@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DeliveryAttempt, DeliveryOverview, DeliveryReceipt, DeliveryTarget } from "./delivery-protocol.ts";
-import { createDispatchWorktree, gitCommand, gitDiagnostic, gitWorktreeStatus, privateRunDirectory } from "./dispatch-worktree.ts";
+import { createDispatchWorktree, gitCommand, gitDiagnostic, gitWorktreeStatus, privateRunDirectory,
+  removeDispatchWorktree } from "./dispatch-worktree.ts";
 import { advanceIntegrationRef, combineCommits, integrationGitDirectory, integrationRefIsOccupied, isAncestor,
   readIntegrationRef } from "./integration-git.ts";
 import type { IntegrationReceipt, IntegrationTarget } from "./integration-protocol.ts";
@@ -25,16 +26,17 @@ export class DeliveryService {
   readonly #running = new Map<string, Promise<void>>();
   readonly #recovery: Promise<void>;
 
-  constructor(options: Options) {
+  constructor(options: Options, recover = true) {
     this.#options = options;
-    this.#recovery = this.#recover();
+    this.#recovery = recover ? this.#recover() : Promise.resolve();
   }
 
   async request(method: string, params: Record<string, unknown>): Promise<unknown> {
     const { store } = this.#options;
     const id = taskId(params.id);
-    const project = params.project === undefined && method === "delivery.list" ? undefined : params.project;
-    if ((project !== undefined || method !== "delivery.list") &&
+    const project = params.project === undefined && (method === "delivery.list" || method === "delivery.cleanup")
+      ? undefined : params.project;
+    if ((project !== undefined || (method !== "delivery.list" && method !== "delivery.cleanup")) &&
         (typeof project !== "string" || !project.trim() || project.length > 128)) {
       throw new TaskError(2, "Choose a registered repository for this task");
     }
@@ -44,6 +46,9 @@ export class DeliveryService {
       const members = typeof project === "string" ? [store.repository(id, project)] : store.repositories(id);
       return { repositories: await Promise.all(members.map(({ project }) => this.overview(id, project.id))),
         receipts: store.delivery.receipts(id, typeof project === "string" ? project : undefined) };
+    }
+    if (method === "delivery.cleanup") {
+      return this.#cleanupWorktrees(id, typeof project === "string" ? project : undefined, Boolean(params.includeAbandoned));
     }
     if (typeof project !== "string") throw new TaskError(2, "Choose a repository");
     store.repository(id, project);
@@ -289,6 +294,54 @@ export class DeliveryService {
         delivery.update(receipt, { state: "unknown", diagnostic: `Could not verify Git delivery: ${gitDiagnostic(error)}` });
       }
     }
+  }
+
+  async #cleanupWorktrees(taskId: string, projectId?: string, includeAbandoned = false): Promise<{
+    removed: string[];
+    skipped: string[];
+  }> {
+    const { store, state } = this.#options;
+    const members = projectId ? [store.repository(taskId, projectId)] : store.repositories(taskId);
+    const overviews = new Map<string, DeliveryOverview>(
+      (await Promise.all(members.map(async ({ project }) => [project.id, await this.overview(taskId, project.id)] as const))),
+    );
+    const allowedRoots = [join(state, "dispatch"), join(state, "delivery"), join(state, "integration")];
+    const removed: string[] = [];
+    const skipped: string[] = [];
+    const dispatches = store.dispatches.list(taskId)
+      .filter((d) => !projectId || d.target.project.id === projectId);
+    for (const d of dispatches) {
+      if (d.target.executionMode === "in-place") continue;
+      if (["pending", "running"].includes(d.state)) {
+        skipped.push(d.target.worktree);
+        continue;
+      }
+      const handoff = store.dispatches.handoff(taskId, d.id);
+      if (handoff && ["waiting", "review"].includes(handoff.state)) {
+        skipped.push(d.target.worktree);
+        continue;
+      }
+      const delivered = overviews.get(d.target.project.id)?.state === "delivered";
+      const disposable = ["denied", "stale"].includes(d.state) || delivered
+        || (includeAbandoned && ["complete", "interrupted", "failed", "blocked", "unknown"].includes(d.state));
+      if (!disposable) {
+        skipped.push(d.target.worktree);
+        continue;
+      }
+      const root = d.target.project.gitRoot ?? d.target.project.path;
+      if (await removeDispatchWorktree(root, d.target.worktree, allowedRoots)) removed.push(d.target.worktree);
+    }
+    for (const r of store.delivery.receipts(taskId, projectId)) {
+      if (["checking", "advancing"].includes(r.state)) continue;
+      const root = r.target?.repository;
+      if (!root) continue;
+      for (const attempt of r.attempts) {
+        if (attempt.worktree && await removeDispatchWorktree(root, attempt.worktree, allowedRoots)) {
+          removed.push(attempt.worktree);
+        }
+      }
+    }
+    return { removed: [...new Set(removed)], skipped: [...new Set(skipped)] };
   }
 
   #requireRunning(): void {

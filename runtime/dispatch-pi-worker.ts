@@ -3,12 +3,14 @@ import { join } from "node:path";
 import { mkdir } from "node:fs/promises";
 import {
   createAgentSession, createBashToolDefinition, createEditToolDefinition, createExtensionRuntime,
-  createReadToolDefinition, createWriteToolDefinition, ModelRuntime, SessionManager, SettingsManager,
+  createReadToolDefinition, createWriteToolDefinition, SessionManager, SettingsManager,
   type BashOperations, type ResourceLoader, type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { contentText } from "@earendil-works/pi-ai";
 import { obj, str } from "@earendil-works/pi-schema";
-import { configuredModel } from "./task-model.ts";
+import { renderAvailableSkillsXml, resolveEffectiveEnvironment } from "./context/effective-env.ts";
+import { buildSystemPrompt } from "./context/prompt-builder.ts";
+import { resolvePiRunModel } from "./pi-models.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import { piModelBinding, readPiDispatchSession, verifyPiModel } from "./dispatch-pi-history.ts";
 import type { Dispatch, DispatchContinuation, DispatchToolRevision } from "./dispatch-protocol.ts";
@@ -99,26 +101,44 @@ async function run(dispatch: Dispatch, directory: string, continuation?: Dispatc
   const guidance = guide ? await sandbox.readFile(join(worktree, guide)) : undefined;
   if (guidance && guidance.length > 65_536) throw new Error("Registered project guidance exceeds 64 KiB");
 
-  const { model, provider } = configuredModel();
+  const { model, modelRuntime } = await resolvePiRunModel(dispatch, directory, false);
   const configuration = piModelBinding(model);
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(directory, "auth.json"), modelsPath: null, refreshOnCreate: false,
-  });
-  if (provider) modelRuntime.registerNativeProvider(provider);
   const settingsManager = SettingsManager.inMemory({ compaction: { enabled: false }, retry: { enabled: false } });
+  const effectiveEnv = resolveEffectiveEnvironment({
+    harness: "pi",
+    role: dispatch.role,
+    declaredTools: dispatch.tools,
+    allowedTools: dispatch.tools,
+    skillRoots: dispatch.skillRoots ?? [],
+    allowedSkillRoots: [worktree, ...(dispatch.allowedSkillRoots ?? [])],
+    instructions: [dispatch.authority.roleInstructions],
+    loadSkillsIntoRuntime: true,
+  });
+  const skillsXml = renderAvailableSkillsXml(effectiveEnv.visible.skills);
+  const builtPrompt = buildSystemPrompt({
+    identity: dispatch.authority.roleInstructions,
+    environment: [
+      `Approved repository: ${dispatch.target.project.id}`,
+      `Worktree: ${worktree}`,
+      `Starting commit: ${dispatch.target.commit}`,
+      `Capabilities enforcement: tools=${effectiveEnv.capabilityEnforcement.tools}, skills=${effectiveEnv.capabilityEnforcement.skills}, loadedSkills=${effectiveEnv.loaded.skills.map((s) => s.name).join(", ") || "none"}`,
+    ].join("\n"),
+    guidance: [
+      "Use the provided tools within this worktree. Report the changes and validation you performed.",
+      'If the work is blocked, end with a JSON object containing "outcome": "blocked" and a "summary" of what is needed.',
+    ],
+    ...(skillsXml ? { skillsXml } : {}),
+  });
   const extensions = { extensions: [], errors: [], runtime: createExtensionRuntime() };
   const resourceLoader: ResourceLoader = {
     getExtensions: () => extensions,
-    getSkills: () => ({ skills: [], diagnostics: [] }),
+    getSkills: () => ({ skills: effectiveEnv.loaded.skills, diagnostics: effectiveEnv.loaded.rawDiagnostics }),
     getPrompts: () => ({ prompts: [], diagnostics: [] }),
     getThemes: () => ({ themes: [], diagnostics: [] }),
     getAgentsFiles: () => ({
       agentsFiles: guide && guidance ? [{ path: join(worktree, guide), content: guidance.toString("utf8") }] : [],
     }),
-    getSystemPrompt: () => `${dispatch.authority.roleInstructions}\nApproved repository: ${dispatch.target.project.id}\n`
-      + `Worktree: ${worktree}\nStarting commit: ${dispatch.target.commit}\n`
-      + "Use the provided tools within this worktree. Report the changes and validation you performed. "
-      + 'If the work is blocked, end with a JSON object containing "outcome": "blocked" and a "summary" of what is needed.',
+    getSystemPrompt: () => builtPrompt.systemPrompt,
     getSystemPromptSource: () => undefined,
     getAppendSystemPrompt: () => [],
     getAppendSystemPromptSources: () => [],
@@ -187,8 +207,7 @@ async function run(dispatch: Dispatch, directory: string, continuation?: Dispatc
     await session.agent.waitForIdle();
     const last = session.agent.state.messages.at(-1);
     if (last?.role !== "assistant" || !["stop", "length"].includes(last.stopReason)) {
-      const detail = last?.role === "assistant" ? last.errorMessage : undefined;
-      throw new Error(detail || "Pi did not complete this run");
+      throw new Error("Pi 未能完成此回合，请在 Pi 中检查模型配置与认证");
     }
     if (last.stopReason === "length") throw new Error("Pi reached its output limit");
     send({ type: "report", ...report(contentText(last.content)) });

@@ -3,7 +3,7 @@
 ## 1.0.0 候选
 
 - 提供可校验的固定安装包和统一的 `lounge` 管理入口。安装、升级、卸载和中断恢复使用带文件所有权与精确摘要的计划。
-- 增加显式 `lounge tui` 终端界面，支持 Quick start、受管任务、六模块维护、统一精确审批、原生终端交接、恢复、Handoff、中文输入和只读模式。
+- 提供 `lounge` 统一终端工作区（裸 `lounge` 直接进入），支持引导初始化、项目管理、任务对话、斜杠命令（含 `/help`、`/status`、`/compact`、`/fork` 等）、后台派遣、统一精确审批与只读模式。
 - 将项目导航、共享知识、设备授权、任务范围和角色分开管理。Door 在已批准的目录中交给原生 Harness 执行，并提供环境回执和显式交接。
 - 增加多资源 Workbench，支持三方审阅、兼容组验证、非活动安装、精确修复和回退。
 - 提供 Daily Coding、Minimal Coding、Reviewer、Frontend、Backend、Project Manager 和 Researcher 参考定义，以及自定义 Preset 的修订、恢复和非活动分享。

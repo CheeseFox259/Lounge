@@ -120,6 +120,7 @@ export class IntegrationStore {
   enqueueResult(result: WorkResult): IntegrationTarget | undefined {
     if (result.outcome !== "complete" || result.disposition !== "recorded" || !result.evidence.git?.clean ||
       result.evidence.git.headCommit === result.evidence.baseCommit) return;
+    if (result.executionReceipt && result.executionReceipt.hostObservedOutcome !== "complete") return;
     const target = this.target(result.taskId, result.projectId);
     if (!target) return;
     this.#enqueue(target, result, `result:${result.id}`);
@@ -149,7 +150,8 @@ export class IntegrationStore {
     }
     const git = result.evidence.git;
     if (result.taskId !== taskId || result.projectId !== projectId || result.outcome !== "complete" ||
-      result.disposition !== "recorded" || !git?.clean || git.headCommit === result.evidence.baseCommit) {
+      result.disposition !== "recorded" || !git?.clean || git.headCommit === result.evidence.baseCommit ||
+      (result.executionReceipt && result.executionReceipt.hostObservedOutcome !== "complete")) {
       throw new TaskError(4, "Integration requires a successful result with a distinct clean commit from this repository");
     }
     const source: IntegrationSource = { resultId: result.id, runId: result.runId, dispatchId: result.dispatchId,

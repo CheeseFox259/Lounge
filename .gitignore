@@ -1,9 +1,40 @@
+# macOS / Editor
 .DS_Store
+*.swp
+*.swo
+*~
+
+# Secrets & local runtime configs
 .env
 .env.*
 !.env.example
+.kimi-code/local.toml
+
+# Local planning scratch & isolated parallel worktrees
 .scratch/
 worktrees/
-.kimi-code/local.toml
+
+# Node.js / TypeScript
+node_modules
+**/node_modules
+runtime/dist
+npm-debug.log*
+.eslintcache
+
+# Python
 __pycache__/
 *.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# SQLite databases & transient logs
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.log

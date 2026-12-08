@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import re
 import shutil
-import subprocess
 
 from .changes import Operations
+from .cli_capabilities import probe_cli_version
 from .contracts import HARNESSES, manifest
 from .files import read_document
 from .layout import DEVELOPMENT_VERSION, PRODUCT, Layout
@@ -18,6 +19,31 @@ def version() -> Result:
                    "sourceCommit": installed["sourceCommit"] if installed else None})
 
 
+_SECRET_PATTERNS = (
+    (re.compile(r"\b(sk-[A-Za-z0-9_-]{8,})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(AIza[0-9A-Za-z_-]{16,})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(AKIA[0-9A-Z]{16})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\b(gh[pousr]_[A-Za-z0-9_]{16,})\b"), "[REDACTED_KEY]"),
+    (re.compile(r"Bearer\s+[A-Za-z0-9._~+/-]{8,}", re.IGNORECASE), "Bearer [REDACTED_TOKEN]"),
+    (re.compile(r"(https?://)([^:@/\s]+):([^@/\s]+)@", re.IGNORECASE), r"\1[REDACTED]:[REDACTED]@"),
+)
+
+
+def mask_secrets(text: str) -> str:
+    masked = str(text)
+    for pattern, replacement in _SECRET_PATTERNS:
+        masked = pattern.sub(replacement, masked)
+    return masked
+
+
+def bounded_diagnostic(text: str, max_chars: int = 2048) -> str:
+    masked = mask_secrets(text)
+    if len(masked) <= max_chars:
+        return masked
+    keep = max(0, max_chars - 16)
+    return f"{masked[:keep]}... [truncated]"
+
+
 def live_harnesses() -> dict:
     observations = {}
     for name, command in HARNESSES.items():
@@ -25,17 +51,15 @@ def live_harnesses() -> dict:
         if not executable:
             observations[name] = {"frontend": "cli", "state": "missing"}
             continue
-        try:
-            result = subprocess.run(
-                [executable, "--version"], capture_output=True, text=True, timeout=4,
-            )
-            version_text = (result.stdout or result.stderr).strip()
-            if result.returncode == 0 and version_text:
-                observations[name] = {"frontend": "cli", "state": "observed", "version": version_text}
-                continue
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-        observations[name] = {"frontend": "cli", "state": "unknown"}
+        version_text, diagnostic = probe_cli_version(executable)
+        entry: dict[str, object] = {
+            "frontend": "cli",
+            "state": "observed" if version_text != "unknown" and not diagnostic else "unknown",
+            "version": version_text,
+        }
+        if diagnostic:
+            entry["diagnostic"] = bounded_diagnostic(diagnostic)
+        observations[name] = entry
     return observations
 
 
@@ -67,6 +91,15 @@ def status(layout: Layout, *, task: str | None = None, effective: bool = False, 
         facts["effectiveEnvironment"] = facts["taskRecord"]
         if facts["taskRecord"] is None:
             unknowns += ["model", "visibility", "activation", "permissions", "recovery"]
+    facts["traceability"] = {
+        "home": str(layout.home),
+        "requestedTask": task,
+        "liveHarnessStates": (
+            {name: entry["state"] for name, entry in facts["live"].items()}
+            if isinstance(facts["live"], dict)
+            else None
+        ),
+    }
     return Result(facts, tuple(unknowns))
 
 
@@ -86,6 +119,12 @@ def doctor(layout: Layout) -> Result:
         "executables": discovered,
         "installation": health,
         "incompleteOperations": pending,
+        "traceability": {
+            "incompleteOperationIds": [op.get("digest") for op in pending if isinstance(op, dict) and op.get("digest")],
+            "incompleteOperationCount": len(pending),
+            "scopesChecked": ["installation", f"home:{layout.home}"],
+            "installationState": health["state"] if health else None,
+        },
     }
     route = ("Review incomplete operations before making another change.",) if pending else ()
     return Result(facts, ("nativeTrust", "nativePermissions"), next_actions=route,

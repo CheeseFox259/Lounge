@@ -2,9 +2,9 @@
 
 验收目标为 Apple Silicon 上的 macOS 27.0.1。管理入口需要 Python 3.11+，已测 3.13.5。共享 PDF 提取和 Wardrobe 需要 Node.js 22.19+，已测 26.5.0。共享 PDF、DOCX 和 XLSX 所需的 Poppler 26.06.0、`python-docx` 1.2.0、`openpyxl` 3.1.5 均由设备维护者供给。运行 `lounge maintain inventory --live` 查看当前机器找到的原生版本。
 
-下表列出候选的入口与原生执行方式。运行 `lounge maintain support --harness HARNESS --frontend FRONTEND` 查看逐项验收目标。实际版本、模型、工具可见性和权限以对应会话的证据为准。未观测到的项目保持 `unknown`。
+下表列出候选的入口、历史验收观察基准版本与原生执行方式。外部 Agent CLI 不设版本准入限制：用户可自由安装与升级各 Harness CLI，实际兼容性由协议、工具、命令与沙箱能力探测确定（版本字段仅作诊断记录，未观测到的项目保持 `unknown`）。运行 `lounge maintain support --harness HARNESS --frontend FRONTEND` 查看逐项验收目标，运行 `lounge maintain inventory --live` 查看当前机器探测到的版本与能力。
 
-| Harness | 验收版本 | Daily Coding | Reviewer | PDF / DOCX / XLSX |
+| Harness | 历史观察基准（非准入门槛） | Daily Coding | Reviewer | PDF / DOCX / XLSX |
 | --- | --- | --- | --- | --- |
 | Pi CLI | 1.6.0 | 精确 Wardrobe 修订或显式选择直接投影 | 独立会话，限定读取和检索工具 | PDF 可投影到独立原生会话，DOCX 和 XLSX 按需使用原生文件和 Shell 工具 |
 | Codex CLI | 0.172.0 | 项目根的原生编码会话 | 独立会话，提供冻结的选定文本 | 按需交接给原生 Shell 工具 |
@@ -13,9 +13,9 @@
 | Antigravity CLI | 1.5.18 | 沙箱规划，或单独审批原生编辑 | 显式选择另一个有设备授权的 Harness | PDF 使用原生文件读取。DOCX 和 XLSX 用授权的原生编辑或检查路线 |
 | Antigravity Desktop | 2.35.2 | 受管环境检查后进入原生 Project | 用独立 CLI 路线 | 显式取得 PDF 后，按批准路径在原生 Project 读取。候选的真实桌面任务仍待验证 |
 
-## 安装包跨仓库协作
+## 安装包协作
 
-首版受管协作已在 Apple Silicon 的实际 macOS 安装包中验收。源码库中的 `docs/v1.0-installed-collaboration-evidence.md` 记录 Pi 与 Codex、两仓交付、安装恢复和两种 Cuckoo 入口的实测版本与证据。
+macOS 独立安装包在隔离 Home 下验收 Pi/Codex 运行时、双仓交付、恢复与终端 Cuckoo 入口；实际模型、权限与能力边界以对应会话的回执与本机实测为准。
 
 ## 参考 Preset
 

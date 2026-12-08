@@ -4,7 +4,7 @@
 
 ## 终端 TUI
 
-`lounge tui` 进入 Door；可指定模块、`--task TASK`、`--project PROJECT` 或 `--read-only`。TUI 需要交互 TTY 和至少 48×8 的终端，普通启动不执行 live 探测或完整 doctor。Quick start 复用原生配置，受管任务与所有模块写操作继续使用精确 Change Plan。完整按键和交互见 [TUI 指南](tui.md)。
+在交互终端直接运行 `lounge` 或 `lounge tui` 即可进入统一工作区。用 `--project PROJECT` 定位项目，用 `--conversation TASK` 定位对话，用 `--approval DIGEST` 打开指定的变更计划，`--read-only` 进入只读模式。快速启动复用原生配置，受管任务与模块写操作继续使用精确 Change Plan。完整按键、`/` 命令和交互见 [TUI 指南](tui.md)。
 
 TUI 和脚本共用三个只读聚合：`door list` 列出已批准任务范围与已有环境摘要，`project access PROJECT` 显示设备授权与任务范围，`status --operations` 显式列出已保存计划和操作状态。默认 `status` 不扫描计划，任务列表不扫描原生聊天历史。
 
@@ -78,22 +78,13 @@ lounge door review claude --project demo --task review-1 --base HEAD \
 - 输出按严重度排列，并给出文件、版本侧、行号、原文证据、影响、未运行检查及不确定项。`lounge status --task review-1 --effective` 读取环境回执。回执保留 Preset 修订、固定基线和范围摘要。审查正文与源文件内容只出现在本次运行中。
 - 自定义只读 Preset 使用 `--preset namespace/name --revision DIGEST`。先保存修订并对实际运行的 Harness 执行 `preset install`，再用完整 identity 审批任务角色。该路由允许 `code.read` 和 `code.search`，不加载额外资源，不委派。`preset release review-1` 释放任务环境，`preset restore review-1` 核对原修订、项目和授权。应用恢复后，再提供文件范围和本次授权启动新的独立审查。
 
-## macOS Cuckoo 开发包
+## 终端 Cuckoo
 
-在 macOS 13.5 或更新版本的图形登录会话中，从 Lounge 源码检出运行以下命令。需要 Swift 6 工具链、包含头文件和共享库的 Homebrew Node，以及已包含固定提交的本地 Char Git 仓库。可用 `LOUNGE_NODE_PREFIX` 选择共享库与头文件所在目录。
+安装版直接运行 `lounge`（或 `lounge task connect`）打开工作区，按 `Ctrl+]` 或 `Ctrl+T` 聚焦 Cuckoo（或输入 `/cuckoo`）。用方向键选择提醒、`Enter` 定位、`Esc` 交还焦点。在原生 tmux 终端按 `Ctrl+]` 再按 `G` 回到项目任务或独立终端页。断开 TUI 后 Cuckoo 与守护进程继续在后台运行，需要对同一 Home 停止守护进程时运行 `lounge task stop`。
 
-```sh
-npm ci --prefix runtime
-desktop/build.sh /path/to/char
-bin/lounge --source --home /path/to/home task desktop
-bin/lounge --source --home /path/to/home task connect
-```
+在任务界面输入 `/codex`（或运行 `lounge task codex-sessions TASK`）可查看本任务派出的受管 Codex 会话，以及在本任务已登记仓库中手动启动、能从本机 Codex Native State 查询到的会话。进入受管会话可打开对应运行。进入手动会话可读最近十轮历史，命令行也可用 `lounge task codex-history TASK THREAD`。Native State 无法确认会话时，界面显示原因。
 
-构建输出为 `desktop/.build/Lounge.app`。守护进程在同一进程中运行桌宠和 Pi。点击完成或失败提醒的 Lounge 气泡，macOS Terminal 会打开对应任务。点击 Cuckoo 或按 `Ctrl+B` 可回到此前的应用或 Char 能识别的标签页。断开 TUI 后 Cuckoo 会继续运行。通过菜单退出 Lounge，或对同一 Home 运行 `task stop`。如果该 Home 已运行无界面守护进程，先结束该守护进程再启动桌面。
-
-在任务界面按 `F10` 查看 Codex 会话，或运行 `lounge task codex-sessions TASK`。列表显示本任务派出的受管会话，以及在本任务已登记仓库中手动启动、能从本机 Codex Native State 查询到的会话。进入受管会话可打开对应运行。进入手动会话可读最近十轮历史，命令行也可用 `lounge task codex-history TASK THREAD`。Native State 无法确认会话时，界面显示原因。
-
-手动会话保持由原生 Codex 控制。仍在运行时回到原终端。已结束且可恢复时，使用详情中的 `codex resume THREAD`。Lounge 的 `codex-attach` 会核对任务范围和运行身份。固定版 Codex 允许两个客户端向同一个已加载线程发送输入，但从另一个 App Server 读取已保存历史时，无法确认原实例的控制接口。该情况下接入请求会返回原因，历史仍可查看。
+手动会话保持由原生 Codex 控制。仍在运行时回到原终端。已结束且可恢复时，使用详情中的 `codex resume THREAD`。Lounge 的 `codex-attach` 会核对任务范围和运行身份。当所连接的 App Server 能力支持时，两个客户端可向同一个已加载线程发送输入；从另一个 App Server 读取已保存历史时，无法确认原实例的控制接口。该情况下接入请求会返回原因，历史仍可查看。
 
 ## Desktop 与 Handoff
 
@@ -139,8 +130,6 @@ lounge maintain preview perfect-pi/implementation-workflow \
 `lounge maintain inspect matt/implement --harness pi --json` 检查 `implement` 的固定官方上游和 Perfect Pi 派生，并解释适用的 Customization。也可选择 `--harness codex`。需要本机 Perfect Pi Git 对象库，默认读取 `~/perfect-pi`，也可通过 `--perfect-pi-repo PATH` 指定路径。命令从本地固定提交读取内容，不启动原生 Harness。
 
 用 `--project ID` 和 `--task ID` 指定上下文。`--native-report FILE` 接受含 `model` 和 `writableRoots` 的 JSON，记录调用方观测到的模型和可写目录。只传 `--model-preference` 时模型身份仍未知，模型定制不会匹配。`--customizations FILE` 可载入额外规则，文件为 JSON 数组，每项含 `id`、`scope`、匹配固定上游提交的 `baseline` 和 `changes`。`scope` 支持空对象、单独的 `harness`、`model`、`project` 或 `task`，以及 `harness` 与 `model` 的组合。同一变更键上的不兼容值会列出各自来源并暂停实现选择。可选的 `restrictWrites` 只与已报告的原生可写路径取交集。
-
-验收过程见 [多资源 Workbench 证据](v1.0-workbench-evidence.md)。
 
 ## 选择与维护 Preset
 

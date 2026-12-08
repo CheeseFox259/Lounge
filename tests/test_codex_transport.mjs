@@ -1,8 +1,14 @@
 import { spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import assert from "node:assert/strict";
 import test from "node:test";
+import { CODEX_APPROVAL_POLICY } from "../runtime/codex/types.ts";
 import { verifyCodexThread } from "../runtime/codex/thread.ts";
+import { verifyCodexHistoryThread } from "../runtime/codex/history.ts";
+import { parseCodexFeaturesList, buildCodexAppServerArgs, extractCodexVersion } from "../runtime/adapters/cli-capability-probe.ts";
 import { runCodexTurn } from "../runtime/codex/turn.ts";
 import { CodexTransport } from "../runtime/codex/transport.ts";
 
@@ -94,22 +100,59 @@ test("keeps an acknowledged turn outcome unknown after connection loss and disti
   assert.equal((await checking).state, "failed");
 });
 
-test("accepts the declared native scope and rejects cwd, temp root and profile drift", () => {
+test("accepts the declared native scope and rejects cwd, temp root and profile drift", async (t) => {
+  const nativeHome = realpathSync(mkdtempSync(join(tmpdir(), "codex-native-")));
+  t.after(() => rmSync(nativeHome, { recursive: true, force: true }));
+  const sessionsDir = join(nativeHome, "sessions");
+  mkdirSync(sessionsDir, { recursive: true });
+  const journalPath = join(sessionsDir, "thread.jsonl");
+  writeFileSync(journalPath, "");
+
   const expected = { cwd: "/worktree", profile: "lounge_scope", write: true,
-    codexHome: "/native-state", connectionId: "connection", pid: 123 };
+    codexHome: nativeHome, connectionId: "connection", pid: 123, fallbackCliVersion: "0.174.0" };
   const result = {
-    cwd: "/worktree", runtimeWorkspaceRoots: ["/worktree"], approvalPolicy: "never", approvalsReviewer: "user",
+    cwd: "/worktree", runtimeWorkspaceRoots: ["/worktree"], approvalPolicy: CODEX_APPROVAL_POLICY, approvalsReviewer: "user",
     model: "fixture", modelProvider: "offline",
     activePermissionProfile: { id: "lounge_scope", extends: null },
     sandbox: { type: "workspaceWrite", writableRoots: [], excludeTmpdirEnvVar: true, excludeSlashTmp: true, networkAccess: false },
-    thread: { id: "thread", sessionId: "session", cwd: "/worktree", cliVersion: "0.172.0", ephemeral: false,
-      parentThreadId: null, modelProvider: "offline",
+    thread: { id: "thread", sessionId: "session", cwd: "/worktree", cliVersion: "0.999.0-arbitrary", ephemeral: false,
+      parentThreadId: null, modelProvider: "offline", path: journalPath,
       environments: [{ environmentId: "local", cwd: "/worktree", runtimeWorkspaceRoots: ["/worktree"] }] },
   };
-  assert.equal(verifyCodexThread(result, expected).threadId, "thread");
+  const verified = verifyCodexThread(result, expected);
+  assert.equal(verified.threadId, "thread");
+  assert.equal(verified.cliVersion, "0.999.0-arbitrary");
+  assert.equal(verifyCodexThread({ ...result, thread: { ...result.thread, cliVersion: "" } }, expected).cliVersion, "0.174.0");
+  // Upgrading Codex CLI after creating a thread must still verify historical thread identity.
+  assert.equal(await verifyCodexHistoryThread({ thread: { ...result.thread, cliVersion: "0.200.0-upgraded" } }, verified), "sessions/thread.jsonl");
   assert.throws(() => verifyCodexThread({ ...result, cwd: "/elsewhere" }, expected), /did not confirm/);
   assert.throws(() => verifyCodexThread({ ...result, sandbox: { ...result.sandbox, excludeSlashTmp: false } }, expected), /did not confirm/);
   assert.throws(() => verifyCodexThread({ ...result, activePermissionProfile: { id: ":workspace", extends: null } }, expected), /did not confirm/);
+
+  const parsed = parseCodexFeaturesList([
+    "multi_agent                      deprecated         true",
+    "multi_agent_v2                   stable             true",
+    "remote_control                   removed            false",
+    "default_mode_request_user_input  under development  false",
+  ].join("\n"));
+  assert.equal(parsed.multi_agent?.enabled, true);
+  assert.equal(parsed.remote_control?.stage, "removed");
+  assert.equal(extractCodexVersion("codex-cli 0.174.0\n"), "0.174.0");
+  assert.equal(extractCodexVersion("custom-snapshot-build"), "custom-snapshot-build");
+  const args = buildCodexAppServerArgs({
+    executable: "codex",
+    cliVersion: "0.174.0",
+    appServerSupported: true,
+    disableFlagSupported: true,
+    enableFlagSupported: true,
+    configFlagSupported: true,
+    features: parsed,
+    disableFeatures: ["multi_agent", "multi_agent_v2"],
+    enableFeatures: ["default_mode_request_user_input"],
+  });
+  assert.ok(args.includes("multi_agent"));
+  assert.ok(args.includes("multi_agent_v2"));
+  assert.ok(!args.includes("remote_control"));
 });
 
 test("reports terminal notification received before turn/start acknowledgement", async (t) => {

@@ -13,8 +13,10 @@ type Options = {
 };
 
 export function isOrchestrationMethod(method: unknown): method is OrchestrationMethod {
-  return typeof method === "string"
-    && ["run.status", "dispatch.request", "event.wait", "result.read", "result.publish"].includes(method);
+  return typeof method === "string" && [
+    "run.status", "dispatch.request", "event.wait", "result.read", "result.publish",
+    "agent.discover", "agent.send", "agent.inbox", "agent.ack",
+  ].includes(method);
 }
 
 export class Orchestration {
@@ -27,10 +29,10 @@ export class Orchestration {
 
   request<K extends OrchestrationMethod>(
     id: string, method: K, params: Record<string, unknown>, signal?: AbortSignal, record?: (value: unknown) => void,
-    project?: string,
+    project?: string, caller?: { agentId: string; epoch?: number },
   ): Promise<OrchestrationRequests[K]["result"]>;
   async request(id: string, method: OrchestrationMethod, params: Record<string, unknown>, signal?: AbortSignal,
-    record?: (value: unknown) => void, project?: string): Promise<unknown> {
+    record?: (value: unknown) => void, project?: string, caller?: { agentId: string; epoch?: number }): Promise<unknown> {
     const { store, dispatches, repositories } = this.#options;
     if (!store.get(id)) throw new TaskError(3, `Unknown Lounge task: ${id}`);
     switch (method) {
@@ -48,21 +50,110 @@ export class Orchestration {
         return this.#wait(id, params, signal, project);
       case "result.read": {
         const run = params.run === undefined ? undefined : taskId(params.run);
-        const results = store.dispatches.results(id, run).filter(({ projectId }) => !project || projectId === project);
-        if (run && !results.length) throw new TaskError(3, `Unknown work result: ${run}`);
-        return { results };
+        if (run === undefined) {
+          const results = store.dispatches.results(id).filter(({ projectId }) => !project || projectId === project);
+          return { status: "ready", ready: true, results };
+        }
+        const matching = store.dispatches.results(id, run);
+        const visible = matching.filter(({ projectId }) => !project || projectId === project);
+        if (matching.length > 0 && visible.length === 0) {
+          throw new TaskError(4, `Work result ${run} is outside the approved project scope`);
+        }
+        if (visible.length > 0) {
+          return { status: "ready", ready: true, results: visible };
+        }
+        const runs = store.dispatches.list(id).filter((dispatch) =>
+          dispatch.receipt?.runId === run || dispatch.continuation?.clientMessageId === run);
+        if (runs.length > 0) {
+          const scoped = runs.filter((dispatch) => !project || dispatch.target.project.id === project);
+          if (scoped.length === 0) {
+            throw new TaskError(4, `Work result ${run} is outside the approved project scope`);
+          }
+          const active = scoped.find((dispatch) => dispatch.state === "running" || dispatch.state === "pending");
+          if (active) {
+            return { status: "not_ready", ready: false, runState: active.state, results: [] };
+          }
+        }
+        throw new TaskError(3, `Unknown work result: ${run}`);
       }
       case "result.publish": {
         const note = params.note;
-        const run = taskId(params.run);
         if (note !== undefined && (typeof note !== "string" || Buffer.byteLength(note) > 4_096)) {
           throw new TaskError(2, "Result note must be text and at most 4 KiB");
         }
-        if (project && !store.dispatches.results(id, run).some(({ projectId }) => projectId === project)) {
-          throw new TaskError(3, `Unknown work result: ${run}`);
+        const rawIds = [params.result_id, params.resultId, params.run].filter((v) => v !== undefined);
+        if (rawIds.length === 0) {
+          throw new TaskError(2, "result.publish requires result_id (or legacy run)");
         }
-        return { delivery: store.dispatches.forward(id, run, taskId(params.requestId), note,
+        const normalizedIds = rawIds.map((value) => taskId(value));
+        if (new Set(normalizedIds).size > 1) {
+          throw new TaskError(4, "Conflicting result_id and run values supplied to result.publish");
+        }
+        const resultId = normalizedIds[0]!;
+        const targetResult = store.dispatches.result(id, resultId);
+        if (targetResult && project && targetResult.projectId !== project) {
+          throw new TaskError(4, `Work result ${resultId} is outside the approved project scope`);
+        }
+        if (!targetResult) {
+          if (project && store.dispatches.results(id, resultId).some(({ projectId }) => projectId !== project)) {
+            throw new TaskError(4, `Work result ${resultId} is outside the approved project scope`);
+          }
+          throw new TaskError(3, `Unknown work result: ${resultId}`);
+        }
+        return { delivery: store.dispatches.forward(id, resultId, taskId(params.requestId), note,
           record && ((delivery) => record({ delivery }))) };
+      }
+      case "agent.discover": {
+        return { agents: store.mailbox.discoverIdentities(id, project) };
+      }
+      case "agent.send": {
+        const toAgentId = String(params.toAgentId ?? "").trim();
+        const body = typeof params.body === "string" ? params.body : "";
+        const idempotencyKey = taskId(params.idempotencyKey);
+        const kind = (params.kind ?? "peer_note") as "help_request" | "peer_note" | "handoff_notice" | "completion" | "escalation";
+        if (!toAgentId) throw new TaskError(2, "agent.send requires target toAgentId");
+        if (!body.trim() || Buffer.byteLength(body) > 16_384) {
+          throw new TaskError(2, "Agent message body must be non-empty text of at most 16 KiB");
+        }
+        const artifactRefs = Array.isArray(params.artifactRefs)
+          ? params.artifactRefs.map((ref) => taskId(ref))
+          : [];
+        const fromAgentId = caller?.agentId ?? `coordinator:${id}`;
+        const fromEpoch = caller?.epoch ?? 1;
+        const sent = store.mailbox.sendMessage({
+          taskId: id,
+          idempotencyKey,
+          fromAgentId,
+          fromEpoch,
+          toAgentId,
+          kind,
+          body,
+          artifactRefs,
+          wakeMode: params.wakeMode === "trigger_turn" ? "trigger_turn" : "queue_only",
+          ...(typeof params.waitFor === "string" && {
+            waitFor: params.waitFor as "peer_reply" | "supervisor_reply" | "user_input",
+          }),
+          ...(typeof params.replyToMessageId === "string" && { replyToMessageId: params.replyToMessageId }),
+          scopeProjectId: project,
+        });
+        record?.(sent);
+        return sent;
+      }
+      case "agent.inbox": {
+        const recipientAgentId = caller?.agentId ?? `coordinator:${id}`;
+        const entries = store.mailbox.readInbox(id, recipientAgentId, {
+          includeAcknowledged: params.includeAcknowledged === true,
+          limit: typeof params.limit === "number" ? params.limit : 20,
+        }).map(({ message, delivery }) => ({ message, delivery }));
+        return { entries };
+      }
+      case "agent.ack": {
+        const recipientAgentId = caller?.agentId ?? `coordinator:${id}`;
+        const messageId = typeof params.messageId === "string" ? params.messageId.trim() : "";
+        if (!messageId) throw new TaskError(2, "agent.ack requires messageId");
+        const delivery = store.mailbox.ackMessage(id, recipientAgentId, messageId);
+        record?.({ delivery });
+        return { delivery };
       }
     }
   }

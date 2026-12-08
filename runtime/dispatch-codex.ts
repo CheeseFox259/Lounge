@@ -4,7 +4,8 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
-import { CODEX_VERSION, type CodexRunBinding } from "./codex/types.ts";
+import { type CodexRunBinding } from "./codex/types.ts";
+import { buildCodexAppServerArgs, probeCodexManagedCapabilities } from "./adapters/cli-capability-probe.ts";
 import { readCodexHistory, verifyCodexHistoryThread } from "./codex/history.ts";
 import { codexThreadParams, initializeCodex, verifyCodexThread } from "./codex/thread.ts";
 import { CodexRpcError, CodexTransport, record } from "./codex/transport.ts";
@@ -13,26 +14,51 @@ import type { DispatchBootIdentity } from "./dispatch-protocol.ts";
 import { DispatchRunError, type DispatchAdapter } from "./dispatch-service.ts";
 import { WorktreeSandbox } from "./dispatch-sandbox.ts";
 import { TaskError } from "./task-protocol.ts";
+import type { ModelCatalog, ModelChoice } from "./model-protocol.ts";
 
 const exec = promisify(execFile);
-const probeCodexVersion = () => exec("codex", ["--version"], { timeout: 3_000, maxBuffer: 4096 });
-
-function codexVersionProbeTimedOut(error: unknown): boolean {
-  const failure = record(error);
-  return failure?.code === null && failure.killed === true && failure.signal === "SIGTERM";
-}
-
-const args = [
-  "app-server", "--listen", "stdio://", "--enable", "default_mode_request_user_input",
-  "-c", "notify=[]", "-c", "web_search=\"disabled\"",
-  "-c", "shell_environment_policy.inherit=\"none\"",
-  "-c", "shell_environment_policy.set.PATH=\"/usr/bin:/bin\"",
-  ...["apps", "plugins", "remote_plugin", "hooks", "multi_agent_v2", "request_permissions_tool",
-    "remote_control", "shell_snapshot", "skill_mcp_dependency_install", "daybreak_program_propagation",
-    "api_key_cyber_access_programs", "goals"].flatMap((name) => ["--disable", name]),
-];
 
 const nativeHome = () => resolve(process.env.CODEX_HOME || resolve(homedir(), ".codex"));
+
+export async function listCodexModels(): Promise<ModelCatalog> {
+  const capabilities = await probeCodexManagedCapabilities();
+  const codexHome = nativeHome();
+  const child = spawn(capabilities.executable, buildCodexAppServerArgs(capabilities), {
+    cwd: codexHome,
+    env: { ...process.env, CODEX_HOME: codexHome },
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  const transport = new CodexTransport(child);
+  const timeout = setTimeout(() => transport.abort(), 9_000);
+  try {
+    await initializeCodex(transport, codexHome);
+    const models = new Map<string, ModelChoice>();
+    const visited = new Set<string>();
+    let cursor: string | undefined;
+    do {
+      const page = record(await transport.request("model/list", { cursor, limit: 100, includeHidden: false }));
+      if (!Array.isArray(page?.data)) throw new Error("Invalid Codex model catalog");
+      for (const row of page.data) {
+        const item = record(row);
+        if (typeof item?.model !== "string" || !item.model || item.hidden === true) continue;
+        models.set(item.model, { id: item.model, label: typeof item.displayName === "string" ? item.displayName : item.model,
+          ...(item.isDefault === true && { isDefault: true }) });
+      }
+      cursor = typeof page.nextCursor === "string" ? page.nextCursor : undefined;
+      if (cursor) {
+        if (visited.has(cursor) || visited.size >= 32) throw new Error("Invalid Codex model catalog pagination");
+        visited.add(cursor);
+      }
+    } while (cursor);
+    return { models: [...models.values()],
+      ...(!models.size && { diagnostic: "Codex 没有报告可用模型，请在 Codex 中检查登录和供应商。" }) };
+  } catch {
+    throw new TaskError(3, "无法读取 Codex 原生模型目录。请检查 Codex CLI 安装状态与其原生配置。");
+  } finally {
+    clearTimeout(timeout);
+    await transport.dispose().catch(() => {});
+  }
+}
 const uuid = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 export async function codexBootIdentity(): Promise<DispatchBootIdentity | undefined> {
@@ -85,33 +111,33 @@ async function cleanBackgroundCommands(transport: CodexTransport, threadId: stri
 export function createCodexDispatch(onConnect: CodexConnectionHook, boot?: DispatchBootIdentity): DispatchAdapter {
   return {
     async validate() {
-      try {
-        if (process.platform !== "darwin") throw new Error("Unsupported platform");
-        const { stdout } = await probeCodexVersion().catch((error: unknown) => {
-          if (!codexVersionProbeTimedOut(error)) throw error;
-          return probeCodexVersion();
-        });
-        if (stdout.trim() !== `codex-cli ${CODEX_VERSION}`) throw new Error("Unsupported version");
-      } catch (error) {
-        if (codexVersionProbeTimedOut(error)) {
-          throw new TaskError(3, "Codex version check timed out. Try the dispatch again.");
-        }
-        throw new TaskError(3, `Managed Codex dispatch requires Codex CLI ${CODEX_VERSION} on macOS`);
-      }
+      await probeCodexManagedCapabilities();
     },
 
     tools(operations) {
       if (!operations.includes("shell")) throw new TaskError(3, "Managed Codex dispatch requires an approved Shell scope");
       return operations.includes("write") ? ["read", "apply_patch", "shell"] : ["read", "shell"];
     },
+    models: listCodexModels,
+    async modelRevision(model) {
+      if (!(await listCodexModels()).models.some(({ id }) => id === model)) {
+        throw new TaskError(3, "Codex 原生目录中没有所选模型");
+      }
+      return undefined;
+    },
 
     async history(dispatch, _directory, signal, cursor) {
       const binding = dispatch.codex;
       if (!binding) return { entries: [], diagnostic: "Codex has no saved thread identity" };
       signal.throwIfAborted();
+      const capabilities = await probeCodexManagedCapabilities();
+      signal.throwIfAborted();
       const codexHome = nativeHome();
-      const child = spawn("codex", args, { cwd: codexHome, env: { ...process.env, CODEX_HOME: codexHome },
-        stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(capabilities.executable, buildCodexAppServerArgs(capabilities), {
+        cwd: codexHome,
+        env: { ...process.env, CODEX_HOME: codexHome },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       const transport = new CodexTransport(child);
       const abort = () => transport.abort();
       signal.addEventListener("abort", abort, { once: true });
@@ -142,8 +168,14 @@ export function createCodexDispatch(onConnect: CodexConnectionHook, boot?: Dispa
         instructions += `\nRegistered project guidance (${guide})\n${guidance.toString("utf8")}`;
       }
       signal.throwIfAborted();
+      const capabilities = await probeCodexManagedCapabilities();
+      signal.throwIfAborted();
       if (boot) observe({ type: "codex-boot", identity: boot });
-      const child = spawn("codex", args, { cwd, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(capabilities.executable, buildCodexAppServerArgs(capabilities), {
+        cwd,
+        env: { ...process.env, CODEX_HOME: codexHome },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
       const transport = new CodexTransport(child);
       let binding: CodexRunBinding | undefined;
       let started = false;
@@ -193,13 +225,16 @@ export function createCodexDispatch(onConnect: CodexConnectionHook, boot?: Dispa
         const response = await (continuation && saved
           ? transport.request("thread/resume", { ...configuration, threadId: saved.threadId, excludeTurns: true,
             model: saved.model, modelProvider: saved.modelProvider })
-          : transport.request("thread/start", { ...start, historyMode: "paginated" })).catch((error: unknown) => {
+          : transport.request("thread/start", { ...start, historyMode: "paginated", ...(dispatch.model && { model: dispatch.model }) })).catch((error: unknown) => {
           if (error instanceof CodexRpcError) throw error;
           throw new DispatchRunError("unknown", error instanceof Error ? error.message : "Could not verify the Codex thread");
         });
         binding = verifyCodexThread(response, {
-          cwd, profile, write, connectionId, pid: child.pid!, codexHome: observedHome,
+          cwd, profile, write, connectionId, pid: child.pid!, codexHome: observedHome, fallbackCliVersion: capabilities.cliVersion,
         });
+        if (!continuation && dispatch.model && binding.model !== dispatch.model) {
+          throw new Error("Codex 未确认所选模型，任务尚未发送");
+        }
         if (continuation && saved) {
           await verifyCodexHistoryThread(response, saved);
           if (binding.model !== saved.model || binding.modelProvider !== saved.modelProvider) {

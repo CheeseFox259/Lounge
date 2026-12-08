@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import unittest
 
 from test_task_session import CLI, TaskSessionFixture
@@ -59,7 +60,7 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         self.model_endpoint(respond)
         self.addCleanup(lambda: self.command("task", "stop"))
         terminal = self.terminal("task", "connect", "--project", "demo")
-        self.expect(terminal, "Send to Lounge")
+        self.expect(terminal, "发送给 Lounge")
         return terminal
 
     def test_conversation_and_home_controls_share_the_project_plan(self):
@@ -82,28 +83,32 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.wait_terminal(terminal), 0)
         self.command("task", "stop")
         terminal = self.terminal("task", "connect", task)
-        self.expect(terminal, ("F5 Review Plan", conversational["digest"], "1 pending approvals"))
+        self.expect(terminal, ("Home 计划", conversational["digest"], "1 待审批"))
         self.assertEqual(self.command("task", "repositories", task)["pendingApprovals"], 1)
 
-        os.write(terminal[1], b"\x1b[15~")
-        self.expect(terminal, ("Approval / project update", conversational["digest"]))
-        os.write(terminal[1], b"a")
-        self.expect(terminal, "project update completed")
+        os.write(terminal[1], b"/approvals\r")
+        self.expect(terminal, ("更新项目登记", conversational["digest"], "确认并应用此变更计划"))
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "已应用")
         self.assertEqual(self.command("project", "show", "demo")["project"]["name"], "新的项目名称")
         operations = {item["digest"]: item["state"] for item in self.command("status", "--operations")["operations"]}
         self.assertEqual(operations[conversational["digest"]], "completed")
         self.assertEqual(operations[conventional["digest"]], "awaiting")
-        os.write(terminal[1], b"q")
-        self.expect(terminal, ("Send to Lounge", "0 pending approvals"))
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, ("更新项目登记", f"指纹 {conversational['digest'][:12]}", "已完成"))
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, ("发送给 Lounge", "0 待审批"))
         self.assertEqual(self.command("task", "repositories", task)["pendingApprovals"], 0)
         removed = self.command("project", "remove", "demo")["plan"]
         self.command("project", "remove", "demo", "--apply", removed["digest"])
-        os.write(terminal[1], b"\x1bOR")
-        self.expect(terminal, "Noticeboard")
-        os.write(terminal[1], b"A")
-        self.expect(terminal, "Approvals")
-        os.write(terminal[1], b"q")
-        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"/home\r")
+        self.expect(terminal, ("Home 管理台", "2 知识库", "4 变更审批"))
+        os.write(terminal[1], b"2")
+        self.expect(terminal, ("2 知识库", "新建笔记"))
+        os.write(terminal[1], b"4")
+        self.expect(terminal, ("4 变更审批", "更新项目登记"))
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "发送给 Lounge")
 
     def test_bookshelf_rejects_candidate_drift_and_applies_a_new_preview(self):
         terminal = self.conversation()
@@ -124,24 +129,26 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.home_files(), before)
 
         approval = self.terminal("tui", "--approval", plan["digest"], height=46)
-        self.expect(approval, ("Approval / bookshelf add", plan["digest"], "Verify the shared workflow."))
+        self.expect(approval, ("新增共享知识笔记", plan["digest"], "Verify the shared workflow."))
         source.write_text("Changed after review\n")
         os.write(approval[1], b"a")
         self.expect(approval, "precondition drift")
         self.assertEqual(self.home_files(), before)
         self.command("bookshelf", "add", name, "--from", str(source), "--apply", plan["digest"], code=4)
-        os.write(approval[1], b"q")
+        os.write(approval[1], b"\x1b")
         self.assertEqual(self.wait_terminal(approval), 0)
 
         result = self.ask(terminal, "用原内容重新预览共享知识", "home_knowledge_preview", args)
         fresh = result["facts"]["plan"]
         self.assertNotEqual(fresh["digest"], plan["digest"])
-        os.write(terminal[1], b"\x1b[15~")
-        self.expect(terminal, ("Approval / bookshelf add", fresh["digest"]))
-        os.write(terminal[1], b"a")
-        self.expect(terminal, "bookshelf add completed")
-        os.write(terminal[1], b"q")
-        self.expect(terminal, "Send to Lounge")
+        os.write(terminal[1], b"/approvals\r")
+        self.expect(terminal, ("新增共享知识笔记", fresh["digest"], "确认并应用此变更计划"))
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "已应用")
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, ("新增共享知识笔记", f"指纹 {fresh['digest'][:12]}", "已完成"))
+        os.write(terminal[1], b"\x1b")
+        self.expect(terminal, "发送给 Lounge")
         read = self.ask(terminal, "读取刚批准的共享知识", "home_knowledge_read", {"id": name})
         self.assertEqual(read["facts"], self.command("bookshelf", "show", name))
         self.assertEqual(read["facts"]["content"], markdown)
@@ -167,9 +174,9 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.home_files(), before)
 
         approval = self.terminal("tui", "--approval", plan["digest"], height=46)
-        self.expect(approval, ("Approval / preset create", plan["digest"]))
+        self.expect(approval, ("创建预设草稿", plan["digest"]))
         os.write(approval[1], b"a")
-        self.expect(approval, "preset create completed")
+        self.expect(approval, "已应用")
         review = self.ask(terminal, "审阅刚批准的 Preset 草稿", "home_preset_read",
                           {"action": "review", "id": identity})
         self.assertEqual(review["facts"], self.command("preset", "review", identity))
@@ -180,10 +187,10 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
         saved = result["facts"]["plan"]
         self.assert_matching_plan(saved, self.command("preset", "save", identity)["plan"])
         self.assertEqual(self.home_files(), before_save)
-        os.write(terminal[1], b"\x1b[15~")
-        self.expect(terminal, ("Approval / preset save", saved["digest"]))
-        os.write(terminal[1], b"a")
-        self.expect(terminal, "preset save completed")
+        os.write(terminal[1], b"/approvals\r")
+        self.expect(terminal, ("保存预设", saved["digest"], "确认并应用此变更计划"))
+        os.write(terminal[1], b"\r")
+        self.expect(terminal, "已应用")
         self.assertEqual(self.command("preset", "show", identity)["preset"]["name"], "Task Planning")
 
     def test_model_has_preview_tools_and_receives_cli_failure_diagnostics(self):
@@ -198,3 +205,24 @@ class HomeChangePlanTest(TaskSessionFixture, unittest.TestCase):
             "home_project_read", "home_project_preview", "home_knowledge_read", "home_knowledge_preview",
             "home_preset_read", "home_preset_preview",
         })
+
+    def test_home_project_direct_edit_records_change_plan_journal(self):
+        extra_repo = self.home.parent / "extra-repo"
+        extra_repo.mkdir()
+        subprocess.run(["git", "init", "-q", extra_repo], check=True)
+        added = self.command("task", "home-project-add", "extra", "--path", str(extra_repo), "--name", "Extra Repo")
+        self.assertEqual(added["action"], "add")
+        self.assertEqual(added["operation"]["state"], "completed")
+        digest = added["plan"]["digest"]
+        search_root = getattr(self, "root", self.home.parent)
+        self.assertTrue(any(search_root.rglob(f"{digest}.plan.json")))
+        journal_path = next(search_root.rglob(f"{digest}.log.json"))
+        self.assertEqual(json.loads(journal_path.read_text())["state"], "completed")
+
+        updated = self.command("task", "home-project-update", "extra", "--name", "Extra Updated")
+        self.assertEqual(updated["operation"]["state"], "completed")
+        self.assertEqual(self.command("project", "show", "extra")["project"]["name"], "Extra Updated")
+
+        removed = self.command("task", "home-project-remove", "extra")
+        self.assertEqual(removed["operation"]["state"], "completed")
+        self.command("project", "show", "extra", code=3)

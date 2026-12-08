@@ -1,9 +1,6 @@
 from __future__ import annotations
 
-import shutil
-
 from . import capabilities, knowledge, presets, projects, status
-from .contracts import HARNESSES
 from .inventory import resource_inventory
 
 
@@ -50,42 +47,9 @@ def catalog(layout, module: int) -> list[dict]:
     raise ValueError(f"Unknown catalog module {module}")
 
 
-def quick_starts(layout) -> list[dict]:
-    from pathlib import Path
-    installed = status.status(layout).facts["installation"]
-    adapters = installed["adapters"] if installed else {}
-    names = {"pi": "Pi", "codex": "Codex", "claude": "Claude Code", "kimi": "Kimi Code",
-             "antigravity": "Antigravity"}
-    entries = []
-    for harness, command in HARNESSES.items():
-        adapter = adapters.get(harness, {})
-        executable = shutil.which(command)
-        if adapter.get("state") == "installed":
-            argv = [adapter["launcher"]]
-        elif not executable:
-            continue
-        elif harness == "codex":
-            script = layout.product / "harnesses" / "codex" / "lounge.sh"
-            if not script.is_file():
-                continue
-            argv = ["/bin/bash", "-c", 'source "$1"; _AGENT_LOUNGE_CODEX_ROOT="$2"; codex',
-                    "lounge", str(script), str(layout.home)]
-        elif harness == "antigravity":
-            argv = [str(Path(executable).resolve()), "--project", "Agent_Lounge", "--agent", "lounge"]
-            manifest = layout.home / "repos" / "workspaces.txt"
-            if manifest.is_file():
-                for line in manifest.read_text().splitlines():
-                    if line and not line.startswith("#"):
-                        argv.extend(["--add-dir", line])
-        else:
-            argv = [str(Path(executable).resolve())]
-        entries.append({"id": harness, "title": names[harness], "argv": argv, "cwd": str(layout.home)})
-    return entries
-
-
 def apply_operation(layout, operation: dict):
     from pathlib import Path
-    from .product import installation_operations
+    from .product import installation_operations, lifecycle_intent
     from .projects import home_operations
     from .result import LoungeError
     plan = operation["plan"]
@@ -94,7 +58,7 @@ def apply_operation(layout, operation: dict):
     if plan["scope"] == f"home:{layout.home}":
         return home_operations(layout).apply(plan["intent"], operation["digest"])
     if plan["scope"] == "installation":
-        intent = plan["intent"]
+        intent = lifecycle_intent(layout, operation["digest"], operation["command"])
         operations = installation_operations(layout, Path(intent["productRoot"]), Path(intent["launcher"]).parent)
         return operations.apply(intent, operation["digest"])
     raise LoungeError(3, f"This Change Plan requires its native owner workflow: {plan['scope']}")
@@ -106,17 +70,6 @@ def invoke(layout, arguments: list[str]):
     root, modules, aliases = build_parser()
     args = root.parse_args(argv)
     return run(args, root, modules, aliases)
-
-
-def form(layout, kind: str, values: dict):
-    if kind == "project-add":
-        arguments = ["project", "add", values["id"], "--path", values["path"]]
-        for field, option in (("category", "--category"), ("name", "--name"),
-                              ("lifecycle", "--lifecycle"), ("guidance", "--guidance")):
-            if values.get(field):
-                arguments.extend([option, values[field]])
-        return invoke(layout, arguments)
-    raise ValueError(f"Unknown TUI form {kind}")
 
 
 def task_preparation(layout, values: dict) -> dict:
@@ -136,9 +89,12 @@ def task_preparation(layout, values: dict) -> dict:
                 and set(operations) <= set(grant["operations"]))
     if not grant_ok:
         argv = ["project", "grant", project.id, "--harness", harness]
-        for operation in operations:
+        granted = set(operations)
+        if grant is not None and access.grant_binding(project, grant) == "current":
+            granted.update(grant["operations"])
+        for operation in sorted(granted):
             argv.extend(["--operation", operation])
-        steps.append({"id": "grant", "label": f"Device grant: {harness} {','.join(operations)}",
+        steps.append({"id": "grant", "label": f"Device grant: {harness} {','.join(sorted(granted))}",
                       "state": "NEEDED", "argv": argv})
         steps.extend({"id": name, "label": label, "state": "PENDING"} for name, label in
                      (("scope", "Task scope"), ("install", "Preset installation"), ("environment", "Environment Receipt")))
@@ -192,24 +148,59 @@ def task_preparation(layout, values: dict) -> dict:
     return {"steps": steps, "ready": False}
 
 
-def managed_launch(layout, values: dict) -> dict:
-    arguments = [str(layout.product / "bin" / "lounge"), "--home", str(layout.home),
-                 *(["--source"] if layout.source else []), "door", "launch", values["harness"],
-                 "--project", values["project"], "--task", values["task"], "--preset", values["preset"]]
-    capture = values["mode"] == "single"
-    if capture:
-        arguments.extend(["--prompt", values["goal"], "--json"])
-    return {"kind": "native", "title": values["task"], "argv": arguments,
-            "cwd": str(layout.home), "capture": capture}
+def environment_operation(layout, args):
+    from . import access
+    from .projects import find, indexes
+    from .result import LoungeError, Result
+    from .tui_data import home_approval, project_plan_matches
 
+    project = find(indexes(layout.home), args.project, by_id=True)
+    _, scope = access.document_at(layout, access.local_path(layout, "tasks", args.scope))
+    if scope is not None:
+        scope = access.task_scope_record(scope)
+        if scope["project"] != project.id:
+            raise LoungeError(4, "此任务范围属于其他项目")
 
-def existing_task_launch(layout, task: str) -> dict:
-    from .preset_sessions import read_receipt
-    from .result import LoungeError
-    _, _, receipt = read_receipt(layout, task)
-    if receipt["recovery"]["state"] == "released":
-        raise LoungeError(3, "Restore the released task environment before launching")
-    return managed_launch(layout, {
-        "task": task, "harness": receipt["harness"], "project": receipt["project"]["id"],
-        "preset": receipt["preset"]["id"], "mode": "interactive", "goal": "",
-    })
+    kind = args.action_kind
+    if kind in {"check", "prepare"}:
+        if not scope and not all((args.harness, args.preset, args.operations)):
+            raise LoungeError(2, "请填写 Harness、Preset 和任务操作")
+        if scope and args.harness and (args.harness != scope["harness"] or args.preset != scope["role"]
+                                      or {part.strip() for part in (args.operations or "").split(",") if part.strip()}
+                                      != set(scope["operations"])):
+            raise LoungeError(4, "该范围已有不同的授权，请更换范围 ID 或从环境列表打开")
+        values = {
+            "project": project.id, "task": args.scope,
+            "harness": scope["harness"] if scope else args.harness,
+            "preset": scope["role"] if scope else args.preset,
+            "operations": ",".join(scope["operations"]) if scope else args.operations,
+            "fallback": "yes" if args.allow_fallback else "no",
+        }
+        if not scope:
+            presets.resolve(layout, values["preset"])
+        preparation = task_preparation(layout, values)
+        if kind == "check":
+            return Result({"preparation": preparation})
+        if preparation["ready"]:
+            raise LoungeError(4, "环境已准备，请刷新当前状态")
+        command = next(step["argv"] for step in preparation["steps"] if step["state"] == "NEEDED")
+    elif scope is None:
+        raise LoungeError(3, "找不到该项目的任务范围")
+    elif kind == "handoff":
+        if not args.summary or not args.to:
+            raise LoungeError(2, "请提供已审阅的摘要文件和接收 Harness")
+        command = ["door", "handoff", args.scope, f"--from={args.summary}", f"--to={args.to}",
+                   f"--from-frontend={args.from_frontend}", f"--to-frontend={args.to_frontend}"]
+    else:
+        command = ["preset", kind, args.scope]
+
+    if args.approve:
+        operation = home_approval(layout, args.approve)
+        plan = operation["plan"]
+        if operation["command"] != " ".join(command[:2]) or (
+            operation["command"] != "preset install"
+            and not project_plan_matches(layout, args.approve, plan, project.id, {args.scope})
+        ):
+            raise LoungeError(4, "变更计划与当前项目操作不匹配，请重新审阅")
+        command.extend(["--apply", args.approve])
+    return invoke(layout, command)

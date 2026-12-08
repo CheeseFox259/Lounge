@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdir, readFile, realpath } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { lstat, mkdir, readFile, realpath, rm } from "node:fs/promises";
+import { join, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { TaskError, type Project } from "./task-protocol.ts";
 import type { WorkEvidence } from "./orchestration-protocol.ts";
@@ -39,7 +39,12 @@ export async function readGitMergeHead(worktree: string): Promise<string | undef
   });
 }
 
-export async function inspectDispatchTarget(project: Project, ref: string, worktree: string, requireVacant = true,
+export async function inspectDispatchTarget(
+  project: Project,
+  ref: string,
+  worktree: string,
+  requireVacant = true,
+  executionMode: "worktree" | "in-place" = "worktree",
 ): Promise<DispatchTarget> {
   const root = project.gitRoot;
   if (!root || root !== project.path || await realpath(root) !== root) {
@@ -51,6 +56,9 @@ export async function inspectDispatchTarget(project: Project, ref: string, workt
     const commit = await command(root, ["rev-parse", "--verify", "--end-of-options", `${ref}^{commit}`]);
     if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit)) throw new Error("Invalid Git commit");
     const resolvedRef = await command(root, ["rev-parse", "--symbolic-full-name", "--verify", "--end-of-options", ref]);
+    if (executionMode === "in-place") {
+      return { project, ref, resolvedRef, commit, worktree: root, executionMode: "in-place" };
+    }
     if (requireVacant && await lstat(worktree).then(() => true, (error: NodeJS.ErrnoException) => {
       if (error.code !== "ENOENT") throw error;
       return false;
@@ -99,9 +107,11 @@ export async function verifyDispatchWorktree(target: DispatchTarget): Promise<Di
       command(worktree, ["rev-parse", "--absolute-git-dir"]),
       lstat(worktree),
     ]);
+    const inPlace = target.executionMode === "in-place";
+    const validGit = inPlace ? (metadata.isDirectory() || metadata.isFile()) : (metadata.isFile() && metadata.nlink === 1);
     if (path !== worktree || checkout !== worktree || resolve(common) !== resolve(sourceCommon)
         || (project.worktree?.commonGitDirectory && resolve(common) !== project.worktree.commonGitDirectory)
-        || !registered.split("\0").includes(`worktree ${worktree}`) || !metadata.isFile() || metadata.nlink !== 1) {
+        || (!inPlace && !registered.split("\0").includes(`worktree ${worktree}`)) || !validGit) {
       throw new Error("Git returned a different registered checkout");
     }
     return { gitDirectory, device: info.dev, inode: info.ino };
@@ -139,7 +149,9 @@ export async function inspectWorkEvidence(target: DispatchTarget): Promise<NonNu
     command(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
     lstat(join(worktree, ".git")),
   ]);
-  if (actual !== worktree || top !== worktree || resolve(common) !== resolve(sourceCommon) || !metadata.isFile()) {
+  const inPlace = target.executionMode === "in-place";
+  const validGit = inPlace ? (metadata.isDirectory() || metadata.isFile()) : metadata.isFile();
+  if (actual !== worktree || top !== worktree || resolve(common) !== resolve(sourceCommon) || !validGit) {
     throw new TaskError(4, "Result worktree no longer matches the approved repository");
   }
   const [headCommit, status, merging] = await Promise.all([
@@ -149,6 +161,45 @@ export async function inspectWorkEvidence(target: DispatchTarget): Promise<NonNu
   ]);
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(headCommit)) throw new TaskError(4, "Invalid result commit");
   return { headCommit, clean: status === "" && merging === undefined };
+}
+
+export async function removeDispatchWorktree(root: string, worktree: string, allowedRoots: readonly string[]): Promise<boolean> {
+  const resolvedRoot = await realpath(root).catch(() => root);
+  const resolvedWorktree = await realpath(worktree).catch(() => undefined);
+  if (!resolvedWorktree || resolvedWorktree === resolvedRoot) return false;
+  const insideAllowed = allowedRoots.some((base) => {
+    const rel = relative(base, resolvedWorktree);
+    return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
+  });
+  if (!insideAllowed) return false;
+  await command(resolvedRoot, ["worktree", "remove", "--force", resolvedWorktree]).catch(async () => {
+    await rm(resolvedWorktree, { recursive: true, force: true });
+  });
+  await command(resolvedRoot, ["worktree", "prune"]).catch(() => {});
+  return true;
+}
+
+export function assertStoppedBeforeTransfer(dispatch: { state: string; stopEvidence?: string }): void {
+  if (dispatch.state === "running") {
+    throw new TaskError(4, "The recorded dispatch attempt is unavailable or still running");
+  }
+  if (dispatch.stopEvidence === "tool-processes-unconfirmed") {
+    throw new TaskError(4, "Shell processes could not be confirmed stopped for this dispatch");
+  }
+}
+
+export async function assertCleanUnmergedCheckout(target: DispatchTarget): Promise<{
+  identity: DispatchWorktreeIdentity;
+  evidence: NonNullable<WorkEvidence["git"]>;
+}> {
+  const [identity, evidence] = await Promise.all([
+    verifyDispatchWorktree(target),
+    inspectWorkEvidence(target),
+  ]);
+  if (!evidence.clean) {
+    throw new TaskError(4, "The approved checkout has uncommitted changes or an unresolved merge");
+  }
+  return { identity, evidence };
 }
 
 export function gitDiagnostic(error: unknown): string {

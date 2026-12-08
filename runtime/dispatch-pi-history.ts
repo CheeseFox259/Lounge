@@ -3,18 +3,22 @@ import { open, realpath } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { buildSessionContext, parseSessionEntries } from "@earendil-works/pi-coding-agent";
 import type { Dispatch, DispatchHistory } from "./dispatch-protocol.ts";
-import { configuredModel } from "./task-model.ts";
+import type { Api, Model } from "@earendil-works/pi-ai";
+import { piModelRevision, resolvePiRunModel } from "./pi-models.ts";
 
 const PAGE_SIZE = 8;
 const MAX_SESSION_BYTES = 32 * 1024 * 1024;
 
-export function piModelBinding(model: ReturnType<typeof configuredModel>["model"]) {
-  return { model: model.id, provider: model.provider, api: model.api, endpoint: model.baseUrl };
+export function piModelBinding(model: Model<Api>) {
+  return { model: model.id, provider: model.provider, api: model.api,
+    endpoint: URL.parse(model.baseUrl)?.origin ?? "", modelRevision: piModelRevision(model) };
 }
 
-export function verifyPiModel(dispatch: Dispatch, model: ReturnType<typeof configuredModel>["model"]): void {
+export function verifyPiModel(dispatch: Dispatch, model: Model<Api>): void {
   const saved = dispatch.pi;
-  if (!saved || Object.entries(piModelBinding(model)).some(([key, value]) => saved[key as keyof typeof saved] !== value)) {
+  const binding = piModelBinding(model);
+  if (!saved || saved.model !== binding.model || saved.provider !== binding.provider || saved.api !== binding.api
+      || (saved.modelRevision ? saved.modelRevision !== binding.modelRevision : saved.endpoint !== model.baseUrl)) {
     throw new Error("Original Pi model or provider configuration changed");
   }
 }
@@ -75,7 +79,7 @@ export async function piDispatchHistory(dispatch: Dispatch, directory: string, c
   if (!dispatch.pi) continueBlocked = "Read-only Pi history. No original Pi session and model binding was recorded.";
   else if (offset === 0) {
     try {
-      verifyPiModel(dispatch, configuredModel().model);
+      verifyPiModel(dispatch, (await resolvePiRunModel(dispatch, directory, true)).model);
     } catch (error) {
       continueBlocked = error instanceof Error ? error.message : "Could not verify the original Pi model";
     }

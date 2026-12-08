@@ -138,9 +138,9 @@ class TaskIntegrationTest(TaskSessionFixture, unittest.TestCase):
 
         for width in (50, 92):
             terminal = self.terminal("task", "connect", "development", width=width, height=31)
-            self.expect(terminal, "1 repositories")
-            os.write(terminal[1], b"\x1bOQ")  # F2
-            self.expect(terminal, ("Integration #2", "check-failed", "Source checks", "Candidate checks", "Branch"))
+            self.expect(terminal, "1 仓库")
+            os.write(terminal[1], b"/env\r")
+            self.expect(terminal, ("集成 #2", "检查失败", "源提交检查", "候选提交检查", "分支"))
 
     def test_checked_candidate_records_ref_motion_without_overwriting_it(self):
         [result] = self.prepare_results([("first item", "one.txt", "one\n")])
@@ -204,9 +204,9 @@ class TaskIntegrationTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(len(self.requests), 2)
 
         terminal = self.terminal("task", "connect", "development", width=92, height=33)
-        self.expect(terminal, "1 repositories")
-        os.write(terminal[1], b"\x1bOQ")  # F2
-        self.expect(terminal, ("Integration #2", "Conflict paths", "same.txt", "Current target", first[2], second[2]))
+        self.expect(terminal, "1 仓库")
+        os.write(terminal[1], b"/env\r")
+        self.expect(terminal, ("集成 #2", "冲突路径", "same.txt", "当前目标", first[2], second[2]))
 
         checkout = second[1]
         merge = subprocess.run(["git", "-C", checkout, "merge", "--no-commit", first[2]],
@@ -240,7 +240,7 @@ class TaskIntegrationTest(TaskSessionFixture, unittest.TestCase):
         self.git(self.repo, "update-ref", ref, moved, first[2])
         self.assertEqual(self.command("task", "integration-list", "development", "--project", "demo")["current"],
                          [{"projectId": "demo", "commit": moved}])
-        os.write(terminal[1], b"r")
+        os.write(terminal[1], b"\x1b[B" * 6 + b"\r")
         self.expect(terminal, moved)
         self.assertEqual(self.command(*repair, "repair-edit")["receipt"], launched["receipt"])
 
@@ -249,7 +249,7 @@ class TaskIntegrationTest(TaskSessionFixture, unittest.TestCase):
         self.git(checkout, "commit", "-qm", "resolve recorded conflict")
         repaired = self.git(checkout, "rev-parse", "HEAD")
         self.assertEqual(self.git(checkout, "show", "-s", "--format=%P", repaired), f"{second[2]} {first[2]}")
-        os.write(terminal[1], b"p")
+        os.write(terminal[1], b"\x1b[A" * 3 + b"\r")
         def get_recheck():
             current = self.command("task", "dispatch-show", "development", original["id"])["dispatch"].get("continuation")
             return current if current and current["clientMessageId"] != repair_id else None
@@ -268,7 +268,7 @@ class TaskIntegrationTest(TaskSessionFixture, unittest.TestCase):
         self.assertEqual(self.git(self.repo, "show", f"{ref}:same.txt"), "one\ntwo")
         self.assertEqual(self.git(self.repo, "show", f"{ref}:moved.txt"), "current target content")
         self.assertEqual(next(row for row in self.receipts() if row["sequence"] == conflict["sequence"]), conflict)
-        self.expect(terminal, ("Integration #3", "Repairs Integration #2"))
+        self.expect(terminal, ("集成 #3", "修复集成 #2"))
         replacement = self.command("task", "dispatch-propose", "development", "--scope", "ready",
                                    "--role", "minimal-coding", "--ref", conflict["source"]["commit"],
                                    "--retry-of", original["id"], "--instructions", "Review the conflicting changes")["dispatch"]

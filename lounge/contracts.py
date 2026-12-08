@@ -62,7 +62,7 @@ def manifest(value: dict) -> dict:
     ):
         raise LoungeError(4, "Invalid Product version")
     commit = value["sourceCommit"]
-    if commit is not None and (not isinstance(commit, str) or not re.fullmatch("[a-f0-9]{40}", commit)):
+    if commit is not None and (not isinstance(commit, str) or not re.fullmatch(r"(?:[a-f0-9]{40}|[a-f0-9]{64})", commit)):
         raise LoungeError(4, "Invalid Product source commit")
     if commit is None and not value["version"].endswith("-dev"):
         raise LoungeError(4, "A fixed Product version requires a source commit")
@@ -119,23 +119,36 @@ def macos_manifest(runtime: object, files: dict) -> None:
             or runtime["architecture"] not in ("arm64", "x86_64")
             or runtime["nodeVersion"] != NODE_VERSION or runtime["nodeSourceSha256"] != NODE_SOURCE_SHA256
             or runtime["signing"] not in ("adhoc", "identity")
-            or not re.fullmatch(rf"{re.escape(MACOS_APP)}/Contents/Frameworks/libnode\.\d+\.dylib", runtime["nodeLibrary"])
+            or not re.fullmatch(rf"(?:{re.escape(MACOS_APP)}/Contents/Frameworks|runtime/lib)/libnode\.\d+\.dylib",
+                                runtime["nodeLibrary"])
             or not re.fullmatch("[a-f0-9]{40}", runtime["charRevision"])):
         raise LoungeError(4, "Invalid macOS Product runtime")
     app_contents = f"{MACOS_APP}/Contents"
     required = {
-        MACOS_DESKTOP, MACOS_NODE, runtime["nodeLibrary"], "runtime/Node-LICENSE.txt", CHAR_PIN, NPM_LOCK,
-        PI_PROVIDER_MANIFEST,
-        f"{app_contents}/Info.plist", f"{app_contents}/_CodeSignature/CodeResources",
-        f"{app_contents}/Resources/Char-LICENSE.txt", f"{app_contents}/Resources/Char-revision.txt",
-        "runtime/assets/cuckoo/cream-square-idle.rgba.gz", "runtime/assets/cuckoo/Char-LICENSE.txt",
+        MACOS_NODE, runtime["nodeLibrary"], "runtime/Node-LICENSE.txt", CHAR_PIN, NPM_LOCK, PI_PROVIDER_MANIFEST,
+        "runtime/assets/cuckoo/Char-LICENSE.txt",
         "runtime/node_modules/@earendil-works/pi-codemode/dist/runtime/worker.js",
         "runtime/node_modules/quickjs-wasi/quickjs.wasm",
     }
+    executables = [MACOS_NODE]
+    if macos_has_desktop(runtime):
+        required.update({
+            MACOS_DESKTOP, f"{app_contents}/Info.plist", f"{app_contents}/_CodeSignature/CodeResources",
+            f"{app_contents}/Resources/Char-LICENSE.txt", f"{app_contents}/Resources/Char-revision.txt",
+        })
+        executables.append(MACOS_DESKTOP)
+    elif any(name.startswith(f"{MACOS_APP}/") for name in files):
+        raise LoungeError(4, "Terminal-only macOS Product includes an unexpected desktop bundle")
     if (not required <= files.keys()
-            or any(files[name]["mode"] != 0o755 for name in (MACOS_NODE, MACOS_DESKTOP))
+            or not {"runtime/assets/cuckoo/cuckoo-idle.rgba.gz", "runtime/assets/cuckoo/char-icon-idle.rgba.gz",
+                    "runtime/assets/cuckoo/cream-square-idle.rgba.gz"} & files.keys()
+            or any(files[name]["mode"] != 0o755 for name in executables)
             or files[NPM_LOCK]["sha256"] != sha256(runtime["npmLockSha256"])):
         raise LoungeError(4, "Incomplete macOS Product runtime inventory")
+
+
+def macos_has_desktop(runtime: dict) -> bool:
+    return runtime["nodeLibrary"].startswith(f"{MACOS_APP}/")
 
 
 def install_receipt(value: dict) -> dict:

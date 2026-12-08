@@ -240,6 +240,19 @@ def antigravity_result(stdout, purpose):
 
 
 def command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None, interactive_role=None,
+            interactive_profile=None, model=None):
+    argv = _command(route, harness, prompt, clean_session=clean_session, native_session=native_session,
+                    observer=observer, interactive_role=interactive_role, interactive_profile=interactive_profile)
+    if model is None:
+        return argv
+    # Wardrobe passes the arguments after its separator through to Pi.
+    start = argv.index("--") + 1 if route["strategy"] == "wardrobe" else 1
+    if harness == "codex" and argv[start:start + 1] == ["exec"]:
+        start += 1
+    return [*argv[:start], "--model", model, *argv[start:]]
+
+
+def _command(route, harness, prompt, *, clean_session=False, native_session=None, observer=None, interactive_role=None,
             interactive_profile=None):
     from .project_launch import native_arguments
     strategy = route["strategy"]

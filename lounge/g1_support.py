@@ -10,6 +10,7 @@ PLATFORM = {
     "modelPolicy": "Use the actual identity reported by each native task; unknown never selects a model Customization.",
 }
 
+# Historical G1 comparison benchmark baseline versions (diagnostics/reference only; NEVER runtime admission gates).
 TARGETS = {
     ("pi", "cli"): "1.6.0",
     ("codex", "cli"): "0.172.0",

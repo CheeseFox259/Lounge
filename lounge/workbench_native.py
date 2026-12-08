@@ -176,8 +176,7 @@ def native_runtime(harness, command):
         path = Path(temporary).resolve()
         env = {"PATH": os.environ["PATH"], "HOME": str(path), "KIMI_CODE_HOME": str(path / "kimi"),
                "KIMI_DISABLE_TELEMETRY": "1"}
-        version = capture([command, "--version"], project=path, env=env).stdout.strip()
-    require(re.fullmatch(r"\d+\.\d+\.\d+(?:[-+][\w.-]+)?", version), "unrecognized native Kimi version")
+        version = (capture([command, "--version"], project=path, env=env).stdout or "").strip() or "unknown"
     with Path(command).open("rb") as artifact:
         executable_digest = file_digest(artifact, "sha256").hexdigest()
     return {"harness": "kimi", "frontend": "cli", "version": version, "executable": command,
